@@ -140,7 +140,7 @@ macro_rules! table {
 #[test]
 fn a_table_is_null_while_its_part_is_pending() {
     let head = concat!(
-        r#"{"format":"downto-design","version":3,"files":[{"path":"a.vhd","library":"work"}],"#,
+        r#"{"format":"downto-design","version":4,"files":[{"path":"a.vhd","library":"work"}],"#,
         r#""configuration":"cfg","top":0,"units":[{"library":"work","entity":"top","#,
         r#""architecture":"rtl","entity_span":[0,1,2],"architecture_span":[0,1,2],"#,
         r#""declarations":[],"types":[],"unknowns":[],"generics":[],"ports":[],"objects":[],"#,

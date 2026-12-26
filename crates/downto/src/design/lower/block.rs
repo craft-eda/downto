@@ -56,21 +56,32 @@ impl<'a> Build<'a> {
     /// The objects of the declarative part `t` of the block being lowered,
     /// and of the packages in it (LRM 14.4.2).
     pub(super) fn declared(&mut self, t: &Typed) -> R<()> {
+        self.declare_all(Arena::Unit(t.unit), t.region, &t.inits)
+    }
+
+    /// The objects of the declarative region `region` of `arena`, with the
+    /// initial values that elaboration evaluated.
+    pub(super) fn declare_all(
+        &mut self,
+        arena: Arena,
+        region: hir::RegionId,
+        inits: &[(DeclKey, Result<eval::Value, Stop>)],
+    ) -> R<()> {
         let inits: FastMap<&DeclKey, &Result<eval::Value, Stop>> =
-            t.inits.iter().map(|(k, v)| (k, v)).collect();
+            inits.iter().map(|(k, v)| (k, v)).collect();
         // The full declarations of deferred constants, which declare no
         // constant of their own (LRM 4.8, 6.4.2.2).
         let mut full: FastSet<(Arena, DeclId)> = FastSet::default();
         let mut stack = vec![Declaring {
-            source: self.source(t.unit),
-            region: t.region,
+            source: self.source(arena),
+            region,
             next: 0,
             package: None,
             instance: None,
         }];
         while let Some(top) = stack.last_mut() {
             let source = top.source.clone();
-            let entry = source.tree.region(top.region).entries.get(top.next);
+            let entry = source.tree().region(top.region).entries.get(top.next);
             let Some(entry) = entry else {
                 stack.pop();
                 continue;
@@ -102,7 +113,7 @@ impl<'a> Build<'a> {
                 instance: instance.clone(),
                 ..key.clone()
             };
-            let decl = source.tree.decl(d);
+            let decl = source.tree().decl(d);
             match (&decl.kind, decl.region) {
                 (DeclKind::Constant { .. }, _) if full.contains(&(source.arena, d)) => {}
                 (
@@ -198,13 +209,7 @@ impl<'a> Build<'a> {
         });
         let mut parts = Vec::new();
         for (arena, path) in body.into_iter().chain([(shape.spec, shape.prefix.clone())]) {
-            let Arena::Unit(unit) = arena else {
-                return broken(format!(
-                    "package instance {} is of a local package",
-                    key.name
-                ));
-            };
-            let source = self.source(unit);
+            let source = self.source(arena);
             // The package or package body at the path.
             let (at, is_body) = match path.split_last() {
                 Some((RegionSeg::Decl(name, which), around)) => {
@@ -219,6 +224,7 @@ impl<'a> Build<'a> {
                     (Container::Decl(k), is_body)
                 }
                 _ => {
+                    let unit = arena.unit();
                     let kind = resolve::unit_id(self.db, unit).map(|u| u.kind);
                     (Container::Unit(unit), kind == Some(UnitKind::PackageBody))
                 }
@@ -227,7 +233,7 @@ impl<'a> Build<'a> {
                 None => hir::ItemTree::ROOT,
                 Some((RegionSeg::Decl(name, which), around)) => {
                     let found = source.table.find_at(around, name, which);
-                    match found.and_then(|d| source.tree.decl(d).region) {
+                    match found.and_then(|d| source.tree().decl(d).region) {
                         Some(r) => r,
                         // `new` names a package instance, which is an error.
                         None => return Ok(Vec::new()),
@@ -282,7 +288,7 @@ impl<'a> Build<'a> {
         span: SpanId,
     ) -> R<Described> {
         let name = &key.name;
-        let arena = Arena::Unit(self.arch);
+        let arena = self.declaring_arena(key);
         let v = match (kind, self.indication(key)) {
             // A file is of a file type, which has no constraint to evaluate
             // (LRM 6.4.2.5).
@@ -293,7 +299,7 @@ impl<'a> Build<'a> {
             _ => self.replay()?.ev(arena).decl_value(key),
         };
         let (source, d) = self.declaration_of(&key.uninstantiated())?;
-        let data = source.data.decls.get(d.0 as usize);
+        let data = source.data().get(d.0 as usize);
         let sub = match v {
             DeclVal::Constant(v) => {
                 let what = match kind {
@@ -305,6 +311,11 @@ impl<'a> Build<'a> {
                     true => Err(Stop::Failed),
                     false => v,
                 };
+                if let (Err(stop), Some(DeclData::Object { init: Some(x), .. })) = (&v, data)
+                    && self.reads(key, *x, *stop)?
+                {
+                    return self.constant_read(key, &what, data, span);
+                }
                 let (ty, value) = self.value_of(key, &what, &v, span)?;
                 return Ok(Described {
                     kind: ObjectKind::Constant,
@@ -348,8 +359,7 @@ impl<'a> Build<'a> {
         };
         let given = match data {
             Some(DeclData::Object { init: Some(x), .. }) => {
-                let v = self.initial(key, &what, *x, sub, &ty, init, span)?;
-                Some(Init::Value(v))
+                Some(self.initial(key, &what, *x, sub, &ty, init, span)?)
             }
             _ => None,
         };
@@ -372,6 +382,63 @@ impl<'a> Build<'a> {
             kind,
             ty,
             init: given,
+        })
+    }
+
+    /// The constant `key` of a process whose value, that of the expression in
+    /// `data`, reads a signal or variable (LRM 6.4.2.2).
+    fn constant_read(
+        &mut self,
+        key: &DeclKey,
+        what: &str,
+        data: Option<&DeclData>,
+        span: SpanId,
+    ) -> R<Described> {
+        let Some(DeclData::Object {
+            subtype,
+            init: Some(x),
+        }) = data
+        else {
+            return broken(format!("{what} has no value"));
+        };
+        let sub = self.evaluate(key, |ev| ev.indication(*subtype))?;
+        let sub = sub.unwrap_or(Err(Stop::NotStatic(Why::Instance)));
+        let at = self.at_expr(key.arena, *x, span);
+        let value = format!("the value of {what}");
+        let value = self.tree(key.arena, *x, sub.as_ref().ok(), &value, at)?;
+        let before = self.mark();
+        let mut holder = Holder::new(what, span);
+        // Its value gives an index range left open (LRM 5.3.2.2).
+        holder.free = true;
+        let ty = match (&sub, self.indication(key)) {
+            (Ok(s), Some(d)) => self.subtype(s, &d, &mut holder)?,
+            (Ok(_), None) => return broken(format!("{what} has a subtype and no type")),
+            (Err(stop), _) => {
+                let gap = self.stopped(key, *stop, true);
+                Known::Unknown(self.unknown(gap, format!("the subtype of {what}"), span))
+            }
+        };
+        // Where the value has an index range before the design runs, that is it.
+        let of = self.exprs[value.index()].ty;
+        let ty = match (ty, of) {
+            (Known::Known(own), Known::Known(v))
+                if self.is_open(ty)
+                    && !self.is_open(of)
+                    && self.types[own.index()].base == self.types[v.index()].base =>
+            {
+                let given = self.types[v.index()].clone();
+                self.undo(&before);
+                Known::Known(self.intern(Type {
+                    mark: None,
+                    ..given
+                }))
+            }
+            _ => ty,
+        };
+        Ok(Described {
+            kind: ObjectKind::Constant,
+            ty,
+            init: Some(Init::Expr(value)),
         })
     }
 
@@ -400,7 +467,10 @@ impl<'a> Build<'a> {
         span: SpanId,
     ) -> R<Known<TypeId>> {
         match (sub, self.indication(key)) {
-            (Ok(s), Some(d)) => self.subtype(s, &d, &mut Holder::new(what, span)),
+            (Ok(s), Some(d)) => {
+                let mut holder = self.holder(key, what, span);
+                self.subtype(s, &d, &mut holder)
+            }
             (Ok(_), None) => broken(format!("{what} has a subtype and no type")),
             (Err(stop), _) => {
                 let gap = self.stopped(key, stop, true);
@@ -470,10 +540,10 @@ impl<'a> Build<'a> {
         ty: &Known<TypeId>,
         given: Option<&Result<eval::Value, Stop>>,
         span: SpanId,
-    ) -> R<Known<Value>> {
+    ) -> R<Init> {
         let sub = match (sub, ty) {
             // The subtype it must belong to is not known either.
-            (_, Known::Unknown(u)) => return Ok(Known::Unknown(*u)),
+            (_, Known::Unknown(u)) => return Ok(Init::Value(Known::Unknown(*u))),
             (Ok(s), _) => s,
             (Err(_), Known::Known(_)) => return broken(format!("{what} has no subtype")),
         };
@@ -487,7 +557,26 @@ impl<'a> Build<'a> {
                 found.unwrap_or(Err(Stop::NotStatic(Why::Instance)))
             }
         };
-        self.initial_value(key, what, "initial", v, span)
+        if let Err(stop) = v
+            && self.reads(key, x, stop)?
+        {
+            let at = self.at_expr(key.arena, x, span);
+            let what = format!("the initial value of {what}");
+            return Ok(Init::Expr(self.tree(key.arena, x, Some(sub), &what, at)?));
+        }
+        let v = self.initial_value(key, what, "initial", v, span)?;
+        Ok(Init::Value(v))
+    }
+
+    /// Whether the initial value `x` of the object `key` of a process, at
+    /// which evaluation stopped, reads what has a value only once the design
+    /// is elaborated, such as a signal.
+    fn reads(&mut self, key: &DeclKey, x: hir::ExprId, stop: Stop) -> R<bool> {
+        let local = matches!(key.arena, Arena::Body(_)) && key.instance.is_none();
+        Ok(local
+            && matches!(stop, Stop::NotStatic(_))
+            && self.replay()?.ev(key.arena).is_typed(x)
+            && self.runs(key.arena, x, stop)?)
     }
 
     /// The value of the default expression `x` of the port `key` of subtype
@@ -549,9 +638,9 @@ impl<'a> Build<'a> {
         one
     }
 
-    /// The concurrent body of the architecture.
+    /// The body of the statements being lowered.
     pub(super) fn statement_arena(&self) -> Arena {
-        Arena::Body(hir::BodyId::Concurrent(self.arch))
+        Arena::Body(self.body)
     }
 
     pub(super) fn maps(&mut self) -> Rc<Maps> {
@@ -563,6 +652,13 @@ impl<'a> Build<'a> {
     /// The instances in the block `top` of the design entity and the blocks
     /// within it. With `dead`, elaboration did not enter it.
     pub(super) fn statements(&mut self, top: &elab::Region, dead: Option<UnknownId>) -> R<()> {
+        // The passive statements of the entity come first (LRM 14.5.1).
+        if let Some(entity) = self.entity {
+            let arch = std::mem::replace(&mut self.body, hir::BodyId::Concurrent(entity));
+            let body = hir::body(self.db, self.body);
+            self.processes(&body.top, hir::ItemTree::ROOT, dead)?;
+            self.body = arch;
+        }
         let body = self.maps().body.clone();
         self.processes(&body.top, hir::ItemTree::ROOT, dead)?;
         let mut steps = vec![Step::Children(top, 0, RegionId(0))];
@@ -597,8 +693,8 @@ impl<'a> Build<'a> {
         dead: Option<UnknownId>,
         steps: &mut Vec<Step<'r>>,
     ) -> R<()> {
-        // A PSL directive is no block and no instance: it is among what
-        // `Part::Processes` leaves out.
+        // A PSL directive is no block and no instance: it is among the
+        // processes.
         let maps = self.maps();
         let stmt = &maps.body.stmt(c.stmt).kind;
         if matches!(stmt, StmtKind::Psl) {
@@ -848,10 +944,10 @@ impl<'a> Build<'a> {
 
     /// The implicit signal GUARD of a block and its condition (LRM 11.2).
     fn guard(&mut self, t: &Typed, x: hir::ExprId) -> R<Guard> {
-        let source = self.source(t.unit);
-        let entries = &source.tree.region(t.region).entries;
+        let source = self.source(Arena::Unit(t.unit));
+        let entries = &source.tree().region(t.region).entries;
         let key = entries.iter().find_map(|e| match e.kind {
-            EntryKind::Decl(d) if source.tree.decl(d).kind == DeclKind::Guard => {
+            EntryKind::Decl(d) if source.tree().decl(d).kind == DeclKind::Guard => {
                 source.table.key(d)
             }
             _ => None,
@@ -997,9 +1093,9 @@ impl<'a> Build<'a> {
         unit: UnitSource,
         region: hir::RegionId,
     ) -> R<Vec<(DeclId, DeclKey)>> {
-        let s = self.source(unit);
+        let s = self.source(Arena::Unit(unit));
         Ok(elab::interface(
-            &s.tree,
+            s.tree(),
             &s.table,
             region,
             hir::ListKind::Port,

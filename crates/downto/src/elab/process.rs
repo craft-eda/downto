@@ -228,6 +228,24 @@ pub fn process_shape_query(
     })
 }
 
+/// The rule of LRM 10.2 for the statements of one body.
+pub(crate) struct Rule<'a>(Analyser<'a>);
+
+impl<'a> Rule<'a> {
+    pub(crate) fn new(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
+        Self(Analyser::new(db, project, arena))
+    }
+
+    /// The set the rule constructs from the condition `e` of a wait
+    /// statement without a sensitivity clause.
+    pub(crate) fn condition(&mut self, e: ExprId) -> Vec<Lsp> {
+        let mut names = Vec::new();
+        self.0.rule(e, &mut names);
+        in_order(&mut names);
+        dedup(names.into_iter().map(|n| n.1).collect())
+    }
+}
+
 /// A name of a signal that a rule adds to a set: the expression at its root,
 /// and its longest static prefix.
 type Found = (ExprId, Lsp);

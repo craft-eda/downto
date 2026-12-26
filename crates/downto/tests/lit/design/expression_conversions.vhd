@@ -23,7 +23,6 @@
 -- CHECK-NEXT: type 15: std.standard.integer range -2147483648 to 2147483647
 -- CHECK-NEXT: type 16: work.top(rtl).state enumeration (idle, run, stop) range idle to stop
 -- CHECK-NEXT: unknown 0: an index range of port open_v: unconstrained, DT0600 at t.vhd:{{[0-9.]+}}: an index range of port open_v is open, and no actual gives it (LRM 5.3.2.2, 14.2) (in work.top(rtl))
--- CHECK-NEXT: unknown 1: the value assigned: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the value assigned is not evaluated (unsupported) (in work.top(rtl))
 -- CHECK-NEXT: port v : in type 2, unresolved at
 -- CHECK-NEXT: port clk : in type 3, unresolved at
 -- CHECK-NEXT: port n : in type 4, unresolved at
@@ -56,11 +55,10 @@
 -- CHECK-NEXT: process in block 0: assignment on s at
 -- CHECK-NEXT: s2 <= type 6'rightof(s) : type 16
 -- CHECK-NEXT: process in block 0: assignment on open_v at
--- CHECK-NEXT: m3 <= unknown 1
+-- CHECK-NEXT: m3 <= open_v'length
 -- CHECK-NEXT: process in block 0: assignment on v at
 -- CHECK-NEXT: m4 <= 4
 -- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0600]: an index range of port open_v is open, and no actual gives it (LRM 5.3.2.2, 14.2) (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the value assigned is not evaluated (unsupported) (in work.top(rtl))
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

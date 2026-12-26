@@ -1251,7 +1251,8 @@ pub fn decl_span(db: &dyn Db, key: &DeclKey) -> Option<Span> {
     decl_span_in(db, &Nodes::default(), key)
 }
 
-fn decl_span_in(db: &dyn Db, nodes: &Nodes, key: &DeclKey) -> Option<Span> {
+/// The same with the nodes of its unit at hand.
+pub(crate) fn decl_span_in(db: &dyn Db, nodes: &Nodes, key: &DeclKey) -> Option<Span> {
     let (it, d) = decl_of(db, key)?;
     let decl = it.tree().decl(d).clone();
     let unit = key.arena.unit();
@@ -1262,7 +1263,12 @@ fn decl_span_in(db: &dyn Db, nodes: &Nodes, key: &DeclKey) -> Option<Span> {
                 return None;
             };
             let (_, map) = hir::body_with_source_map(db, b);
-            node_at(db, nodes, unit, map.stmt_node(s)?)?
+            let node = node_at(db, nodes, unit, map.stmt_node(s)?)?;
+            // The parameter of a loop stands before its statements.
+            let parameter = decl.kind == DeclKind::LoopParameter;
+            let scheme = |n: &SyntaxNode| parameter && n.kind() == K::IterationScheme;
+            let head = node.children().find(scheme);
+            head.unwrap_or(node)
         }
         Src::Label => {
             let region = it.tree().region_of_decl(d);

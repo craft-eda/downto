@@ -6,7 +6,7 @@ use downto::api::{ArchDefault, DesignReport, ElabRequest, Session};
 use downto::design::{
     BaseType, Binding, BlackBoxGenericKind, Bounds, Choice, Delay, Design, DesignUnit,
     DynamicRange, ExprId, ExprKind, Generic, GenericKind, GlobalOrigin, IndexRange, Init, Known,
-    Object, ObjectKind, PackageActual, Part, ProcessOrigin, Reason, RegionKind, Resolution,
+    Object, ObjectKind, PackageActual, Part, ProcessOrigin, Reason, RegionKind, Scheme, Resolution,
     Sensitivity, SpanId, StmtId, StmtKind, SubprogramActual, TypeId, TypeKind, Unit, UnitId,
     UnknownId, Value, code,
 };
@@ -296,30 +296,55 @@ fn facts(design: &Design) -> Vec<String> {
     out
 }
 
-/// The signal assignments of a design with the signals each is sensitive
-/// to, the instances of a unit written out.
-fn assignments(design: &Design) -> Vec<String> {
+/// The processes of a design with the signals each is sensitive to and the
+/// constants and variables it declares, the instances of a unit written out.
+fn processes(design: &Design) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack: Vec<UnitId> = design.top.into_iter().collect();
     while let Some(id) = stack.pop() {
         let DesignUnit { unit: u, children, .. } = &design.units[id.index()];
         stack.extend(children);
         for p in &u.processes {
-            assert_eq!(p.origin, ProcessOrigin::Assignment);
-            let Sensitivity::Inferred(names) = &p.sensitivity else {
-                panic!("{p:?}");
+            let word = match p.origin {
+                ProcessOrigin::Process => "process",
+                ProcessOrigin::Assignment => "assignment",
+                ProcessOrigin::Call => "call",
+                ProcessOrigin::Assertion => "assertion",
+                // No process of `elab`.
+                ProcessOrigin::Psl => continue,
+            };
+            let (names, all) = match &p.sensitivity {
+                Sensitivity::None => (&[][..], false),
+                Sensitivity::List(names) => (names.as_slice(), false),
+                Sensitivity::Inferred(names) => {
+                    (names.as_slice(), p.origin == ProcessOrigin::Process)
+                }
             };
             let names = names.iter().map(|&x| root(u, x)).collect();
-            out.push(sensitive(p.postponed, names));
+            let locals = p.locals.iter().map(|o| &u.objects[o.index()]);
+            let locals = locals.filter(|o| {
+                // `elab` lists no object of a package in a process.
+                matches!(o.kind, ObjectKind::Constant | ObjectKind::Variable { .. })
+                    && o.package.is_none()
+            });
+            let locals = locals.map(|o| o.name.to_string()).collect();
+            out.push(sensitive(p.postponed, word, all, names, locals));
         }
     }
     out.sort();
     out
 }
 
-fn sensitive(postponed: bool, names: BTreeSet<String>) -> String {
-    let word = if postponed { "postponed assignment" } else { "assignment" };
-    format!("{word} {names:?}")
+fn sensitive(
+    postponed: bool,
+    word: &str,
+    all: bool,
+    names: BTreeSet<String>,
+    locals: BTreeSet<String>,
+) -> String {
+    let postponed = if postponed { "postponed " } else { "" };
+    let all = if all { " all" } else { "" };
+    format!("{postponed}{word}{all} {names:?} {locals:?}")
 }
 
 /// The name of the object that `x` is of.
@@ -328,8 +353,9 @@ fn root(u: &Unit, mut x: ExprId) -> String {
         x = match &u.exprs[x.index()].kind {
             ExprKind::Object(o) => return u.objects[o.index()].name.to_string(),
             ExprKind::Global(g) => {
+                // One of an external name, which `elab` writes with its path.
                 let GlobalOrigin::Package(d) = u.globals[g.index()].origin else {
-                    panic!("an external object");
+                    return "<<".to_owned();
                 };
                 let name = u.expanded_name(d);
                 return name.rsplit('.').next().unwrap().to_owned();
@@ -347,16 +373,29 @@ fn root(u: &Unit, mut x: ExprId) -> String {
 
 /// The same of the dump of `elab`, which names an alias where the source
 /// does.
-fn assignments_of(dump: &str) -> Vec<String> {
+fn processes_of(dump: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut lines = dump.lines().peekable();
     while let Some(line) = lines.next() {
-        let Some(before) = line.strip_suffix("assignment") else {
+        let words = ["process", "assignment", "call", "assertion"];
+        let Some(word) = words.into_iter().find(|w| {
+            let before = line.strip_suffix(w);
+            before.is_some_and(|b| b.ends_with(": ") || b.ends_with(": postponed "))
+        }) else {
             continue;
         };
         let names = lines
             .next_if(|l| l.trim_start().starts_with("sensitivity "))
             .map_or("", |l| l.trim_start().trim_start_matches("sensitivity "));
+        let all = names.strip_prefix("all:");
+        let (names, all) = (all.unwrap_or(names), all.is_some());
+        let mut locals = BTreeSet::new();
+        while let Some(l) = lines.next_if(|l| {
+            let l = l.trim_start();
+            l.starts_with("variable ") || l.starts_with("constant ")
+        }) {
+            locals.insert(l.split_whitespace().nth(1).unwrap().to_owned());
+        }
         // The commas between names, not those between indexes.
         let mut depth = 0;
         let names = names.split(|c| {
@@ -364,10 +403,11 @@ fn assignments_of(dump: &str) -> Vec<String> {
             depth == 0 && c == ','
         });
         let names = names.map(str::trim).filter(|n| !n.is_empty()).map(|n| {
-            let end = n.find(['.', '(', '\'']).unwrap_or(n.len());
+            let end = n.find(['.', '(', '\'', ' ']).unwrap_or(n.len());
             n[..end].to_owned()
         });
-        out.push(sensitive(before.ends_with("postponed "), names.collect()));
+        let postponed = line.ends_with(&format!(": postponed {word}"));
+        out.push(sensitive(postponed, word, all, names.collect(), locals));
     }
     out.sort();
     out
@@ -557,10 +597,12 @@ fn check_unit(d: &DesignUnit) {
         if let ObjectKind::File { open: Some(o) } = kind {
             return [Some(o.logical_name), o.kind];
         }
-        assert!(!matches!(init, Some(Init::Expr(_))));
         // The value of a constant is there, or the reason it is not.
         assert!(*kind != ObjectKind::Constant || init.is_some());
-        [None, None]
+        match init {
+            Some(Init::Expr(x)) => [Some(*x), None],
+            _ => [None, None],
+        }
     };
     for o in &u.objects {
         at(o.span);
@@ -571,7 +613,9 @@ fn check_unit(d: &DesignUnit) {
     }
     for g in &u.globals {
         at(g.span);
-        object(&g.ty, &g.kind, &g.init);
+        for x in object(&g.ty, &g.kind, &g.init).into_iter().flatten() {
+            used[x.index()] += 1;
+        }
     }
     let mut child = 0;
     for i in &u.instances {
@@ -648,12 +692,17 @@ fn check_unit(d: &DesignUnit) {
     }
     let mut shared = HashSet::new();
     let mut run = vec![0; u.stmts.len()];
+    let mut local = HashSet::new();
     for p in &u.processes {
         at(p.span);
         assert!(p.region.index() < u.regions.len());
         p.body.iter().for_each(|s| run[s.index()] += 1);
-        if let Sensitivity::Inferred(names) = &p.sensitivity {
+        if let Sensitivity::Inferred(names) | Sensitivity::List(names) = &p.sensitivity {
             names.iter().for_each(|x| used[x.index()] += 1);
+        }
+        for o in &p.locals {
+            assert_eq!(u.objects[o.index()].region, p.region);
+            assert!(local.insert(*o), "an object of two processes");
         }
     }
     for (i, s) in u.stmts.iter().enumerate() {
@@ -664,12 +713,15 @@ fn check_unit(d: &DesignUnit) {
                 run[s.index()] += 1;
             }
         };
+        // The assignments of a conditional or selected one share its target.
+        let mut once = |x: ExprId, used: &mut Vec<usize>| {
+            used[x.index()] += usize::from(shared.insert(x));
+        };
         match &s.kind {
             StmtKind::SignalAssign { target, delay, waveform } => {
-                let mut once = |x: ExprId| used[x.index()] += usize::from(shared.insert(x));
-                once(*target);
+                once(*target, &mut used);
                 if let Delay::Inertial { reject: Some(x) } = delay {
-                    once(*x);
+                    once(*x, &mut used);
                 }
                 for x in waveform.iter().flat_map(|w| [w.value, w.after]).flatten() {
                     used[x.index()] += 1;
@@ -690,10 +742,49 @@ fn check_unit(d: &DesignUnit) {
                     within(&a.body);
                 }
             }
-            StmtKind::Unknown(_) => {}
+            StmtKind::VariableAssign { target, value }
+            | StmtKind::Force { target, value, .. } => {
+                once(*target, &mut used);
+                used[value.index()] += 1;
+            }
+            StmtKind::Release { target, .. } => used[target.index()] += 1,
+            StmtKind::Wait { on, until, timeout } => {
+                on.iter().chain(until).chain(timeout).for_each(|x| used[x.index()] += 1);
+            }
+            StmtKind::Assert { condition, report, severity } => {
+                let all = [condition].into_iter().chain(report).chain(severity);
+                all.for_each(|x| used[x.index()] += 1);
+            }
+            StmtKind::Report { message, severity } => {
+                [message].into_iter().chain(severity).for_each(|x| used[x.index()] += 1);
+            }
+            StmtKind::Call(c) => {
+                let all = c.object.iter().chain(c.arguments.iter().flatten());
+                all.for_each(|x| used[x.index()] += 1);
+            }
+            StmtKind::Loop { scheme, body } => {
+                match scheme {
+                    Scheme::Forever => {}
+                    Scheme::While(x) => used[x.index()] += 1,
+                    Scheme::For { parameter, range } => {
+                        let o = &u.objects[parameter.index()];
+                        assert_eq!(o.kind, ObjectKind::LoopParameter);
+                        assert!(!local.contains(parameter));
+                        if let Bounds::Dynamic(r) = range {
+                            ends(r).iter().for_each(|x| used[x.index()] += 1);
+                        }
+                    }
+                }
+                within(body);
+            }
+            StmtKind::Next { condition, .. } | StmtKind::Exit { condition, .. } => {
+                condition.iter().for_each(|x| used[x.index()] += 1);
+            }
+            StmtKind::Null | StmtKind::Unknown(_) => {}
             other => panic!("{other:?} is not lowered yet"),
         }
     }
+    check_exits(u);
     assert!(run.iter().all(|n| *n == 1), "each statement has one user: {run:?}");
     assert!(used.iter().all(|n| *n == 1), "each expression has one user: {used:?}");
     let text = format!("{u:?}");
@@ -706,7 +797,31 @@ fn check_unit(d: &DesignUnit) {
         let unused = unused(&text, id, len);
         assert!(unused.is_empty(), "nothing names {id} {unused:?}");
     }
-    assert!(placed.iter().all(|p| *p), "a place is of nothing");
+    let lost = placed.iter().position(|p| !p).map(|i| d.span(SpanId(i as u32)));
+    assert!(lost.is_none(), "a place is of nothing: {lost:?}");
+}
+
+/// Each next and exit statement is in as many loops as it names.
+fn check_exits(u: &Unit) {
+    let mut todo: Vec<(StmtId, u32)> =
+        u.processes.iter().flat_map(|p| p.body.iter().map(|s| (*s, 0))).collect();
+    while let Some((s, depth)) = todo.pop() {
+        let mut within = |list: &[StmtId], depth| todo.extend(list.iter().map(|s| (*s, depth)));
+        match &u.stmts[s.index()].kind {
+            StmtKind::Next { outward, .. } | StmtKind::Exit { outward, .. } => {
+                assert!(*outward < depth, "loop {outward} of {depth}");
+            }
+            StmtKind::Loop { body, .. } => within(body, depth + 1),
+            StmtKind::If { branches, otherwise } => {
+                branches.iter().for_each(|b| within(&b.body, depth));
+                within(otherwise, depth);
+            }
+            StmtKind::Case { alternatives, .. } => {
+                alternatives.iter().for_each(|a| within(&a.body, depth));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Every top of the corpus gives the hierarchy of `elab` with the root it
@@ -719,8 +834,8 @@ fn corpus_tops_have_designs() {
     let results = pool::map(&designs, |d| d.name.clone(), Reused::new, |r, design| {
         let s = r.load(&files_of(&design.files));
         let mut problems = Vec::new();
-        let mut counts = [0usize; 6];
-        let mut processes = 0;
+        let mut counts = [0usize; 7];
+        let mut sum = 0;
         for (n, top) in design.tops.iter().enumerate() {
             let req = request(top, ArchDefault::LastInFileOrder);
             let name = format!("{} {}", design.name, n + 1);
@@ -739,8 +854,8 @@ fn corpus_tops_have_designs() {
                 problems.push(format!("{name}: the JSON is not canonical"));
             }
             let text = dump::design(&report);
-            if !text.starts_with("downto-design 3\ntop: ")
-                || text.matches("not yet emitted: ").count() != 3 * report.design.units.len()
+            if !text.starts_with("downto-design 4\ntop: ")
+                || text.matches("not yet emitted: ").count() != 2 * report.design.units.len()
             {
                 problems.push(format!("{name}: {text}"));
             }
@@ -759,8 +874,8 @@ fn corpus_tops_have_designs() {
             }
             // `elab` names an alias where the design has the object.
             let (mut seen, mut shown) =
-                (assignments_of(&dump::elab(&elab)), assignments(&report.design));
-            processes += shown.len();
+                (processes_of(&dump::elab(&elab)), processes(&report.design));
+            sum += shown.len();
             assert_eq!(seen.len(), shown.len(), "{name}");
             let all: HashSet<String> = shown.iter().cloned().collect();
             let before: HashSet<String> = seen.iter().cloned().collect();
@@ -772,7 +887,13 @@ fn corpus_tops_have_designs() {
             };
             for a in &seen {
                 let alias = a.split('"').skip(1).step_by(2).any(|n| !object(n));
-                if !alias {
+                // One with an expression that is not known has none of its
+                // names, or not all.
+                let word = a.split('{').next().unwrap();
+                let at = shown.iter().position(|s| s.starts_with(word) && s.contains("\"?\""));
+                if let Some(i) = at {
+                    shown.swap_remove(i);
+                } else if !alias {
                     problems.push(format!("{name}: {a} of elab is not among {shown:?}"));
                 }
             }
@@ -792,15 +913,16 @@ fn corpus_tops_have_designs() {
                 counts[2] += unit.unit.ports.len();
                 counts[3] += unit.unit.types.len();
                 counts[4] += unit.unit.unknowns.len();
+                counts[6] += unit.unit.stmts.len();
             }
             if own.len() > explained {
                 problems.push(format!("{name}: a warning is of no unknown"));
             }
         }
-        counts[5] = processes;
+        counts[5] = sum;
         (problems, counts)
     });
-    let mut total = [0usize; 6];
+    let mut total = [0usize; 7];
     let mut failures = Vec::new();
     for (problems, counts) in results {
         failures.extend(problems);
@@ -808,9 +930,9 @@ fn corpus_tops_have_designs() {
             *t += c;
         }
     }
-    let [tops, generics, ports, types, unknowns, assignments] = total;
+    let [tops, generics, ports, types, unknowns, processes, statements] = total;
     println!(
-        "design: {tops} tops, {generics} generics, {ports} ports, {types} types, {assignments} assignments, {unknowns} unknowns"
+        "design: {tops} tops, {generics} generics, {ports} ports, {types} types, {processes} processes, {statements} statements, {unknowns} unknowns"
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(tops > 400 && ports > 0 && generics > 0);
@@ -920,6 +1042,7 @@ fn errors_explain_the_unknowns_of_rejected_designs() {
                 .map(|(path, d)| (path, d.code, &d.message, d.span.range.start, d.span.range.end))
                 .collect();
             for u in &report.design.units {
+                let open = u.explanations.iter().any(|e| e.reason == Reason::Unconstrained);
                 for (x, e) in u.unit.unknowns.iter().zip(&u.explanations) {
                     count += usize::from(e.reason == Reason::Error);
                     let path = &report.design.files[e.span.file as usize].path;
@@ -933,7 +1056,10 @@ fn errors_explain_the_unknowns_of_rejected_designs() {
                         Reason::Unsupported => {
                             e.message.contains(" denotes is not elaborated")
                                 || e.message.contains(" is not evaluated (generic)")
+                                || e.message.contains(" calls a subprogram that is not elaborated")
                                 || e.message.contains(" not lowered")
+                                // The length of a port left open.
+                                || (open && e.message.contains(" is not evaluated (unsupported)"))
                         }
                     };
                     if !explained {
@@ -1049,7 +1175,7 @@ fn a_design_is_typed_data() {
     let top = &design.units[design.top.unwrap().index()];
     let unit = &top.unit;
     assert_eq!(unit.entity.as_str(), "top");
-    assert!(!unit.is_complete() && unit.pending.contains(&Part::Processes));
+    assert!(!unit.is_complete() && unit.pending.contains(&Part::Subprograms));
     let GenericKind::Constant(n) = unit.generics[0].kind else {
         panic!("a constant");
     };
@@ -1401,9 +1527,85 @@ const FAULTS: &[Fault] = &[
     fault("type t is range 0 to @; signal z : t;", "3", "x"),
 ];
 
-/// The facts a design with these declarations does not know: what each is,
-/// with the reason and the diagnostic.
-fn unknown_facts(declarations: &str) -> (Vec<(String, Reason, String)>, Vec<String>) {
+/// Faults in the declarations and statements of a process.
+const PROCESS_FAULTS: &[Fault] = &[
+    fault("process is @; begin wait; end process;", "variable w : bit_vector(v'range)", "variable w : bit_vector(nosuch'range)"),
+    fault("process is variable w : @; begin wait; end process;", "integer", "nosuch"),
+    fault("process is variable w : @; begin wait; end process;", "bit_vector(1 to 2)", "bit_vector"),
+    fault("process is variable w : integer := @; begin wait; end process;", "x", "nosuch"),
+    fault("process is constant w : integer := @; begin wait; end process;", "x", "nosuch"),
+    fault("process is constant w : integer := @; variable z : integer := w; begin wait; end process;", "3", "nosuch"),
+    fault("process is type t is range 0 to @; variable w : t; begin w := 0; wait; end process;", "3", "nosuch"),
+    fault("process is type t is range 0 to @; variable w : t; begin w := 0; wait; end process;", "3", "x"),
+    fault("process is file f : @; begin wait; end process;", "std.textio.text", "nosuch"),
+    fault("process is alias w is @; variable z : integer; begin z := w; wait; end process;", "x", "nosuch"),
+    fault("process is alias w is v(@); variable z : bit; begin z := w; wait; end process;", "1", "9"),
+    fault("process (@) is begin end process;", "x", "nosuch"),
+    fault("process (@) is begin end process;", "x", "k6"),
+    fault("process (@) is begin end process;", "v(1)", "v('1')"),
+    fault("process (all) is begin x <= @; end process;", "x + 1", "nosuch"),
+    fault("process is begin wait on @; end process;", "x", "nosuch"),
+    fault("process is begin wait on @; end process;", "x", "k6"),
+    fault("process is begin wait until @; end process;", "x = 1", "x"),
+    fault("process is begin wait until @; end process;", "x = 1", "x = '1'"),
+    fault("process is begin wait for @; end process;", "1 ns", "1"),
+    fault("process is begin assert @; wait; end process;", "x = 1", "nosuch"),
+    fault("process is begin assert x = 1 report @; wait; end process;", "\"a\"", "1"),
+    fault("process is begin assert x = 1 severity @; wait; end process;", "note", "nosuch"),
+    fault("process is begin report @; wait; end process;", "\"a\"", "nosuch"),
+    fault("process is begin x <= @; wait; end process;", "1", "'1'"),
+    fault("process is begin x <= 1 after @; wait; end process;", "1 ns", "nosuch"),
+    fault("process is begin x <= reject @ inertial 1 after 2 ns; wait; end process;", "1 ns", "nosuch"),
+    fault("process is begin @ <= '1'; wait; end process;", "v(1)", "v(nosuch)"),
+    fault("process is begin @ <= 1; wait; end process;", "x", "k6"),
+    fault("process is begin x <= 1 when @ else 2; wait; end process;", "x = 1", "nosuch"),
+    fault("process is begin with x select x <= 1 when @, 2 when others; wait; end process;", "1", "nosuch"),
+    fault("process is begin with @ select x <= 1 when 1, 2 when others; wait; end process;", "x", "nosuch"),
+    fault("process is begin x <= force @; wait; end process;", "1", "nosuch"),
+    fault("process is begin @ <= force 1; wait; end process;", "x", "k6"),
+    fault("process is begin x <= @; wait; end process;", "1", "guarded 1"),
+    fault("process is begin m : loop exit; end loop; l : loop @; end loop; end process;", "exit l", "exit m"),
+    fault("process is begin @ <= release; wait; end process;", "x", "nosuch"),
+    fault("process is begin @ <= release; wait; end process;", "x", "k6"),
+    fault("process is variable w : integer; begin @ := 1; wait; end process;", "w", "x"),
+    fault("process is variable w : integer; begin w := @; wait; end process;", "1", "nosuch"),
+    fault("process is variable w : integer; begin w := 1 when @ else 2; wait; end process;", "x = 1", "x"),
+    fault("process is variable w, z : integer; begin (w, z) := @; wait; end process;", "integer_vector'(1, 2)", "integer_vector'(1, nosuch)"),
+    fault("process is begin if @ then x <= 1; end if; wait; end process;", "x = 1", "nosuch"),
+    fault("process is begin if x = 1 then x <= 1; elsif @ then x <= 2; end if; wait; end process;", "x = 2", "x"),
+    fault("process is begin if x = 1 then x <= @; end if; wait; end process;", "1", "nosuch"),
+    fault("process is begin case @ is when 1 => null; when others => null; end case; wait; end process;", "x", "nosuch"),
+    fault("process is begin case x is when @ => null; when others => null; end case; wait; end process;", "1", "nosuch"),
+    fault("process is begin case x is when @ => null; when others => null; end case; wait; end process;", "1", "'1'"),
+    fault("process is begin case x is when @ => null; when others => null; end case; wait; end process;", "1 to 2", "1 to nosuch"),
+    fault("process is begin case x is when @ => null; when others => null; end case; wait; end process;", "1", "x"),
+    fault("process is begin for i in @ loop x <= i; end loop; wait; end process;", "0 to 3", "0 to nosuch"),
+    fault("process is begin for i in @ loop x <= 1; end loop; wait; end process;", "v'range", "nosuch'range"),
+    fault("process is begin for i in @ loop x <= 1; end loop; wait; end process;", "v'range", "x'range"),
+    fault("process is begin for i in @ loop x <= 1; end loop; wait; end process;", "v'range(1)", "v'range(2)"),
+    fault("process is begin for i in @ loop x <= 1; end loop; wait; end process;", "0 to x", "nosuch to x"),
+    fault("process is begin for i in @ loop x <= 1; end loop; wait; end process;", "natural range 0 to x", "nosuch range 0 to x"),
+    fault("process is begin while @ loop x <= 1; end loop; wait; end process;", "x = 1", "nosuch"),
+    fault("process is begin l : loop @; end loop; end process;", "exit l", "exit m"),
+    fault("process is begin l : loop exit when @; end loop; end process;", "x = 1", "nosuch"),
+    fault("process is begin l : loop next when @; end loop; end process;", "x = 1", "x"),
+    fault("process is begin @; wait; end process;", "null", "next"),
+    fault("process is begin @; wait; end process;", "null", "return"),
+    fault("process is begin @; wait; end process;", "null", "nosuch(x)"),
+    fault("process is type fs is file of integer; file f : fs; variable w : integer; begin @; wait; end process;", "read(f, w)", "read(f, nosuch)"),
+    fault("process is type fs is file of integer; file f : fs; variable w : integer; begin @; wait; end process;", "read(f, w)", "read(w, f)"),
+    fault("assert @;", "x = 1", "nosuch"),
+    fault("assert @ report \"a\";", "x = 1", "x"),
+    fault("l : assert x = 1 severity @;", "note", "1"),
+    fault("process is package p is constant w : integer := @; end package; begin x <= p.w; wait; end process;", "1", "nosuch"),
+];
+
+/// The facts a design with these declarations and statements does not know:
+/// what each is, with the reason and the diagnostic.
+fn unknown_facts(
+    declarations: &str,
+    statements: &str,
+) -> (Vec<(String, Reason, String)>, Vec<String>) {
     let text = format!(
         "package pack is
   constant b8 : bit_vector(7 downto 0) := x\"5a\";
@@ -1421,6 +1623,7 @@ architecture a of top is
   constant own : integer := b8'level;
   {declarations}
 begin
+  {statements}
 end architecture;
 "
     );
@@ -1441,8 +1644,15 @@ end architecture;
 #[test]
 fn faults_are_cited_where_they_are_the_cause() {
     let mut problems = Vec::new();
-    for f in FAULTS {
-        let of = |t: &str| unknown_facts(&f.declaration.replace('@', t));
+    let declared = FAULTS.iter().map(|f| (f, false));
+    for (f, process) in declared.chain(PROCESS_FAULTS.iter().map(|f| (f, true))) {
+        let of = |t: &str| {
+            let text = f.declaration.replace('@', t);
+            match process {
+                true => unknown_facts("", &text),
+                false => unknown_facts(&text, ""),
+            }
+        };
         let ((before, right), (after, wrong)) = (of(f.right), of(f.wrong));
         let name = f.declaration.replace('@', f.wrong);
         if !right.is_empty() || wrong.is_empty() {

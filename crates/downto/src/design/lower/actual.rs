@@ -139,7 +139,7 @@ impl Build<'_> {
         if let Some(c) = component {
             let key = c.key.uninstantiated();
             let (source, d) = self.declaration_of(&key)?;
-            let Some(region) = source.tree.decl(d).region else {
+            let Some(region) = source.tree().decl(d).region else {
                 return broken(format!("component {} has no declarations", key.name));
             };
             let formals = Receiver {
@@ -204,9 +204,9 @@ impl Build<'_> {
         }
         let maps = self.maps();
         let (unit, region) = h.region;
-        let s = self.source(unit);
+        let s = self.source(Arena::Unit(unit));
         let associations = |list: hir::ListKind, map: Option<&[Assoc]>| {
-            let formals = elab::interface(&s.tree, &s.table, region, list);
+            let formals = elab::interface(s.tree(), &s.table, region, list);
             let mut by = map.map_or_else(FastMap::default, |m| maps.by_formal(&formals, m));
             let ports = list == hir::ListKind::Port;
             let s = s.clone();
@@ -216,7 +216,7 @@ impl Build<'_> {
                 None if s
                     .table
                     .find(k)
-                    .is_some_and(|d| has_default(&s.tree.decl(d).kind)) =>
+                    .is_some_and(|d| has_default(&s.tree().decl(d).kind)) =>
                 {
                     None
                 }
@@ -453,7 +453,7 @@ impl Build<'_> {
     fn component_ports(&mut self, c: &Component) -> R<Vec<(DeclId, DeclKey)>> {
         let key = c.key.uninstantiated();
         let (source, d) = self.declaration_of(&key)?;
-        match source.tree.decl(d).region {
+        match source.tree().decl(d).region {
             Some(r) => self.formals(key.arena.unit(), r),
             None => broken(format!("component {} has no declarations", key.name)),
         }
@@ -483,7 +483,7 @@ impl Build<'_> {
             let sub = s.as_ref().map_err(|e| *e);
             let ty = self.signal_type(k, &what, sub, span)?;
             let (source, d) = self.declaration_of(&k.uninstantiated())?;
-            let DeclKind::InterfaceObject { mode, .. } = source.tree.decl(d).kind else {
+            let DeclKind::InterfaceObject { mode, .. } = source.tree().decl(d).kind else {
                 return broken(format!("{what} is no port"));
             };
             let default = self.local_default(c, i, &ty, span)?;
@@ -509,7 +509,7 @@ impl Build<'_> {
     fn black_box_generic(&mut self, key: &DeclKey, g: &elab::Generic) -> R<BlackBoxGeneric> {
         let span = self.span(key);
         let (source, d) = self.declaration_of(&key.uninstantiated())?;
-        let class = class_word(&source.tree.decl(d).kind);
+        let class = class_word(&source.tree().decl(d).kind);
         let kind = match (self.actual_of(key, g)?, class) {
             (Actual::Value(v), _) => {
                 let what = format!("generic {}", key.name);
@@ -563,14 +563,13 @@ impl Build<'_> {
         let (key, sub) = &c.ports[i];
         let (source, d) = self.declaration_of(&key.uninstantiated())?;
         let linkage = matches!(
-            source.tree.decl(d).kind,
+            source.tree().decl(d).kind,
             DeclKind::InterfaceObject {
                 mode: hir::Mode::Linkage,
                 ..
             }
         );
-        let Some(DeclData::Object { init: Some(x), .. }) = source.data.decls.get(d.0 as usize)
-        else {
+        let Some(DeclData::Object { init: Some(x), .. }) = source.data().get(d.0 as usize) else {
             return Ok(None);
         };
         if linkage {
@@ -682,7 +681,7 @@ impl Build<'_> {
     ) -> R<Option<ExprId>> {
         let (source, d) = self.declaration_of(local)?;
         if !matches!(
-            source.tree.decl(d).kind,
+            source.tree().decl(d).kind,
             DeclKind::InterfaceObject {
                 mode: hir::Mode::In,
                 default: true,
@@ -754,6 +753,7 @@ impl Build<'_> {
         let arena = self.statement_arena();
         let span = self.at_expr(arena, x, self.label);
         let around = (self.statement).map(|s| Around::Statement(s, formal.cloned()));
+        let around = around.or_else(|| self.around.clone());
         let typed = self.replay()?.ev(arena).is_typed(x);
         let object = match typed {
             true => self.object_sub(arena, x)?,
@@ -815,7 +815,7 @@ impl Build<'_> {
                 if stop == Stop::NotStatic(Why::Object)
                     || (self.running && self.runs(arena, x, stop)?) =>
             {
-                self.tree(arena, x, sub, what, span)
+                self.stopped_tree(arena, x, sub, stop, what, span)
             }
             Err(stop) => {
                 let gap = self.read(arena, x, stop, around);
@@ -878,7 +878,7 @@ impl Build<'_> {
             (Err(stop), _) => {
                 // What it reads has no value before the design runs.
                 if self.runs(arena, x, stop)? {
-                    return self.tree(arena, x, sub.as_ref().ok(), what, span);
+                    return self.stopped_tree(arena, x, sub.as_ref().ok(), stop, what, span);
                 }
                 let gap = self.read(arena, x, stop, around);
                 Ok(self.unknown_expr(gap, what.to_owned(), span))
@@ -891,6 +891,12 @@ impl Build<'_> {
     pub(super) fn object_name(&mut self, key: &DeclKey, span: SpanId) -> R<Named> {
         let (ty, kind) = match self.named.get(key) {
             Some(&o) => (self.objects[o.index()].ty, ExprKind::Object(o)),
+            // Of a subprogram in a process.
+            None if matches!(key.arena, Arena::Body(_)) && key.instance.is_none() => {
+                let gap = Gap::Unsupported("is declared in a subprogram, which is not lowered");
+                let u = self.unknown(gap, format!("the object {}", key.name), span);
+                (Known::Unknown(u), ExprKind::Unknown(u))
+            }
             None => match self.global(key)? {
                 Some(g) => (self.globals[g.index()].ty, ExprKind::Global(g)),
                 None => {
@@ -972,7 +978,7 @@ impl Build<'_> {
         let sub = match sub {
             Err(Stop::NotStatic(Why::Alias)) => {
                 let (source, d) = self.declaration_of(key)?;
-                match source.data.decls.get(d.0 as usize) {
+                match source.data().get(d.0 as usize) {
                     Some(DeclData::Alias {
                         subtype: Some(x), ..
                     }) => self

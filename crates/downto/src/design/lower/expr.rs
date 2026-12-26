@@ -46,8 +46,12 @@ struct Tree<'w> {
     /// The place of the whole, for a part without a text.
     near: SpanId,
     whole: (Arena, Hir),
+    /// Where evaluation of the whole stopped.
+    stop: Stop,
     todo: Vec<Task>,
     done: Vec<Named>,
+    /// The call of a procedure, which is no expression.
+    procedure: Option<Call>,
 }
 
 /// The state before an expression, to go back to when it turns out unknown.
@@ -102,7 +106,8 @@ struct Called {
     method: bool,
     /// The parameters that have an actual or a default.
     given: Vec<bool>,
-    result: Subtype,
+    /// None for a procedure.
+    result: Option<Subtype>,
     /// The operand types of the predefined operation, with which `&` tells
     /// an element from an array.
     params: Vec<Ty>,
@@ -175,12 +180,27 @@ impl<'a> Build<'a> {
         what: &str,
         span: SpanId,
     ) -> R<ExprId> {
+        self.stopped_tree(arena, x, sub, Stop::NotStatic(Why::Object), what, span)
+    }
+
+    /// The same of one at which evaluation stopped as `stop` says.
+    pub(super) fn stopped_tree(
+        &mut self,
+        arena: Arena,
+        x: Hir,
+        sub: Option<&Sub>,
+        stop: Stop,
+        what: &str,
+        span: SpanId,
+    ) -> R<ExprId> {
         let mut t = Tree {
             what,
             near: span,
             whole: (arena, x),
+            stop,
             todo: Vec::new(),
             done: Vec::new(),
+            procedure: None,
         };
         t.todo.push(Task::Node(Node {
             arena,
@@ -242,8 +262,10 @@ impl<'a> Build<'a> {
             what,
             near: span,
             whole: (arena, x),
+            stop: Stop::NotStatic(Why::Object),
             todo: Vec::new(),
             done: Vec::new(),
+            procedure: None,
         };
         let frame = self.frame(&t, span, true);
         let args = [Assoc {
@@ -254,11 +276,62 @@ impl<'a> Build<'a> {
         self.run(t).map(Some)
     }
 
-    fn run(&mut self, mut t: Tree<'_>) -> R<ExprId> {
+    /// The call `x` of a procedure, or why it is not known.
+    pub(super) fn procedure_call(
+        &mut self,
+        arena: Arena,
+        x: Hir,
+        what: &str,
+        span: SpanId,
+    ) -> R<Result<Call, UnknownId>> {
+        let before = self.mark();
+        let mut t = Tree {
+            what,
+            near: span,
+            whole: (arena, x),
+            stop: Stop::NotStatic(Why::Object),
+            todo: Vec::new(),
+            done: Vec::new(),
+            procedure: None,
+        };
+        t.todo.push(Task::Node(Node {
+            arena,
+            x,
+            hint: None,
+            tries: 0,
+            root: Some(span),
+        }));
+        self.finish(&mut t)?;
+        if let Some(call) = t.procedure {
+            return Ok(Ok(call));
+        }
+        // The expression that stands for it goes, with its parts.
+        let unknown = t
+            .done
+            .pop()
+            .map(|e| self.exprs[e.expr.index()].kind.clone());
+        Ok(Err(match unknown {
+            Some(ExprKind::Unknown(u)) => self.undo_but(&before, u),
+            // A call of a function, which is an error (LRM 10.7).
+            _ => {
+                self.undo(&before);
+                let gap = self.read(arena, x, Stop::Failed, None);
+                self.unknown(gap, what.to_owned(), span)
+            }
+        }))
+    }
+
+    /// Do what is left to do for `t`.
+    fn finish(&mut self, t: &mut Tree<'_>) -> R<()> {
         while let Some(task) = t.todo.pop() {
             self.db.note_steps("design expression", 1);
-            self.task(&mut t, task)?;
+            self.task(t, task)?;
         }
+        Ok(())
+    }
+
+    fn run(&mut self, mut t: Tree<'_>) -> R<ExprId> {
+        self.finish(&mut t)?;
         match t.done.pop() {
             Some(n) if t.done.is_empty() => Ok(n.expr),
             _ => broken(format!("{} is not one expression", t.what)),
@@ -366,7 +439,7 @@ impl<'a> Build<'a> {
                 if self.failed_alias(&alias)? {
                     let gap = Gap::Stopped {
                         key: alias,
-                        stop: Stop::NotStatic(Why::Object),
+                        stop: Stop::Failed,
                         subtype: false,
                         maps: None,
                     };
@@ -506,7 +579,10 @@ impl<'a> Build<'a> {
                     Via::Value | Via::Overload(_)
                 )
         );
-        let mut stop = Stop::NotStatic(Why::Object);
+        let mut stop = match root {
+            Some(_) => t.stop,
+            None => Stop::NotStatic(Why::Object),
+        };
         if root.is_none()
             && (leaf || tries < TRIES)
             && !self.whole_constant(arena, x)?
@@ -597,16 +673,31 @@ impl<'a> Build<'a> {
             (HirExpr::Aggregate(list), _) => {
                 return self.aggregate(t, f, (arena, x), &list, ty, hint, tries);
             }
-            (HirExpr::Allocator(_), _) | (_, Via::Dereference) => {
+            (HirExpr::Allocator(_) | HirExpr::Literal(hir::Literal::Null), _)
+            | (_, Via::Dereference) => {
                 let gap = Gap::Unsupported("reads or makes an access value, which is not lowered");
                 self.stop(t, f, gap);
             }
             _ => {
-                let gap = self.read(arena, x, stop, None);
+                let gap = match self.untyped(arena, &ty)? {
+                    Some(gap) => gap,
+                    None => self.read(arena, x, stop, None),
+                };
                 self.stop(t, f, gap);
             }
         }
         Ok(())
+    }
+
+    /// Why the type `ty` of an expression is not evaluated, if it is not.
+    fn untyped(&mut self, arena: Arena, ty: &Ty) -> R<Option<Gap>> {
+        let Ty::Decl(k) = ty else {
+            return Ok(None);
+        };
+        let ev = self.replay()?.ev(arena);
+        let first = ev.first_subtype(ty);
+        ev.take_issues();
+        Ok(first.err().map(|stop| self.stopped(k, stop, false)))
     }
 
     /// Whether `x` names a whole constant of a composite type, whose entry
@@ -681,7 +772,7 @@ impl<'a> Build<'a> {
     }
 
     /// The entry of the first subtype of `t`.
-    fn first(&mut self, t: &Ty, what: &str, span: SpanId) -> R<Known<TypeId>> {
+    pub(super) fn first(&mut self, t: &Ty, what: &str, span: SpanId) -> R<Known<TypeId>> {
         self.marked(&Subtype::of(t.clone()), what, span)
     }
 
@@ -704,9 +795,9 @@ impl<'a> Build<'a> {
         let ty = match self.sub_of(d)? {
             Ok(s) => self.shown(&s, d, what, span)?,
             Err(stop) => {
-                let gap = match &d.mark {
-                    Some(k) => self.stopped(k, stop, false),
-                    None => Gap::Unsupported("is of a type that is not evaluated"),
+                let gap = match (&d.mark, &d.base) {
+                    (Some(k), _) | (None, Ty::Decl(k)) => self.stopped(k, stop, false),
+                    _ => Gap::Unsupported("is of a type that is not evaluated"),
                 };
                 let what = format!("the subtype of {what}");
                 Known::Unknown(self.unknown(gap, what, span))
@@ -904,7 +995,7 @@ impl<'a> Build<'a> {
                 return Ok(());
             }
             let (source, d) = self.declaration_of(&key)?;
-            let Some(DeclData::Alias { target, .. }) = source.data.decls.get(d.0 as usize) else {
+            let Some(DeclData::Alias { target, .. }) = source.data().get(d.0 as usize) else {
                 return broken(format!("alias {} names nothing", key.name));
             };
             aliases.push((arena, links, key.clone()));
@@ -1021,15 +1112,22 @@ impl<'a> Build<'a> {
                 let written = ev.expr_of(*x);
                 ev.take_issues();
                 match (bounds, written) {
+                    // Also with the attribute of an array of an open index
+                    // range as a bound.
                     (
-                        Err(_),
+                        Err(stop),
                         HirExpr::Range {
                             left,
                             direction,
                             right,
                         },
                     ) if self.class(arena, left) == StaticClass::None
-                        || self.class(arena, right) == StaticClass::None =>
+                        || self.class(arena, right) == StaticClass::None
+                        || (self.running
+                            && matches!(
+                                stop,
+                                Stop::NotStatic(Why::Attribute | Why::Unsupported)
+                            )) =>
                     {
                         let direction = match direction {
                             hir::Direction::To => Direction::To,
@@ -1084,7 +1182,7 @@ impl<'a> Build<'a> {
 
     /// Whether the index value or range `x` can have a value, which one
     /// without a static class has not.
-    fn has_class(&mut self, arena: Arena, x: Hir) -> R<bool> {
+    pub(super) fn has_class(&mut self, arena: Arena, x: Hir) -> R<bool> {
         let ev = self.replay()?.ev(arena);
         Ok(match (ev.is_typed(x), ev.expr_of(x)) {
             (_, HirExpr::Range { left, right, .. }) => {
@@ -1101,13 +1199,12 @@ impl<'a> Build<'a> {
     pub(super) fn runs(&mut self, arena: Arena, x: Hir, stop: Stop) -> R<bool> {
         Ok(match stop {
             Stop::NotStatic(Why::Object) => true,
-            // An attribute of an object with an open index range.
-            Stop::NotStatic(Why::Attribute) if self.running => true,
             Stop::NotStatic(Why::External) => false,
             // An error only where the statement is executed.
             Stop::Failed => self.running && self.replay()?.ev(arena).is_typed(x),
             Stop::NotStatic(Why::Typing) if !self.replay()?.ev(arena).is_typed(x) => false,
-            Stop::NotStatic(_) => self.class(arena, x) == StaticClass::None,
+            // A statement gets its value where it is executed.
+            Stop::NotStatic(_) => self.running || self.class(arena, x) == StaticClass::None,
         })
     }
 
@@ -1157,12 +1254,19 @@ impl<'a> Build<'a> {
                 .map(predefined),
             Overload::Decl(k) => self.declared_signature(k)?,
         };
-        let (Some(callee), Some((formals, Some(result)))) = (callee, signature) else {
-            self.stop(
-                t,
-                f,
-                Gap::Unsupported("calls a function that is not elaborated"),
-            );
+        let (Some(callee), Some((formals, result))) = (callee, signature) else {
+            let gap = match o {
+                Overload::Decl(k)
+                    if matches!(
+                        ty::decl_kind(db, k),
+                        Some(DeclKind::InterfaceSubprogram { .. })
+                    ) =>
+                {
+                    Gap::Calls(k.clone())
+                }
+                _ => Gap::Unsupported(NOT_CALLED),
+            };
+            self.stop(t, f, gap);
             return Ok(());
         };
         let Some(arguments) = self.associate(arena, &formals, args)? else {
@@ -1190,9 +1294,20 @@ impl<'a> Build<'a> {
                     Task::Default(f, k, x, hint, p.subtype.base.clone())
                 }
                 Argument::Default(None) => {
-                    let gap = Gap::Unsupported("takes a default that is not followed");
-                    self.stop(t, f, gap);
-                    return Ok(());
+                    let ty = match o {
+                        Overload::Implicit(..) => {
+                            Some(self.first(&p.subtype.base, t.what, f.span)?)
+                        }
+                        Overload::Decl(_) => None,
+                    };
+                    let Some(Known::Known(ty)) = ty else {
+                        let gap = Gap::Unsupported("takes a default that is not followed");
+                        self.stop(t, f, gap);
+                        return Ok(());
+                    };
+                    // The one default of a predefined operation: READ_MODE,
+                    // the first value of FILE_OPEN_KIND (LRM 5.5.2).
+                    Task::Position(0, ty, self.at(self.places[f.span.index()].clone()))
                 }
             });
         }
@@ -1233,24 +1348,20 @@ impl<'a> Build<'a> {
         };
         let mut data = Vec::new();
         let own = key.uninstantiated();
-        if let Arena::Unit(u) = own.arena {
-            let source = self.source(u);
-            if let Some(d) = source.table.find(&own) {
-                let list = source.tree.interface_decls(d, hir::ListKind::Parameter);
-                for p in list {
-                    data.push(
-                        match (source.data.decls.get(p.0 as usize), source.table.key(p)) {
-                            (Some(DeclData::Object { subtype, init }), Some(k)) => {
-                                let k = DeclKey {
-                                    instance: key.instance.clone(),
-                                    ..k.clone()
-                                };
-                                Some((k, *subtype, *init))
-                            }
-                            _ => None,
-                        },
-                    );
-                }
+        let source = self.source(own.arena);
+        if let Some(d) = source.table.find(&own) {
+            for p in source.tree().interface_decls(d, hir::ListKind::Parameter) {
+                let found = (source.data().get(p.0 as usize), source.table.key(p));
+                data.push(match found {
+                    (Some(DeclData::Object { subtype, init }), Some(k)) => {
+                        let k = DeclKey {
+                            instance: key.instance.clone(),
+                            ..k.clone()
+                        };
+                        Some((k, *subtype, *init))
+                    }
+                    _ => None,
+                });
             }
         }
         if data.len() != profile.params.len() {
@@ -1377,14 +1488,25 @@ impl<'a> Build<'a> {
             .iter()
             .map(|g| g.then(|| list.next().map(|n| n.expr)).flatten())
             .collect();
-        let ty = self.result(&c, &operands, t.what, f.span)?;
+        let ty = match &c.result {
+            Some(r) => Some(self.result(&c, r, &operands, t.what, f.span)?),
+            None => None,
+        };
         let callee = self.callee(&c.callee, f.span)?;
         let call = Call {
             callee,
             object,
             arguments,
         };
-        self.done(t, ty, ExprKind::Call(call), f.span);
+        match ty {
+            Some(ty) => self.done(t, ty, ExprKind::Call(call), f.span),
+            None if f.whole => t.procedure = Some(call),
+            // A procedure within an expression, which is an error.
+            None => {
+                let gap = Gap::Unsupported("calls a procedure in an expression");
+                self.stop(t, f, gap);
+            }
+        }
         Ok(())
     }
 
@@ -1393,6 +1515,7 @@ impl<'a> Build<'a> {
     fn result(
         &mut self,
         c: &Called,
+        result: &Subtype,
         operands: &[Named],
         what: &str,
         span: SpanId,
@@ -1404,17 +1527,17 @@ impl<'a> Build<'a> {
         if shape == Shaped::Operand {
             // The other operand of `and` can be an element.
             let mut both = operands.iter().zip(&c.params);
-            let of = both.find(|(n, p)| **p == c.result.base && self.array_type(&n.ty).is_some());
+            let of = both.find(|(n, p)| **p == result.base && self.array_type(&n.ty).is_some());
             if let Some((_, Known::Known(o))) = of.map(|(n, p)| (p, n.ty)) {
                 let same = self.types[o.index()].clone();
                 return Ok(Known::Known(self.intern(Type { mark: None, ..same })));
             }
         }
         let before = self.mark();
-        let ty = self.marked(&c.result, what, span)?;
+        let ty = self.marked(result, what, span)?;
         match (shape, ty, self.array_type(&ty)) {
             (Shaped::Concat, Known::Known(whole), Some(_)) => {
-                let range = self.concatenated(c, operands)?;
+                let range = self.concatenated(c, result, operands)?;
                 Ok(Known::Known(self.replaced(&before, whole, range)))
             }
             _ => Ok(ty),
@@ -1422,11 +1545,11 @@ impl<'a> Build<'a> {
     }
 
     /// The index range of a concatenation (LRM 9.2.5).
-    fn concatenated(&mut self, c: &Called, operands: &[Named]) -> R<IndexRange> {
+    fn concatenated(&mut self, c: &Called, result: &Subtype, operands: &[Named]) -> R<IndexRange> {
         let mut total = 0;
         let mut arrays = 0;
         for (n, p) in operands.iter().zip(&c.params) {
-            if *p != c.result.base {
+            if *p != result.base {
                 total += 1;
                 continue;
             }
@@ -1439,7 +1562,7 @@ impl<'a> Build<'a> {
         match operands.last().and_then(|n| self.array_type(&n.ty)) {
             // Both are null arrays: the result is the right one.
             Some(r) if total == 0 && arrays == 2 => Ok(r),
-            _ => self.counted(&c.result.base, None, total),
+            _ => self.counted(&result.base, None, total),
         }
     }
 

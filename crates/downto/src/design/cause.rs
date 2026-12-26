@@ -783,6 +783,7 @@ impl<'a> Causes<'a> {
         let statement = |maps: &Option<u32>| maps.and_then(|m| self.formals_of(m));
         match gap {
             Gap::Open | Gap::Unsupported(_) => None,
+            Gap::Calls(key) => self.unit.scope.get(key),
             Gap::Denoted(key, maps) => match statement(maps) {
                 Some((scope, _)) => scope.get(key),
                 None => self.unit.scope.get(key),
@@ -835,6 +836,18 @@ impl<'a> Causes<'a> {
                         let g = lowered.maps.get(*maps as usize)?;
                         let header = self.statement(g).header.clone()?;
                         self.syntax(arena.unit().file, &header, header.start, within)
+                    }
+                    Around::Within(at, s, after, before) => {
+                        let Arena::Body(body) = *at else {
+                            return None;
+                        };
+                        let (_, map) = hir::body_with_source_map(self.db, body);
+                        let node = |s: &StmtId| map.stmt_node(*s);
+                        let (start, end, _) = node(s)?;
+                        let start = after.as_ref().and_then(node).map_or(start, |n| n.1);
+                        let end = before.as_ref().and_then(node).map_or(end, |n| n.0);
+                        let r = start..end.max(start);
+                        self.syntax(arena.unit().file, &r, r.start, within)
                     }
                     Around::Declaration(key) => {
                         let r = declaration_range(self.db, key)?;
@@ -1498,8 +1511,9 @@ impl<'a> Search<'a> {
             };
             self.declaration(&full, None);
         }
-        if let Some(BodyId::Subprogram(u, ast)) =
-            crate::ir::subprogram_body_query(self.db, self.project, plain)
+        if let Some(DeclKind::Subprogram { .. }) = crate::ty::decl_kind(self.db, &plain)
+            && let Some(BodyId::Subprogram(u, ast)) =
+                crate::ir::subprogram_body_query(self.db, self.project, plain)
             && let Some(p) = crate::index::ast_id_map(self.db, u.file).ptr(ast)
         {
             self.text(u.file, p.range.clone(), key.instance.clone());
@@ -1736,13 +1750,14 @@ fn table_of(db: &dyn Db, arena: Arena) -> Arc<Table> {
 /// declares it, or of its defining name.
 fn declaration_range(db: &dyn Db, key: &DeclKey) -> Option<Range<usize>> {
     let unit = key.arena.unit();
-    if let Arena::Unit(_) = key.arena {
-        let table = table_of(db, key.arena);
-        let tree = crate::hir::item_tree(db, unit);
-        if let Src::Ast(node) = tree.decl(table.find(key)?).src {
-            let map = crate::index::ast_id_map(db, unit.file);
-            return Some(map.ptr(node)?.range.clone());
-        }
+    let d = table_of(db, key.arena).find(key)?;
+    let src = match key.arena {
+        Arena::Unit(_) => hir::item_tree(db, unit).decl(d).src,
+        Arena::Body(b) => hir::body(db, b).locals.decl(d).src,
+    };
+    if let Src::Ast(node) = src {
+        let map = crate::index::ast_id_map(db, unit.file);
+        return Some(map.ptr(node)?.range.clone());
     }
     crate::resolve::decl_span(db, key).map(|s: Span| s.range)
 }
