@@ -578,8 +578,9 @@ pub enum IndexRange {
     Dynamic(DynamicRange),
     /// Undefined in the subtype, as in the designated subtype of an access
     /// to an unconstrained array, whose objects each have their own, in the
-    /// actual of a generic type, or in the type of the values of a file, and
-    /// in a constant whose value has its range only when the design runs. The
+    /// actual of a generic type, or in the type of the values of a file. It
+    /// is so too in a constant whose value, a parameter whose argument, and a
+    /// function result that has its range only when the design runs. The
     /// subtype of any other object is never open.
     Open,
     Unknown(UnknownId),

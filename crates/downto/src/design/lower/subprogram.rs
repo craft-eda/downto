@@ -18,7 +18,8 @@ const SHAPES: u32 = 256;
 
 const NO_VALUE: &str = "has no value for a call of this shape";
 
-pub(super) const ELSEWHERE: &str = "is declared around an instance of the design entity, which is not followed";
+pub(super) const ELSEWHERE: &str =
+    "is declared around an instance of the design entity, which is not followed";
 
 /// What the generics of the unit denote in an elaboration of the design
 /// entity around it. An entity that instantiates itself declares it too, and
