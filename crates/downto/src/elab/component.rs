@@ -1345,7 +1345,7 @@ impl<'a> Elab<'a> {
                 });
             own.or_else(|| {
                 let around = resolve::Container::Decl(k.clone());
-                self.cev.package_actual(&around).container()
+                self.cev.package_declared(&around)
             })
         };
         Some((

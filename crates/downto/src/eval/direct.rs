@@ -350,6 +350,10 @@ pub(crate) struct Ev<'a> {
     /// The external names met while evaluating, by arena, each with the
     /// place it was met at, for elaboration to bind (LRM 8.7).
     pub(super) externals: Vec<(Arena, ExprId, u32)>,
+    /// Those met in the homes of passed package instances.
+    pub(super) home_names: Vec<super::env::HomeName>,
+    /// For the evaluator of a home, the elaboration its calls are part of.
+    pub(super) lent: Option<super::env::Lent>,
     /// The place in the order of elaboration that elaboration gives what
     /// is evaluated next: the generic or port of a header being elaborated,
     /// or 0.
@@ -387,6 +391,10 @@ pub(crate) struct Ev<'a> {
     /// Whether an attribute of an object alias has the value that the subtype
     /// of the alias gives, as in the body of a call the design stage lowers.
     pub(crate) views: bool,
+    /// Whether a package bound in the environment has a home, and the
+    /// evaluators of the homes that calls ran in.
+    pub(super) homes_bound: bool,
+    pub(super) homes: Vec<(Arc<super::home::Home>, Box<Ev<'a>>)>,
 }
 
 fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
@@ -404,7 +412,11 @@ impl<'a> Ev<'a> {
     /// An evaluator over the arena of `cx`, a context built before.
     pub(super) fn with_cx(db: &'a dyn Db, project: Project, cx: Rc<Cx>, own: Own) -> Self {
         let arena = cx.arena;
-        let conditional = conditional(db, arena, cx.src.tree());
+        // One that reads values computed before computes none.
+        let conditional = match &own {
+            Own::Done(_) => Vec::new(),
+            Own::Lazy(_) => conditional(db, arena, cx.src.tree()),
+        };
         let mut cxs = FastMap::default();
         cxs.insert(arena, cx.clone());
         Self {
@@ -430,6 +442,8 @@ impl<'a> Ev<'a> {
             inst: super::instance::Scopes::default(),
             shared: None,
             externals: Vec::new(),
+            home_names: Vec::new(),
+            lent: None,
             place: 0,
             watch: None,
             alias_reads: Vec::new(),
@@ -441,6 +455,8 @@ impl<'a> Ev<'a> {
             open: None,
             seen: None,
             views: false,
+            homes_bound: false,
+            homes: Vec::new(),
         }
     }
 
@@ -456,6 +472,7 @@ impl<'a> Ev<'a> {
         if self.inst.rebind() {
             self.run.rebind();
         }
+        self.homes_bound = env.as_ref().is_some_and(|e| e.has_homes());
         self.env = env;
         self.types.clear();
         self.recent.clear();
@@ -917,6 +934,7 @@ impl<'a> Ev<'a> {
             issues: self.issues.len(),
             effects: self.effects.len(),
             externals: self.externals.len(),
+            home_names: self.home_names.len(),
             alias_reads: self.alias_reads.len(),
         }
     }
@@ -930,6 +948,7 @@ impl<'a> Ev<'a> {
         self.issues.truncate(mark.issues);
         self.effects.truncate(mark.effects);
         self.externals.truncate(mark.externals);
+        self.home_names.truncate(mark.home_names);
         self.alias_reads.truncate(mark.alias_reads);
         for d in self.journal.drain(..) {
             let i = d as usize;
@@ -3923,6 +3942,7 @@ pub(crate) struct Mark {
     issues: usize,
     effects: usize,
     externals: usize,
+    home_names: usize,
     alias_reads: usize,
 }
 

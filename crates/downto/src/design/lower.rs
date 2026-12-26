@@ -945,7 +945,7 @@ impl<'a> Build<'a> {
     /// Take note of the package instance the generic package `k` denotes.
     fn name_package(&mut self, k: &DeclKey, p: &eval::PackageActual) {
         let site = match p {
-            eval::PackageActual::Named(c) => Some(c),
+            eval::PackageActual::Named(c) | eval::PackageActual::Block(c, _) => Some(c),
             eval::PackageActual::Elaborated(p) => p.site(),
         };
         if let Some(c) = site {
@@ -1058,7 +1058,7 @@ impl<'a> Build<'a> {
         span: SpanId,
     ) -> R<Known<PackageActual>> {
         let p = match actual {
-            eval::PackageActual::Named(c) => {
+            eval::PackageActual::Named(c) | eval::PackageActual::Block(c, _) => {
                 return Ok(Known::Known(PackageActual::Library(self.container(c)?)));
             }
             eval::PackageActual::Elaborated(p) => p,
