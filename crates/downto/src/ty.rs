@@ -82,7 +82,8 @@ pub mod code {
     pub const CIRCULAR: &str = "DT0306";
     /// A type mark denotes a type of a class its place does not admit: a
     /// non-discrete index, a file or protected element or designated type,
-    /// a file of an access, file, protected or multidimensional type.
+    /// a file of an access, file, protected, generic or multidimensional
+    /// type or of one with elements that are not fully constrained.
     pub const WRONG_CLASS: &str = "DT0308";
     /// A constraint the constrained type does not take.
     pub const CONSTRAINT: &str = "DT0309";
@@ -96,6 +97,7 @@ pub mod code {
     pub const BOUNDS: &str = "DT0312";
     /// An alias whose subtype or signature does not fit what it names.
     pub const ALIAS: &str = "DT0313";
-    /// A secondary physical unit defined by a unit of another type.
+    /// A secondary physical unit defined by a unit of another type, or by a
+    /// multiple that is not an integer literal.
     pub const UNIT: &str = "DT0314";
 }

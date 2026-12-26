@@ -1773,6 +1773,9 @@ impl Ev<'_> {
                     return Err(Stop::NotStatic(Why::Alias));
                 }
                 let c = self.alias_value(*subtype, *target)?;
+                if let Some(s) = subtype {
+                    self.executed_alias(*s, &c.sub, *target)?;
+                }
                 Ok(Slot::Object {
                     value: c.value,
                     sub: c.sub,

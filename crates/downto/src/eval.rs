@@ -18,6 +18,7 @@ mod access;
 mod aggregate;
 #[cfg(test)]
 pub(crate) mod agree;
+mod alias;
 pub mod choices;
 mod direct;
 mod env;
@@ -46,6 +47,7 @@ pub mod subtype;
 pub mod value;
 
 pub use crate::base::Severity;
+pub(crate) use alias::{alias_issues, alias_issues_query};
 pub(crate) use stmts::{dead_query, statement_issues, statement_issues_query};
 pub use store::Effect;
 pub use subtype::{Kind, Num, Sub};

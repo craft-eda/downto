@@ -106,7 +106,12 @@ impl<'a> Ev<'a> {
     /// An evaluator of `arena` that reads the declarations static
     /// evaluation leaves to a conditional elaboration as if they were
     /// elaborated.
-    fn opened(db: &'a dyn Db, project: Project, arena: Arena, values: Arc<ArenaValues>) -> Ev<'a> {
+    pub(super) fn opened(
+        db: &'a dyn Db,
+        project: Project,
+        arena: Arena,
+        values: Arc<ArenaValues>,
+    ) -> Ev<'a> {
         let mut ev = Self::reading(db, project, arena, values.clone());
         let n = ev.decl_count();
         if values.decls.iter().any(conditional) {

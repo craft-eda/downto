@@ -216,6 +216,7 @@ impl Default for Database {
                 .ingredient::<crate::eval::held_query>()
                 .ingredient::<crate::eval::generated_processes_query>()
                 .ingredient::<crate::eval::statement_issues_query>()
+                .ingredient::<crate::eval::alias_issues_query>()
                 .ingredient::<crate::eval::dead_query>()
                 .ingredient::<crate::eval::arena_names_query>()
                 .ingredient::<crate::eval::arena_externals_query>()

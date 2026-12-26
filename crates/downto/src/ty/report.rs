@@ -478,13 +478,16 @@ impl<'a> Render<'a> {
             self.members(t, &key, lines);
         }
         let file = self.unit.file.id(self.db);
+        let nodes = resolve::Nodes::default();
         for issue in &types.issues {
             let span = match issue.at {
                 At::Expr(e) => parts.map.expr_node(e).map(|(s, e, _)| Span {
                     source: file,
                     range: s..e,
                 }),
-                At::Decl(d) => table.key(d).and_then(|k| resolve::decl_span(self.db, k)),
+                At::Decl(d) => table
+                    .key(d)
+                    .and_then(|k| resolve::decl_span_in(self.db, &nodes, k)),
             }
             .unwrap_or(Span {
                 source: file,
@@ -821,6 +824,7 @@ pub fn implicit_line(db: &dyn Db, project: Project, ty: &Ty, n: u32) -> Option<S
 /// as [`report`] gives them, without the lines.
 pub fn unit_diagnostics(db: &dyn Db, project: Project, unit: UnitSource) -> Vec<Diagnostic> {
     let file = unit.file.id(db);
+    let nodes = resolve::Nodes::default();
     let mut out = Vec::new();
     for arena in arenas(db, unit) {
         let types: Arc<ArenaTypes> = arena_types(db, project, arena);
@@ -838,7 +842,9 @@ pub fn unit_diagnostics(db: &dyn Db, project: Project, unit: UnitSource) -> Vec<
                     source: file,
                     range: s..e,
                 }),
-                At::Decl(d) => table.key(d).and_then(|k| resolve::decl_span(db, k)),
+                At::Decl(d) => table
+                    .key(d)
+                    .and_then(|k| resolve::decl_span_in(db, &nodes, k)),
             }
             .unwrap_or(Span {
                 source: file,

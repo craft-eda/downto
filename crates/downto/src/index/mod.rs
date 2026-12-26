@@ -98,6 +98,8 @@ pub enum Loc {
     /// Segment `seg` of name `name` in context item `item`; [`Loc::WHOLE`]
     /// denotes the entire name.
     Context { item: u32, name: u32, seg: u32 },
+    /// The context items before a context declaration.
+    Preceding,
     /// Segment `seg` of the `index`th entity aspect or instantiated unit;
     /// [`Loc::ARCH`] denotes its architecture name.
     Ref { index: u32, seg: u32 },
@@ -136,4 +138,6 @@ pub mod code {
     pub const CONTEXT_CYCLE: &str = "DT0210";
     pub const DEPENDENCY_CYCLE: &str = "DT0211";
     pub const WORK_IN_CONTEXT: &str = "DT0212";
+    /// Context items before a context declaration.
+    pub const CONTEXT_BEFORE_CONTEXT: &str = "DT0226";
 }

@@ -596,6 +596,16 @@ pub fn context_of(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Contex
     if stub.kind == UnitKind::Context {
         r.stack.push(unit);
     }
+    if stub.preceded {
+        r.issue(
+            code::CONTEXT_BEFORE_CONTEXT,
+            Loc::Preceding,
+            format!(
+                "the context clause before context declaration {} must be empty (LRM 13.1)",
+                stub.name
+            ),
+        );
+    }
     // A secondary unit sees the context of its primary unit first.
     let primary = match (stub.kind, &stub.target) {
         (UnitKind::Architecture, Some(t)) => {
