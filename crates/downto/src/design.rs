@@ -27,7 +27,7 @@ use crate::elab::{ElabRequest, OpenPorts, RootUnit};
 use crate::eval::Stop;
 use crate::index::UnitSource;
 use cause::{Causes, Path};
-use lower::{Broken, Gap, Lowered, Place, Tie};
+use lower::{Broken, Gap, Lowered, NOT_CALLED, Place, Tie};
 use std::collections::BTreeMap;
 use std::ops::Range as Bytes;
 use std::sync::Arc;
@@ -37,7 +37,7 @@ pub const FORMAT: &str = "downto-design";
 
 /// The version of the format. It grows with every change to what a reader
 /// of the version before relies on (DS-1).
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// Diagnostic codes of the design stage.
 pub mod code {
@@ -365,7 +365,7 @@ impl<'a> Places<'a> {
             Place::Unit(u) => (u.file, unit_name(db, *u)),
             Place::Decl(k) => (
                 k.arena.unit().file,
-                crate::resolve::decl_span(db, k).map(|s| s.range),
+                crate::resolve::decl_span_in(db, &self.nodes, k).map(|s| s.range),
             ),
             Place::Label(arena, s) => (
                 arena.unit().file,
@@ -449,6 +449,7 @@ fn why(gap: &Gap) -> (Reason, String) {
             "is open, and no actual gives it (LRM 5.3.2.2, 14.2)".to_owned(),
         ),
         Gap::Denoted(..) => (Reason::Unsupported, "is not elaborated".to_owned()),
+        Gap::Calls(_) => (Reason::Unsupported, NOT_CALLED.to_owned()),
         Gap::Binding { .. } => (
             Reason::Unsupported,
             "is an expression of a binding indication, which is not lowered".to_owned(),

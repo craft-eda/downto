@@ -858,30 +858,14 @@ fn process<'a>(
             cx.env.clone()
         };
         let mut ev = Ev::elaborating(db, project, arena, env, cx.cxs);
-        let statics = crate::eval::arena_values(db, project, arena);
-        let (f, a, k) = crate::infer::split(arena);
-        let table = resolve::table_query(db, f, a, k);
-        // The declarations of a process in a generated block are elaborated
-        // for each block anew (LRM 14.5.3).
-        let generated = |v: &DeclVal| {
-            matches!(
-                v,
-                DeclVal::Constant(Err(Stop::NotStatic(crate::eval::Why::Generate)))
-                    | DeclVal::Object(Err(Stop::NotStatic(crate::eval::Why::Generate)))
-                    | DeclVal::Subtype(Err(Stop::NotStatic(crate::eval::Why::Generate)))
-            )
-        };
-        let anew = statics.decls.iter().any(generated);
+        let mut locals = Locals::new(db, project, arena, &mut ev);
+        let (statics, table) = (locals.statics.clone(), locals.table.clone());
+        let anew = locals.anew;
         // The initial values of variables are evaluated where they may read
         // an external name or an alias of one.
         let external = cx.ext.on || ev.watching();
         // Reads in the declarative part of a process (LRM 14.5.5).
         cx.ext.kind = super::external::ReadKind::Process;
-        if anew {
-            let all: Vec<hir::DeclId> = (0..statics.decls.len() as u32).map(hir::DeclId).collect();
-            ev.forget(&all);
-        }
-        let (mut deferred, mut added) = (Vec::new(), Added::default());
         for e in &body.locals.region(ItemTree::ROOT).entries {
             let EntryKind::Decl(d) = e.kind else {
                 continue;
@@ -890,26 +874,7 @@ fn process<'a>(
             let Some(key) = table.key(d) else {
                 continue;
             };
-            // The packages of the process are elaborated with it (LRM
-            // 14.4.2.1, 14.4.2.9).
-            if decl.kind == DeclKind::PackageInstance {
-                let site = resolve::Container::Decl(key.clone());
-                package_instance(&mut ev, site, &mut Vec::new());
-            }
-            if let (DeclKind::Package { generic: false } | DeclKind::PackageBody, Some(r)) =
-                (&decl.kind, decl.region)
-            {
-                let mut part = PackagePart {
-                    tree: &body.locals,
-                    table: &table,
-                    bodies: package_bodies(cx.db, cx.project, arena),
-                    statics: &statics,
-                    generated: anew,
-                    deferred: &mut deferred,
-                    added: &mut added,
-                };
-                part.region(&mut ev, d, r);
-            }
+            locals.package(db, project, &mut ev, (d, key));
             let data = body.decl_data.get(d.0 as usize);
             let again = anew
                 || statics
@@ -1327,6 +1292,112 @@ fn package_instance(
         ev.issues.extend(issues);
         packages.push((site, p));
     }
+}
+
+/// The declarative part of a process, elaborated in the block that holds the
+/// process.
+struct Locals {
+    arena: Arena,
+    body: Arc<hir::Body>,
+    table: Arc<resolve::Table>,
+    statics: Arc<crate::eval::ArenaValues>,
+    /// Whether each declaration is elaborated for this block anew.
+    anew: bool,
+    /// The deferred constants of the packages declared so far.
+    deferred: Vec<DeclKey>,
+}
+
+impl Locals {
+    /// Of the process with the declarations `arena`, evaluated by `ev`.
+    fn new(db: &dyn Db, project: Project, arena: Arena, ev: &mut Ev<'_>) -> Self {
+        let Arena::Body(body) = arena else {
+            unreachable!("a process has a body")
+        };
+        let statics = crate::eval::arena_values(db, project, arena);
+        let (f, a, k) = crate::infer::split(arena);
+        // The declarations of a process in a generated block are elaborated
+        // for each block anew (LRM 14.5.3).
+        let generated = |v: &DeclVal| {
+            matches!(
+                v,
+                DeclVal::Constant(Err(Stop::NotStatic(crate::eval::Why::Generate)))
+                    | DeclVal::Object(Err(Stop::NotStatic(crate::eval::Why::Generate)))
+                    | DeclVal::Subtype(Err(Stop::NotStatic(crate::eval::Why::Generate)))
+            )
+        };
+        let anew = statics.decls.iter().any(generated);
+        if anew {
+            let all: Vec<hir::DeclId> = (0..statics.decls.len() as u32).map(hir::DeclId).collect();
+            ev.forget(&all);
+        }
+        Self {
+            arena,
+            body: hir::body(db, body),
+            table: resolve::table_query(db, f, a, k),
+            statics,
+            anew,
+            deferred: Vec::new(),
+        }
+    }
+
+    /// Elaborate the declaration if it is a package of the process, which is
+    /// elaborated with it (LRM 14.4.2.1, 14.4.2.9).
+    fn package(
+        &mut self,
+        db: &dyn Db,
+        project: Project,
+        ev: &mut Ev<'_>,
+        (d, key): (DeclId, &DeclKey),
+    ) {
+        let decl = self.body.locals.decl(d);
+        if decl.kind == DeclKind::PackageInstance {
+            let site = resolve::Container::Decl(key.clone());
+            package_instance(ev, site, &mut Vec::new());
+        }
+        if let (DeclKind::Package { generic: false } | DeclKind::PackageBody, Some(r)) =
+            (&decl.kind, decl.region)
+        {
+            let mut part = PackagePart {
+                tree: &self.body.locals,
+                table: &self.table,
+                bodies: package_bodies(db, project, self.arena),
+                statics: &self.statics,
+                generated: self.anew,
+                deferred: &mut self.deferred,
+                added: &mut Added::default(),
+            };
+            part.region(ev, d, r);
+        }
+    }
+}
+
+/// Elaborate the packages and the object aliases of the process with the
+/// declarations `arena` with `ev`, an evaluator of these in an environment
+/// of its own, for one that reads the declarations later.
+pub(super) fn process_part(db: &dyn Db, project: Project, arena: Arena, ev: &mut Ev<'_>) {
+    let mut locals = Locals::new(db, project, arena, ev);
+    let (body, table) = (locals.body.clone(), locals.table.clone());
+    for e in &body.locals.region(ItemTree::ROOT).entries {
+        let EntryKind::Decl(d) = e.kind else {
+            continue;
+        };
+        let Some(key) = table.key(d) else {
+            continue;
+        };
+        locals.package(db, project, ev, (d, key));
+        if let (
+            DeclKind::Alias { .. },
+            Some(DeclData::Alias {
+                subtype, target, ..
+            }),
+        ) = (&body.locals.decl(d).kind, body.decl_data.get(d.0 as usize))
+            && let Ok(Some(view)) = ev.alias_view(*subtype, *target)
+        {
+            ev.bind_alias(key.clone(), view);
+        }
+    }
+    // Elaboration reports what it found itself.
+    ev.take_issues();
 }
 
 /// The declarations of the packages declared in a block or a process,

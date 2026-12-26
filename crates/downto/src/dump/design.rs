@@ -27,7 +27,7 @@ const LITERALS: usize = 32;
 /// the diagnostic that explains it.
 ///
 /// ```text
-/// downto-design 3
+/// downto-design 4
 /// top: work.top(rtl)
 /// unit 0: work.top(rtl)
 ///   entity t.vhd:7..10
@@ -43,7 +43,11 @@ const LITERALS: usize = 32;
 ///     port 0 => s(2)
 ///   process p in block 0: assignment on s at t.vhd:180..181
 ///     q <= s(0) after 1 ns
-///   not yet emitted: processes (DS-8)
+///   process r in block 0: process on list clk at t.vhd:200..201
+///     variable v : type 0 at t.vhd:210..211
+///     if (clk = '1') : type 3
+///       v := (v + 1) : type 0
+///   not yet emitted: subprograms (DS-10)
 /// ```
 pub fn design(report: &DesignReport) -> String {
     let d = &report.design;
@@ -114,8 +118,12 @@ impl Text<'_> {
             );
         }
         self.interface(&u.generics, &u.ports, "  ", out);
-        // The objects each block declares, without those of its header.
+        // The objects each block declares, without those of its header and
+        // those of a process, which stand there.
         let mut shown = vec![false; u.objects.len()];
+        for p in &u.processes {
+            p.locals.iter().for_each(|o| shown[o.index()] = true);
+        }
         let mut lists: Vec<&[Generic]> = vec![&u.generics];
         for r in &u.regions {
             match &r.kind {
@@ -137,7 +145,7 @@ impl Text<'_> {
         }
         let mut declared: Vec<Vec<&Object>> = vec![Vec::new(); u.regions.len()];
         for (o, shown) in u.objects.iter().zip(shown) {
-            if !shown && !matches!(o.kind, ObjectKind::Port { .. }) {
+            if !shown && !matches!(o.kind, ObjectKind::Port { .. } | ObjectKind::LoopParameter) {
                 declared[o.region.index()].push(o);
             }
         }

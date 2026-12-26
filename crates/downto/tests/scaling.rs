@@ -2633,3 +2633,203 @@ fn long_expressions_are_lowered_on_a_small_stack() {
         }
     });
 }
+
+/// A process of the design `top` with the declarations and statements given.
+fn process_of(declarations: &str, sensitivity: &str, statements: &str) -> String {
+    let given = "  procedure pr(signal x : in bit; y : integer) is\n  begin\n  end procedure;\n";
+    let process =
+        format!("  process {sensitivity}\n{declarations}  begin\n{statements}  end process;\n");
+    top(&(SIGNALS.to_owned() + given), &process)
+}
+
+/// Designs of one or of many processes that grow with `n`, all of
+/// which is known but the procedure called.
+fn design_statements() -> Vec<Growing> {
+    vec![
+        ("signal assignments", |n| {
+            process_of("", "(a)", &joined(n, "", |_| "    q <= a and b;\n".into()))
+        }),
+        ("variables", |n| {
+            let declared = joined(n, "", |k| format!("    variable x{k} : integer := {k};\n"));
+            let list = joined(n, "", |k| format!("    x{k} := x{k} + i;\n"));
+            process_of(&declared, "(all)", &list)
+        }),
+        ("a chain of constants", |n| {
+            let one = |k: usize| format!("    constant x{} : integer := i + x{k};\n", k + 1);
+            let declared = "    constant x0 : integer := 1;\n".to_owned() + &joined(n, "", one);
+            process_of(&declared, "(all)", "    null;\n")
+        }),
+        ("reads of a large constant in statements", |n| {
+            let last = n - 1;
+            let list = joined(n, "", |k| {
+                format!("    i <= rom(m); if rom(m) = {k} then x := rom(i); end if;\n")
+            });
+            process_of("    variable x : integer;\n", "(all)", &list).replace(
+                "  signal a,",
+                &format!(
+                    "  type table is array (0 to {last}) of integer;\n  \
+                     constant rom : table := (others => 5);\n  signal a,"
+                ),
+            )
+        }),
+        ("processes", |n| {
+            let one = "  process (a) is\n    variable x : bit;\n  begin\n    x := a;\n    \
+                       q <= x;\n  end process;\n";
+            top(SIGNALS, &one.repeat(n))
+        }),
+        ("processes of generated blocks", |n| {
+            let one = format!(
+                "  g : for k in 0 to {n} generate\n    process (a) is\n      \
+                 constant c0 : integer := k;\n      variable x : integer := c0;\n    begin\n      \
+                 x := x + c0;\n    end process;\n  end generate;\n"
+            );
+            top(SIGNALS, &one)
+        }),
+        ("the branches of an if statement", |n| {
+            let list = joined(n, "", |k| format!("    elsif i = {k} then q <= a;\n"));
+            process_of("", "(all)", &format!("    if c then null;\n{list}    end if;\n"))
+        }),
+        ("the alternatives of a case statement", |n| {
+            let list = joined(n, "", |k| format!("    when {k} => q <= a;\n"));
+            let case = format!("    case i is\n{list}    when others => null;\n    end case;\n");
+            process_of("", "(all)", &case)
+        }),
+        ("the choices of an alternative", |n| {
+            let list = joined(n, " | ", |k| k.to_string());
+            let case = format!("    case i is\n    when {list} => q <= a;\n    \
+                                when others => null;\n    end case;\n");
+            process_of("", "(all)", &case)
+        }),
+        ("loops", |n| {
+            let one = |k: usize| {
+                format!("    l{k} : for k in 0 to 3 loop\n      next l{k} when c;\n      \
+                         q <= v(k);\n    end loop;\n")
+            };
+            process_of("", "(all)", &joined(n, "", one))
+        }),
+        ("wait statements", |n| {
+            let list = joined(n, "", |_| "    wait until a = '1' for 1 ns;\n".into());
+            process_of("", "", &list)
+        }),
+        ("the condition of a wait statement", |n| {
+            let list = joined(n, " and ", |_| "a = '1'".into());
+            process_of("", "", &format!("    wait until {list};\n"))
+        }),
+        ("assertions", |n| {
+            let one = |k: usize| format!("    assert i = {k} report \"x\" severity note;\n");
+            process_of("", "(a)", &joined(n, "", one))
+        }),
+        ("concurrent assertions", |n| {
+            top(SIGNALS, &joined(n, "", |k| format!("  assert i = {k};\n")))
+        }),
+        ("the branches of a conditional variable assignment", |n| {
+            let list = joined(n, " else ", |k| format!("a when i = {k}"));
+            process_of("    variable x : bit;\n", "(a)", &format!("    x := {list};\n"))
+        }),
+        ("the alternatives of a selected variable assignment", |n| {
+            let list = joined(n, ", ", |k| format!("a when {k}"));
+            let one = format!("    with i select x := {list}, b when others;\n");
+            process_of("    variable x : bit;\n", "(a)", &one)
+        }),
+        ("packages of a process", |n| {
+            let declared = joined(n, "", |k| {
+                format!("    package p{k} is\n      variable x : integer := {k};\n    end package;\n")
+            });
+            let list = joined(n, "", |k| format!("    p{k}.x := 1;\n"));
+            process_of(&declared, "(a)", &list)
+        }),
+        // The procedure has no body in the design.
+        ("procedure calls", |n| {
+            process_of("", "(all)", &joined(n, "", |_| "    pr(a, i);\n".into()))
+        }),
+        ("concurrent procedure calls", |n| {
+            let one = process_of("", "(all)", "    null;\n");
+            one.replace("  process (all)", &("  pr(a, i);\n".repeat(n) + "  process (all)"))
+        }),
+    ]
+}
+
+/// The same with an error or something not lowered in each part.
+fn design_unknown_statements() -> Vec<Growing> {
+    vec![
+        ("statements with an error", |n| {
+            let list = joined(n, "", |k| format!("    q <= nosuch{k};\n"));
+            process_of("", "(a)", &list)
+        }),
+        ("variables of a type with an error", |n| {
+            let declared = joined(n, "", |k| format!("    variable x{k} : nosuch{k};\n"));
+            let list = joined(n, "", |k| format!("    x{k} := x{k};\n"));
+            process_of(&declared, "(a)", &list)
+        }),
+        ("choices with an error", |n| {
+            let one = |k: usize| {
+                format!("    case i is when nosuch{k} => q <= a; when others => null; end case;\n")
+            };
+            process_of("", "(all)", &joined(n, "", one))
+        }),
+        ("conditions with an error", |n| {
+            let list = joined(n, "", |k| format!("    elsif nosuch{k} then q <= b;\n"));
+            let first = joined(n, "", |_| "    q <= a;\n".into());
+            process_of("", "(a)", &format!("    if c then\n{first}{list}    end if;\n"))
+        }),
+        ("reads of a variable with an error", |n| {
+            let declared = "    variable x : nosuch;\n    variable z : integer;\n";
+            process_of(declared, "(a)", &joined(n, "", |_| "    z := x + 1;\n".into()))
+        }),
+    ]
+}
+
+/// Processes and their statements are lowered in work linear in their size
+/// in each direction they grow in, known or not (DS-14).
+#[test]
+fn processes_are_lowered_in_linear_work() {
+    let n = if cfg!(debug_assertions) { 20 } else { 1_000 };
+    for (what, text) in design_statements() {
+        let expected = usize::from(what.ends_with("procedure calls"));
+        assert_linear(what, n, |n| {
+            let (work, unknowns, _) = design_work_and_unknowns(&text(n));
+            assert_eq!(unknowns, expected, "{what}: unknowns");
+            work
+        });
+    }
+    for (what, text) in design_unknown_statements() {
+        assert_linear(what, n, |n| {
+            let (work, unknowns, _) = design_work_and_unknowns(&text(n));
+            assert!(unknowns >= n, "{what}: {unknowns} unknowns");
+            work
+        });
+    }
+}
+
+/// Long lists of statements and statements nested as deep as the source may
+/// nest them, or deeper, are lowered on a small stack (DS-14).
+#[test]
+fn deep_and_long_statements_are_lowered_on_a_small_stack() {
+    let (long, deep) = if cfg!(debug_assertions) { (300, 1_000) } else { (20_000, 10_000) };
+    on_a_small_stack(move || {
+        for (what, text) in design_statements() {
+            if what.starts_with("the ") || what.starts_with("signal") {
+                design_work_and_unknowns(&text(long));
+            }
+        }
+    });
+    let nested = |open: &'static str, close: &'static str, n: usize| {
+        let body = format!("{}    q <= a;\n{}", open.repeat(n), close.repeat(n));
+        process_of("", "(all)", &body)
+    };
+    on_a_small_stack(move || {
+        for (open, close) in [
+            ("if c then\n", "end if;\n"),
+            ("if c then null; else\n", "end if;\n"),
+            ("case i is when 0 => null; when others =>\n", "end case;\n"),
+            ("loop\n", "end loop;\n"),
+            ("while c loop\n", "end loop;\n"),
+            ("for k in 0 to 1 loop\n", "end loop;\n"),
+        ] {
+            design_work(&nested(open, close, 50));
+            // The source is rejected, and what is left of it is lowered.
+            let (_, _, diagnostics) = design_work_and_unknowns(&nested(open, close, deep));
+            assert!(diagnostics > 0, "{open}: no diagnostic");
+        }
+    });
+}

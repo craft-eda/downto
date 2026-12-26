@@ -181,6 +181,21 @@ impl Text<'_> {
         self.pieces(self.choices(choices, t))
     }
 
+    /// A range of values of the subtype `t`.
+    pub(super) fn range(&self, r: &Bounds, t: Option<TypeId>) -> String {
+        match r {
+            Bounds::Static(r) => static_range(r, |i| self.value(&Value::Integer(*i), t)),
+            Bounds::Dynamic(r) => self.pieces(dynamic(r)),
+        }
+    }
+
+    /// The call of a procedure.
+    pub(super) fn called(&self, c: &Call) -> String {
+        let mut parts = Vec::new();
+        self.call(c, &mut parts);
+        self.pieces(parts)
+    }
+
     fn call(&self, c: &Call, parts: &mut Vec<Piece>) {
         let argument = |a: &Option<ExprId>| match a {
             Some(x) => Piece::Expr(*x),

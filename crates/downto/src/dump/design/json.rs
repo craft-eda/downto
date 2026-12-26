@@ -503,7 +503,7 @@ enums! {
     }
     Selector {; Index, Slice, Field; }
     Conversion {; Type, Function; }
-    ProcessOrigin { Process, Assignment, Call, Assertion;; }
+    ProcessOrigin { Process, Assignment, Call, Assertion, Psl;; }
     Sensitivity { None; List, Inferred; }
     StmtKind {
         Null; Call, Unknown;
