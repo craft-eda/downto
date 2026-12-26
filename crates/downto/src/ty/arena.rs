@@ -923,7 +923,9 @@ impl<'a> Typer<'a> {
     }
 
     /// Whether an expression is of a floating type (true) or an integer
-    /// type (false), where its form or the declarations it names tell.
+    /// type (false), where its form or the declarations it names tell. The
+    /// bounds of a range type definition are of one of them (LRM 5.2.3.1,
+    /// 5.2.5.1), so its other possible types do not count.
     fn numeric_class(&mut self, e: ExprId) -> Option<bool> {
         let types = self.value_types(e, 0)?;
         let mut class = None;
@@ -931,7 +933,7 @@ impl<'a> Typer<'a> {
             let c = match self.class_of(t)? {
                 Class::Integer | Class::UniversalInteger => false,
                 Class::Floating | Class::UniversalReal => true,
-                _ => return None,
+                _ => continue,
             };
             if class.is_some_and(|x| x != c) {
                 return None;
@@ -954,9 +956,13 @@ impl<'a> Typer<'a> {
             Expr::Physical { unit, .. } => self.value_types(unit, depth + 1),
             Expr::Paren(x) => self.value_types(x, depth + 1),
             Expr::Unary {
-                op: UnaryOp::Plus | UnaryOp::Minus | UnaryOp::Abs,
+                op: op @ (UnaryOp::Plus | UnaryOp::Minus | UnaryOp::Abs),
                 operand,
-            } => self.value_types(operand, depth + 1),
+            } => {
+                let t = self.value_types(operand, depth + 1)?;
+                let predefined = self.numeric(&t)?.then(|| t.clone());
+                self.operation(op.symbol(), &[Some(t)], predefined)
+            }
             Expr::Binary { op, lhs, rhs } => {
                 use crate::hir::BinaryOp as B;
                 if !matches!(
@@ -966,33 +972,24 @@ impl<'a> Typer<'a> {
                     return None;
                 }
                 let l = self.value_types(lhs, depth + 1)?;
+                let r = self.value_types(rhs, depth + 1);
                 if op == B::Pow {
-                    return Some(l);
+                    // The exponent does not decide the type of a power (LRM
+                    // 9.2.8).
+                    let power = self.numeric(&l)?
+                        && r.as_ref().is_none_or(|r| self.numeric(r) != Some(false));
+                    let predefined = power.then(|| l.clone());
+                    return self.operation(op.symbol(), &[Some(l), r], predefined);
                 }
-                let r = self.value_types(rhs, depth + 1)?;
-                let universal = |t: &Ty| matches!(t, Ty::UniversalInteger | Ty::UniversalReal);
-                match (l.as_slice(), r.as_slice()) {
-                    // The quotient of two values of one physical type is
-                    // universal_integer (LRM 9.2.7).
-                    ([a], [b])
-                        if a == b
-                            && op == B::Div
-                            && matches!(self.class_of(a), Some(Class::Physical)) =>
-                    {
-                        Some(vec![Ty::UniversalInteger])
-                    }
-                    ([a], [b]) if a == b => Some(l),
-                    ([a], [b]) if universal(a) && universal(b) => {
-                        Some(vec![if matches!(op, B::Mul | B::Div) {
-                            Ty::UniversalReal
-                        } else {
-                            return None;
-                        }])
-                    }
-                    ([a], _) if universal(a) => Some(r),
-                    (_, [b]) if universal(b) => Some(l),
-                    _ => None,
-                }
+                let r = r?;
+                // An operand of another type has no predefined operation of
+                // these (LRM 9.2.5 to 9.2.7).
+                let predefined = if self.numeric(&l)? && self.numeric(&r)? {
+                    Some(self.predefined_result(op, &l, &r)?)
+                } else {
+                    None
+                };
+                self.operation(op.symbol(), &[Some(l), Some(r)], predefined)
             }
             Expr::Qualified { mark, .. } => self.mark(mark).ok().map(|s| vec![s.base]),
             Expr::Name(_) | Expr::Selected { .. } | Expr::Literal(Literal::Char(_)) => {
@@ -1068,6 +1065,116 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// Whether the one type of `types` is a numeric or physical type. None
+    /// when there are several, or its class is not known.
+    fn numeric(&mut self, types: &[Ty]) -> Option<bool> {
+        let [t] = types else { return None };
+        Some(matches!(
+            self.class_of(t)?,
+            Class::Integer
+                | Class::Floating
+                | Class::Physical
+                | Class::UniversalInteger
+                | Class::UniversalReal
+        ))
+    }
+
+    /// The type the predefined operation `op` gives operands of the numeric
+    /// types `l` and `r` (LRM 9.2.5, 9.2.7). None when that needs
+    /// expression typing.
+    fn predefined_result(&mut self, op: hir::BinaryOp, l: &[Ty], r: &[Ty]) -> Option<Vec<Ty>> {
+        use crate::hir::BinaryOp as B;
+        let ([a], [b]) = (l, r) else { return None };
+        let universal = |t: &Ty| matches!(t, Ty::UniversalInteger | Ty::UniversalReal);
+        let one = if a == b {
+            // The quotient of two values of one physical type is
+            // universal_integer (LRM 9.2.7).
+            if op == B::Div && matches!(self.class_of(a), Some(Class::Physical)) {
+                &Ty::UniversalInteger
+            } else {
+                a
+            }
+        } else if universal(a) && universal(b) {
+            if !matches!(op, B::Mul | B::Div) {
+                return None;
+            }
+            &Ty::UniversalReal
+        } else if universal(a) {
+            b
+        } else if universal(b) {
+            a
+        } else {
+            return None;
+        };
+        Some(vec![one.clone()])
+    }
+
+    /// The possible types of an operation: the result `predefined` of the
+    /// predefined one, if any, and that of each declared operator `symbol`
+    /// visible at the declaration being typed that takes operands of these
+    /// types, any where they are not known (LRM 4.5.2, 12.5). None when a visible operator is not typed.
+    fn operation(
+        &mut self,
+        symbol: &str,
+        operands: &[Option<Vec<Ty>>],
+        predefined: Option<Vec<Ty>>,
+    ) -> Option<Vec<Ty>> {
+        let mut out = predefined.unwrap_or_default();
+        for k in self.declared_operators(symbol)?.iter() {
+            let (params, result) = match self.of_key(k) {
+                DeclTy::Subprogram(p) | DeclTy::Alias(AliasTy::Subprogram { profile: p, .. }) => {
+                    let Some(r) = &p.result else { continue };
+                    (p.signature().params, r.base.clone())
+                }
+                _ => return None,
+            };
+            if params.len() == operands.len()
+                && params
+                    .iter()
+                    .zip(operands)
+                    .all(|(p, o)| o.as_ref().is_none_or(|o| self.takes(p, o)))
+                && !out.contains(&result)
+            {
+                out.push(result);
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
+    /// The operators `symbol` declared or named by an alias that are visible
+    /// at the declaration being typed. None when it has no place.
+    fn declared_operators(&mut self, symbol: &str) -> Option<Arc<[DeclKey]>> {
+        let d = self.current?;
+        let (region, pos) = *self.table.at.get(d.0 as usize)?;
+        let scope = resolve::ScopeId {
+            arena: self.arena,
+            region,
+        };
+        let name = Name::new(&format!("\"{symbol}\""));
+        let found = resolve::candidates_at(self.db, self.project, scope, pos, &name);
+        Some(
+            found
+                .into_iter()
+                .filter_map(|c| match c.def {
+                    Def::Decl(k) => Some(k),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether a parameter of type `p` takes an operand of one of `types`.
+    fn takes(&mut self, p: &Ty, types: &[Ty]) -> bool {
+        let class = self.class_of(p);
+        types.iter().any(|t| {
+            t == p
+                || (*t == Ty::UniversalInteger
+                    && matches!(class, Some(Class::Integer | Class::UniversalInteger)))
+                || (*t == Ty::UniversalReal
+                    && matches!(class, Some(Class::Floating | Class::UniversalReal)))
+        })
+    }
+
     fn callable(&mut self, d: &Def) -> bool {
         match d {
             Def::Implicit(_) => true,
@@ -1129,14 +1236,7 @@ impl<'a> Typer<'a> {
             let mut fits = true;
             for (p, a) in params.iter().zip(&arg_types) {
                 let Some(types) = a else { continue };
-                let class = self.class_of(p);
-                if !types.iter().any(|t| {
-                    t == p
-                        || (*t == Ty::UniversalInteger
-                            && matches!(class, Some(Class::Integer | Class::UniversalInteger)))
-                        || (*t == Ty::UniversalReal
-                            && matches!(class, Some(Class::Floating | Class::UniversalReal)))
-                }) {
+                if !self.takes(p, types) {
                     fits = false;
                     break;
                 }
@@ -1199,6 +1299,21 @@ impl<'a> Typer<'a> {
         Some(s)
     }
 
+    /// The types `types` of one bound of a discrete range whose other bound
+    /// is of type universal_integer: of several, those of an integer type,
+    /// the only ones both bounds can be of (LRM 5.3.2.2, 9.3.6).
+    fn with_universal(&mut self, mut types: Vec<Ty>) -> Vec<Ty> {
+        if types.len() > 1 {
+            types.retain(|t| {
+                matches!(
+                    self.class_of(t),
+                    None | Some(Class::Integer | Class::UniversalInteger)
+                )
+            });
+        }
+        types
+    }
+
     fn discrete_or_range(&mut self, e: ExprId) -> Option<Subtype> {
         match self.expr(e) {
             Expr::Paren(x) => self.discrete_or_range(x),
@@ -1217,9 +1332,9 @@ impl<'a> Typer<'a> {
                 let l = self.value_types(left, 0)?;
                 let r = self.value_types(right, 0)?;
                 let common: Vec<Ty> = if l.iter().all(|t| *t == Ty::UniversalInteger) {
-                    r.clone()
+                    self.with_universal(r)
                 } else if r.iter().all(|t| *t == Ty::UniversalInteger) {
-                    l.clone()
+                    self.with_universal(l)
                 } else {
                     l.iter().filter(|t| r.contains(t)).cloned().collect()
                 };

@@ -23,6 +23,7 @@ use super::instance::{
     InNested, InstanceInfo, closed, instance_info, instance_values, subprogram_site, unknown_info,
 };
 use super::{ArenaValues, Const, DeclVal, Loc, Stop, Why};
+use crate::base::FastMap;
 use crate::db::{Db, Project};
 use crate::hir::{Actual as HirActual, DeclData, DeclId, DeclKind, ExprId};
 use crate::index::UnitKind;
@@ -393,6 +394,14 @@ fn formal_actual(env: &Env, c: &Container) -> Option<Container> {
         .map(|(_, actual)| actual.clone())
 }
 
+/// Whether `k` declares a generic package.
+fn generic_package(db: &dyn Db, k: &DeclKey) -> bool {
+    matches!(
+        ty::decl_kind(db, k),
+        Some(DeclKind::InterfacePackage { .. })
+    )
+}
+
 impl Ev<'_> {
     /// The package `c` denotes where the code being evaluated is: that of
     /// a generic package, of the environment, is its actual (LRM 6.5.5).
@@ -434,6 +443,28 @@ impl Ev<'_> {
             }
         }
         walk(env, c)
+    }
+
+    /// The instance `c`, declared in a package instance passed to this block,
+    /// as the block that declares the outer one names it. Static evaluation
+    /// knows its values by that name only. The name may denote another
+    /// instance here, so it serves to read those values, and nothing else.
+    /// None for one that is bound itself.
+    pub(super) fn passed_as(&self, c: &Container) -> Option<Container> {
+        let env = self.env.as_ref()?;
+        let Container::Decl(k) = c else {
+            return None;
+        };
+        let j = k.instance.as_ref()?;
+        if env.package(c).is_some() || generic_package(self.db, k) {
+            return None;
+        }
+        let outer = match env.package(&j.container) {
+            Some(PackageActual::Elaborated(p)) => p.origin.clone().filter(|o| *o != j.container)?,
+            _ => self.passed_as(&j.container)?,
+        };
+        let inst = Arc::new(Instance::new(outer, j.depth));
+        Some(through(&k.uninstantiated(), &inst))
     }
 
     /// The package instance `site`, elaborated, when elaboration gives it
@@ -579,8 +610,26 @@ impl Ev<'_> {
         let c = self.denoted(c);
         match self.env.as_ref().and_then(|e| e.package(&c)) {
             Some(PackageActual::Elaborated(p)) => PackageActual::Elaborated(self.carry(p, None)),
-            _ => PackageActual::Named(c),
+            _ => match self.static_package(&c) {
+                Some(p) => PackageActual::Elaborated(self.carry(&p, None)),
+                None => PackageActual::Named(c),
+            },
         }
+    }
+
+    /// The instance `c` of [`Self::passed_as`] with its static values, to be
+    /// passed on: neither name of it means the same in another block.
+    fn static_package(&self, c: &Container) -> Option<Arc<ElabPackage>> {
+        let (db, project) = (self.db, self.project);
+        let origin = self.passed_as(c)?;
+        let mut info = (*instance_info(db, project, c.clone())).clone();
+        let shape = info.shape.clone()?;
+        info.values = instance_info(db, project, origin.clone()).values.clone();
+        let values = |arena| instance_values(db, project, origin.clone(), arena);
+        let (spec, body) = (values(shape.spec), shape.body.map(values));
+        let mut out = ElabPackage::of(Arc::new(info), spec, body, Vec::new(), false);
+        out.origin = Some(origin);
+        Some(Arc::new(out))
     }
 
     /// [`Self::package_actual`] of `c` as another design entity or block has
@@ -604,43 +653,77 @@ impl Ev<'_> {
         let (db, project) = (self.db, self.project);
         let mut todo = vec![c.clone()];
         let mut met = crate::base::FastSet::default();
+        let mut known = FastMap::default();
         while let Some(c) = todo.pop() {
+            let c = self.followed(&c, &mut known);
             let Container::Decl(k) = &c else { continue };
-            let bound = self.env.as_ref().and_then(|e| e.package(&c));
-            if library_level(db, &c)
-                || matches!(bound, Some(PackageActual::Elaborated(_)))
-                || !met.insert(c.clone())
-            {
+            if self.closed_package(&c) || !met.insert(c.clone()) {
                 continue;
             }
-            let generic = matches!(
-                ty::decl_kind(db, k),
-                Some(DeclKind::InterfacePackage { .. })
-            );
-            match (&k.instance, generic) {
-                (None, true) => return true,
-                (None, false) => {}
-                // A generic package of an instance is its actual there.
-                (Some(j), true) => {
-                    let info = instance_info(db, project, j.container.clone());
-                    let formal = k.uninstantiated();
-                    match info.packages.iter().find(|(f, _)| *f == formal) {
-                        Some((_, actual)) => todo.push(self.denoted(actual)),
-                        None => return true,
-                    }
+            if generic_package(db, k) {
+                return true;
+            }
+            // An instance declared in another has the values static
+            // evaluation gives it wherever it is named.
+            if let Some(j) = &k.instance {
+                if super::held::instance_left(db, project, &c).values {
+                    todo.push(j.container.clone());
                 }
-                // An instance declared in another has the values static
-                // evaluation gives it wherever it is named.
-                (Some(j), false) => {
-                    if super::held::instance_left(db, project, &c).values {
-                        todo.push(j.container.clone());
-                    }
-                    let info = instance_info(db, project, c.clone());
-                    todo.extend(info.packages.iter().map(|(_, a)| self.denoted(a)));
-                }
+                let info = instance_info(db, project, c.clone());
+                todo.extend(info.packages.iter().map(|(_, a)| a.clone()));
             }
         }
         false
+    }
+
+    /// Whether the package `c` means the same in every block, or is bound
+    /// with its parts.
+    fn closed_package(&self, c: &Container) -> bool {
+        let bound = self.env.as_ref().and_then(|e| e.package(c));
+        library_level(self.db, c) || matches!(bound, Some(PackageActual::Elaborated(_)))
+    }
+
+    /// The package `c` denotes, each generic package on the way to it, of an
+    /// instance or of the environment, being its actual (LRM 6.5.5, 8.3):
+    /// `h.r.q` is the actual `q` has in the actual `r` has in `h`. One without
+    /// a known actual stays as it is. `known` holds what was found before.
+    fn followed(&self, c: &Container, known: &mut FastMap<Container, Container>) -> Container {
+        let mut c = self.denoted(c);
+        let mut met = Vec::new();
+        while !self.closed_package(&c) {
+            if let Some(found) = known.get(&c) {
+                c = found.clone();
+                break;
+            }
+            // Until it is found, so that one that leads back to itself ends.
+            known.insert(c.clone(), c.clone());
+            met.push(c.clone());
+            let Container::Decl(k) = &c else { break };
+            let Some(j) = &k.instance else { break };
+            let outer = self.followed(&j.container, known);
+            let next = if generic_package(self.db, k) {
+                let formal = k.uninstantiated();
+                let info = instance_info(self.db, self.project, outer.clone());
+                let actual = info.packages.iter().find(|(f, _)| *f == formal);
+                actual.map(|(_, a)| self.denoted(a))
+            } else {
+                None
+            };
+            match next {
+                Some(actual) => c = actual,
+                None => {
+                    c = Container::Decl(DeclKey {
+                        instance: Some(Arc::new(Instance::new(outer, j.depth))),
+                        ..k.clone()
+                    });
+                    break;
+                }
+            }
+        }
+        for m in met {
+            known.insert(m, c.clone());
+        }
+        c
     }
 
     /// `p` as it is passed out of this block, with the packages it uses;
@@ -672,7 +755,9 @@ impl Ev<'_> {
         };
         // Code of the instance may read what is around it: the instance that
         // declares it, and the one its uninstantiated package is seen through.
-        let opaque = local(&info.outer)
+        // That of a library package reads only its generics (LRM 12.3), so the
+        // first matters to the subprograms among their actuals alone.
+        let opaque = local(&info.outer) && !info.subprograms.is_empty()
             || local(&info.within)
             || info
                 .shape
@@ -698,7 +783,10 @@ impl Ev<'_> {
         let env = self.env.as_ref();
         if info.packages.iter().any(|(_, c)| {
             let d = self.denoted(c);
-            d != *c || env.is_some_and(|e| e.package(&d).is_some()) || self.open_package(&d)
+            d != *c
+                || env.is_some_and(|e| e.package(&d).is_some())
+                || self.passed_as(&d).is_some()
+                || self.open_package(&d)
         }) {
             return info.shape.is_some();
         }

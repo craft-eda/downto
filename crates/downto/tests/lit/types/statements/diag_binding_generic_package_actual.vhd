@@ -1,5 +1,5 @@
--- The generic map of a binding indication, in a configuration specification
--- and a component configuration: the actual of a generic package is an instance
+-- Generic maps in binding indications, both of configuration specifications and
+-- of component configurations: the actual of a generic package is an instance
 -- of the package that its declaration names (LRM 6.5.7.2, 7.3.2.1). i1 is one,
 -- i2 is an instance of another package, and h is no instance.
 -- RUN: not downto types t.vhd 2>&1 | FileCheck %s
