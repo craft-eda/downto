@@ -61,7 +61,7 @@ pub struct Formal {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct InstanceTypes {
     /// The uninstantiated package or subprogram, when its name resolves to
-    /// one.
+    /// one. None for an interface package that leads back to itself.
     pub of: Option<Uninstantiated>,
     /// Its generics in order, by their keys in the uninstantiated unit.
     pub formals: Vec<Formal>,
@@ -229,7 +229,13 @@ pub(super) fn actuals_of(t: &mut Typer<'_>, site: &Container) -> Option<Instance
             Uninstantiated::Package(crate::resolve::container_of(t.db(), t.project(), &def)?)
         }
     };
-    let formals = generics(t.db(), &of);
+    let followed = !leads_back(t.db(), t.project(), site, &of);
+    // Without a generic map, one that is not followed has no use for them.
+    let formals = if followed || !map.is_empty() {
+        generics(t.db(), &of)
+    } else {
+        Vec::new()
+    };
     let mut actuals: Vec<(DeclKey, Actual)> = Vec::new();
     for (i, a) in map.iter().enumerate() {
         let generic = match a.formal {
@@ -267,10 +273,48 @@ pub(super) fn actuals_of(t: &mut Typer<'_>, site: &Container) -> Option<Instance
         }
     }
     Some(InstanceTypes {
-        of: Some(of),
+        of: followed.then_some(of),
         formals,
         actuals,
     })
+}
+
+/// Whether the interface package `site`, whose name for its uninstantiated
+/// package denotes `of`, is a generic of the instances of `of` again: the
+/// generics of what it denotes would have no end. That is so when it is
+/// declared in `of` (LRM 4.9, 6.5.5; DT0218), when `of` lies in another unit
+/// of a cycle of units (LRM 13.5; DT0211), and when `of` is named through an
+/// interface package of these. In every other text a package ends before an
+/// interface package names it, so following the names ends.
+fn leads_back(db: &dyn Db, project: Project, site: &Container, of: &Uninstantiated) -> bool {
+    let (Container::Decl(k), Uninstantiated::Package(p)) = (site, of) else {
+        return false;
+    };
+    let interface = |k: &DeclKey| {
+        matches!(
+            super::shape::decl_kind(db, k),
+            Some(DeclKind::InterfacePackage { .. })
+        )
+    };
+    if !interface(k) {
+        return false;
+    }
+    let unit = match p {
+        Container::Unit(u) => *u,
+        Container::Decl(p) => p.arena.unit(),
+    };
+    if crate::resolve::mutual(db, project, k.arena.unit(), unit) {
+        return true;
+    }
+    if let Container::Decl(p) = p
+        && let Some(j) = &p.instance
+    {
+        return matches!(&j.container, Container::Decl(c) if interface(c))
+            && instance_types(db, project, j.container.clone())
+                .of
+                .is_none();
+    }
+    super::shape::shape(db, project, site, of).is_some_and(|s| s.inside(k))
 }
 
 /// The uninstantiated subprogram a subprogram instantiation names: the one
