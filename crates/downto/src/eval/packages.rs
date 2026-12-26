@@ -638,7 +638,10 @@ impl Ev<'_> {
     /// another package there, also the one being passed, which would then be
     /// a part of itself without end.
     pub(crate) fn passed_package(&self, c: &Container) -> Option<PackageActual> {
-        match self.package_actual(c) {
+        // Each generic package on the way is followed here: static evaluation
+        // knows some, and the name of one means another package there.
+        let c = self.followed(c, &mut FastMap::default());
+        match self.package_actual(&c) {
             PackageActual::Named(c) if self.open_package(&c) => None,
             p => Some(p),
         }
