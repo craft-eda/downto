@@ -632,6 +632,56 @@ impl<'a> Replay<'a> {
         self.leave(outer);
     }
 
+    /// Enter a call of the subprogram with the body `arena`, whose parameters
+    /// are `parameters`: its declarative part is elaborated for each call
+    /// (LRM 14.6). It is one of the package instance `site`, if any. What is
+    /// written in the body can be evaluated until [`Replay::leave_subprogram`];
+    /// none when evaluation does not follow the instance.
+    pub(crate) fn enter_subprogram(
+        &mut self,
+        arena: Arena,
+        site: Option<(&Container, Rc<ty::Subst<'a>>)>,
+        parameters: Vec<(DeclKey, DeclVal)>,
+    ) -> Option<Outer> {
+        let (db, project) = (self.db, self.project);
+        let mut env = Env::inside(self.env.clone());
+        env.decls.extend(parameters);
+        let env = Rc::new(env);
+        let mut ev = match site {
+            None => Ev::elaborating(db, project, arena, env, &mut self.cxs),
+            Some((c, seen)) => {
+                let mut ev = Ev::in_instance(db, project, c, arena, &[], env, &mut self.cxs)?;
+                ev.seen = Some(seen);
+                ev
+            }
+        };
+        ev.views = true;
+        ev.forget_all();
+        super::block::process_part(db, project, arena, &mut ev);
+        let env = ev.env_rc().unwrap_or_else(|| self.env.clone());
+        self.evs.insert(arena, ev);
+        let env = std::mem::replace(&mut self.env, env);
+        Some(Outer {
+            env,
+            rel: self.rel.len(),
+        })
+    }
+
+    /// Leave the subprogram with the body `arena`.
+    pub(crate) fn leave_subprogram(&mut self, arena: Arena, outer: Outer) {
+        self.evs.remove(&arena);
+        self.leave(outer);
+    }
+
+    /// Keep what the process or subprogram with the body `arena` declares for
+    /// the subprograms declared in it.
+    pub(crate) fn keep(&mut self, arena: Arena) {
+        let declared = self.ev(arena).declared();
+        let mut env = Env::inside(self.env.clone());
+        env.decls.extend(declared);
+        self.env = Rc::new(env);
+    }
+
     /// The evaluator of `arena`, the declaration or the body of the package
     /// instance `site`, with the values of that instance. None when
     /// evaluation does not follow the instance.

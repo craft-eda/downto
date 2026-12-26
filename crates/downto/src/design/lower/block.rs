@@ -177,6 +177,19 @@ impl<'a> Build<'a> {
                         stack.extend(parts);
                     }
                 }
+                (DeclKind::Subtype, _) if self.is_inside() && key.instance.is_none() => {
+                    if let Some(DeclData::Subtype(x)) = source.data().get(d.0 as usize) {
+                        self.local_subtype(&key, *x)?;
+                    }
+                }
+                (DeclKind::Alias { .. }, _) if self.is_inside() && key.instance.is_none() => {
+                    if let Some(DeclData::Alias {
+                        subtype: Some(x), ..
+                    }) = source.data().get(d.0 as usize)
+                    {
+                        self.local_alias(&key, *x)?;
+                    }
+                }
                 _ => {}
             }
         }
@@ -410,8 +423,13 @@ impl<'a> Build<'a> {
         let mut holder = Holder::new(what, span);
         // Its value gives an index range left open (LRM 5.3.2.2).
         holder.free = true;
+        let moving = match &sub {
+            Ok(_) => None,
+            Err(_) => self.dynamic(key, *subtype, what, span)?,
+        };
         let ty = match (&sub, self.indication(key)) {
             (Ok(s), Some(d)) => self.subtype(s, &d, &mut holder)?,
+            (Err(_), _) if let Some(t) = moving => t,
             (Ok(_), None) => return broken(format!("{what} has a subtype and no type")),
             (Err(stop), _) => {
                 let gap = self.stopped(key, *stop, true);
@@ -422,7 +440,8 @@ impl<'a> Build<'a> {
         let of = self.exprs[value.index()].ty;
         let ty = match (ty, of) {
             (Known::Known(own), Known::Known(v))
-                if self.is_open(ty)
+                if moving.is_none()
+                    && self.is_open(ty)
                     && !self.is_open(of)
                     && self.types[own.index()].base == self.types[v.index()].base =>
             {
@@ -473,6 +492,12 @@ impl<'a> Build<'a> {
             }
             (Ok(_), None) => broken(format!("{what} has a subtype and no type")),
             (Err(stop), _) => {
+                let (source, d) = self.declaration_of(&key.uninstantiated())?;
+                if let Some(DeclData::Object { subtype, .. }) = source.data().get(d.0 as usize)
+                    && let Some(t) = self.dynamic(key, *subtype, what, span)?
+                {
+                    return Ok(t);
+                }
                 let gap = self.stopped(key, stop, true);
                 let what = format!("the subtype of {what}");
                 Ok(Known::Unknown(self.unknown(gap, what, span)))
@@ -545,6 +570,12 @@ impl<'a> Build<'a> {
             // The subtype it must belong to is not known either.
             (_, Known::Unknown(u)) => return Ok(Init::Value(Known::Unknown(*u))),
             (Ok(s), _) => s,
+            // Its index range is known only when the subprogram is called.
+            (Err(_), Known::Known(_)) if self.is_inside() => {
+                let at = self.at_expr(key.arena, x, span);
+                let what = format!("the initial value of {what}");
+                return Ok(Init::Expr(self.tree(key.arena, x, None, &what, at)?));
+            }
             (Err(_), Known::Known(_)) => return broken(format!("{what} has no subtype")),
         };
         let v = match given {
@@ -574,7 +605,7 @@ impl<'a> Build<'a> {
     fn reads(&mut self, key: &DeclKey, x: hir::ExprId, stop: Stop) -> R<bool> {
         let local = matches!(key.arena, Arena::Body(_)) && key.instance.is_none();
         Ok(local
-            && matches!(stop, Stop::NotStatic(_))
+            && (matches!(stop, Stop::NotStatic(_)) || self.is_inside())
             && self.replay()?.ev(key.arena).is_typed(x)
             && self.runs(key.arena, x, stop)?)
     }
@@ -677,6 +708,7 @@ impl<'a> Build<'a> {
                     self.generated(c, next, span, &mut steps)?;
                 }
                 Step::Leave(outer, scope, marks) => {
+                    self.end()?;
                     self.replay()?.leave(outer);
                     self.scope = scope;
                     self.own_marks = marks;
@@ -905,6 +937,7 @@ impl<'a> Build<'a> {
         let marks = std::mem::take(&mut self.own_marks);
         steps.push(Step::Leave(outer, self.scope.clone(), marks));
         self.region = id;
+        self.begin(Scope::Region(id), None);
         if t.types.is_some() {
             self.scope = t.types.clone();
         }
@@ -1034,6 +1067,7 @@ impl<'a> Build<'a> {
         let marks = std::mem::take(&mut self.own_marks);
         steps.push(Step::Leave(outer, self.scope.clone(), marks));
         self.region = id;
+        self.begin(Scope::Region(id), None);
         self.named_statement = None;
         if let Some(i) = index {
             self.steps[id.index()].path.push_str(&format!("({i})"));

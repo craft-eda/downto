@@ -9,7 +9,9 @@ mod actual;
 mod block;
 mod expr;
 mod process;
+mod shaping;
 mod stmt;
+mod subprogram;
 
 use super::model::{self, *};
 use crate::base::{FastMap, FastSet, Name};
@@ -28,7 +30,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 /// What this version leaves out of every unit.
-const PENDING: &[Part] = &[Part::Subprograms, Part::Attributes];
+const PENDING: &[Part] = &[Part::Attributes];
 
 /// Where an entry of a unit is in the sources, free of byte offsets.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -275,7 +277,9 @@ fn unit(
         repeated: Vec::new(),
     });
     b.entity = Some(h.entity);
+    b.begin(Scope::Region(RegionId(0)), None);
     let generics = b.generics(&h.generics)?;
+    b.note_outside();
     let open: FastMap<&DeclKey, &Sub> = open.iter().map(|(k, s)| (k, s)).collect();
     let ports = h
         .ports
@@ -289,6 +293,8 @@ fn unit(
         b.declared(t)?;
     }
     b.statements(top, dead(&b, &generics))?;
+    b.end()?;
+    b.number_callees();
     let unit = Unit {
         library: id.library,
         entity: id.primary,
@@ -305,7 +311,7 @@ fn unit(
         regions: b.regions,
         instances: b.instances,
         processes: b.processes,
-        subprograms: Vec::new(),
+        subprograms: b.subprograms.list,
         exprs: b.exprs,
         stmts: b.stmts,
         attributes: Vec::new(),
@@ -518,12 +524,22 @@ struct Mark {
 enum Logged {
     Mark(Box<MarkKey>),
     Callee(DeclKey),
+    /// An entry of `Build::local`.
+    Local(Box<(usize, DeclKey)>),
+    /// A callee that waits at this entry of `Build::contexts`.
+    Subprogram(usize),
+    /// The object that came last, a bound of a subtype.
+    Bound,
 }
 
 /// The generic types visible, by address, and a type or type mark.
 type MarkKey = (usize, Subtype);
 
 type Marks = FastMap<MarkKey, (Option<Arc<TypeScope>>, TypeId)>;
+
+/// Substitutions by the instance and, where a callee of an instance has it,
+/// that one's: [`Build::held_by`].
+type Substs<'a> = FastMap<(Container, usize), Option<Rc<ty::Subst<'a>>>>;
 
 /// The tables of a unit while it is lowered.
 struct Build<'a> {
@@ -536,10 +552,13 @@ struct Build<'a> {
     body: hir::BodyId,
     sources: FastMap<Arena, Rc<Source>>,
     declared: FastMap<Container, DeclarationId>,
+    /// The same for what the callees of package instances declare.
+    local: FastMap<(usize, DeclKey), DeclarationId>,
     /// The statements without a label of the units looked at.
     unlabelled: FastMap<UnitSource, Rc<Unlabelled>>,
     /// The entries of the bodies of package instances with objects.
-    bodies: FastMap<DeclKey, DeclarationId>,
+    /// Where a callee of an instance declares one: [`Build::held_by`].
+    bodies: FastMap<(usize, DeclKey), DeclarationId>,
     declarations: Vec<Declaration>,
     interned: FastMap<Type, TypeId>,
     types: Vec<Type>,
@@ -561,6 +580,31 @@ struct Build<'a> {
     differ: FastMap<(TypeId, TypeId), bool>,
     /// Why each subprogram is no callee.
     callees: FastMap<DeclKey, UnknownId>,
+    subprograms: subprogram::Callees,
+    /// The blocks around what is being lowered, then the process, then the
+    /// callees.
+    contexts: Vec<subprogram::Context<'a>>,
+    shaping: shaping::Shaping,
+    /// What the declarations of generic packages are in their instances.
+    substs: std::cell::RefCell<Substs<'a>>,
+    /// The subtypes declared in callees whose bounds are known only when they
+    /// are called.
+    dynamics: FastMap<DeclKey, TypeId>,
+    /// What the generic subprograms of the unit and its blocks denote.
+    denotes: FastMap<DeclKey, SubActual>,
+    outside: subprogram::Outside,
+    /// The parameters of class constant of the callees.
+    steady: FastSet<ObjectId>,
+    /// What the aliases read in callees name.
+    alias_ends: FastMap<DeclKey, expr::AliasEnd>,
+    /// The subtypes with an element whose index range or range can have
+    /// expressions as its bounds. One that was taken out may remain.
+    moving: FastSet<TypeId>,
+    /// Whether expressions of the callee being lowered have a value in it.
+    known_here: FastMap<(Arena, hir::ExprId), bool>,
+    /// How many of the reasons hold for which the statement being lowered is
+    /// never executed.
+    dead: u32,
     /// The keys of `marks` and `callees`, in the order they came.
     log: Vec<Logged>,
     /// The static classes and the conditions that take the condition
@@ -636,6 +680,7 @@ impl<'a> Build<'a> {
             body: hir::BodyId::Concurrent(arch),
             sources: FastMap::default(),
             declared: FastMap::default(),
+            local: FastMap::default(),
             unlabelled: FastMap::default(),
             bodies: FastMap::default(),
             declarations: Vec::new(),
@@ -650,6 +695,18 @@ impl<'a> Build<'a> {
             own_marks: FastMap::default(),
             differ: FastMap::default(),
             callees: FastMap::default(),
+            subprograms: subprogram::Callees::default(),
+            contexts: Vec::new(),
+            shaping: shaping::Shaping::default(),
+            substs: std::cell::RefCell::default(),
+            dynamics: FastMap::default(),
+            denotes: FastMap::default(),
+            outside: Default::default(),
+            steady: FastSet::default(),
+            alias_ends: FastMap::default(),
+            moving: FastSet::default(),
+            known_here: FastMap::default(),
+            dead: 0,
             log: Vec::new(),
             classes: FastMap::default(),
             conditions: FastMap::default(),
@@ -758,8 +815,17 @@ impl<'a> Build<'a> {
 
     /// Take out what the tables got since `m`, which nothing refers to.
     fn undo(&mut self, m: &Mark) {
-        for l in self.log.drain(m.log..) {
+        while self.log.len() > m.log
+            && let Some(l) = self.log.pop()
+        {
             match l {
+                Logged::Subprogram(level) => self.forget_callee(level),
+                Logged::Bound => {
+                    self.objects.pop();
+                }
+                Logged::Local(k) => {
+                    self.local.remove(&k);
+                }
                 Logged::Mark(k) => {
                     self.marks.remove(&k);
                     self.own_marks.remove(&k);
@@ -858,7 +924,7 @@ impl<'a> Build<'a> {
             }),
             _ => None,
         };
-        match ty::decl_type(self.db, self.project, seen.as_ref().unwrap_or(key)) {
+        match self.decl_type(seen.as_ref().unwrap_or(key)) {
             DeclTy::Object(s) => Some(s),
             _ => None,
         }
@@ -890,6 +956,9 @@ impl<'a> Build<'a> {
     fn generic(&mut self, key: &DeclKey, g: &elab::Generic) -> R<Generic> {
         let (source, d) = self.declaration_of(key)?;
         let kind = source.tree().decl(d).kind.clone();
+        if let elab::Generic::Subprogram(s) = g {
+            self.denotes.insert(key.clone(), s.clone());
+        }
         let actual = self.actual_of(key, g)?;
         self.generic_as(key, &kind, actual)
     }
@@ -1329,11 +1398,16 @@ impl<'a> Build<'a> {
         Ok(Known::Known(self.entry(&d.base, mark, kind)?))
     }
 
-    /// Whether `k` is a variable of a process, which can have a value of an
-    /// access type (LRM 6.4.2.4).
+    /// Whether `k` is a variable of a process or subprogram, which can have a
+    /// value of an access type (LRM 4.2.2.1, 6.4.2.4).
     fn is_local_variable(&self, k: &DeclKey) -> bool {
-        let kind = ty::decl_kind(self.db, k);
-        matches!(kind, Some(DeclKind::Variable { shared: false }))
+        match ty::decl_kind(self.db, k) {
+            Some(DeclKind::Variable { shared }) => !shared,
+            Some(DeclKind::InterfaceObject { class, .. }) => {
+                class == hir::ObjectClass::Variable && !self.contexts.is_empty()
+            }
+            _ => false,
+        }
     }
 
     /// The subtype of the values of a file type (LRM 5.5.1).
@@ -1398,7 +1472,13 @@ impl<'a> Build<'a> {
     }
 
     fn definition(&self, t: &Ty) -> Option<ty::TypeKind> {
-        ty::type_def(self.db, self.project, t).map(|d| d.kind)
+        let Ty::Decl(k) = t else {
+            return None;
+        };
+        match self.decl_type(k) {
+            DeclTy::Type(t) => Some(t.kind),
+            _ => None,
+        }
     }
 
     fn base(&mut self, t: &Ty) -> R<BaseType> {
@@ -1545,7 +1625,73 @@ impl<'a> Build<'a> {
 
     /// The entry of a declaration outside the unit's own tables.
     fn declaration(&mut self, k: &DeclKey) -> R<DeclarationId> {
-        self.container(&Container::Decl(k.clone()))
+        match self.held_by(k) {
+            0 => self.container(&Container::Decl(k.clone())),
+            by => self.local_declaration(k, by),
+        }
+    }
+
+    /// The entry of the declaration `k` of the body of a subprogram, or of a
+    /// package instance declared there, as the package instance has it that
+    /// the subprogram is of.
+    fn local_declaration(&mut self, k: &DeclKey, by: usize) -> R<DeclarationId> {
+        let of = (by, k.clone());
+        if let Some(&id) = self.local.get(&of) {
+            return Ok(id);
+        }
+        let uninstantiated = Some(match k.instance {
+            Some(_) => self.declaration(&k.uninstantiated())?,
+            None => self.container(&Container::Decl(k.clone()))?,
+        });
+        let (library, path) = self.local_path(k)?;
+        let span = self.span(k);
+        let id = DeclarationId(self.declarations.len() as u32);
+        self.declarations.push(Declaration {
+            library,
+            path,
+            uninstantiated,
+            span,
+        });
+        self.local.insert(of.clone(), id);
+        self.log.push(Logged::Local(Box::new(of)));
+        Ok(id)
+    }
+
+    /// The way to the declaration `k`, through the instances that the callees
+    /// around it are of.
+    fn local_path(&mut self, k: &DeclKey) -> R<(Name, Vec<Segment>)> {
+        if self.held_by(k) == 0 {
+            return self.path(k);
+        }
+        if let Some(i) = &k.instance {
+            let Container::Decl(c) = &i.container else {
+                return self.path(k);
+            };
+            let (library, mut path) = self.local_path(c)?;
+            let from = i.depth as usize;
+            if self.in_body(k, from) {
+                path.push(Segment::Body);
+            }
+            self.path_from(k, from, &mut path)?;
+            return Ok((library, path));
+        }
+        let (Arena::Body(b), Some(i)) = (k.arena, self.instance_of(k.arena).cloned()) else {
+            return broken(format!("{} is local to no body", k.name));
+        };
+        let own = self.specification(b)?;
+        let (library, mut path) = match own.arena {
+            // Declared in a callee of the instance, and not by it.
+            Arena::Body(_) if self.held_by(&own) == self.held_by(k) => self.local_path(&own)?,
+            _ => {
+                let own = self.declared_first(&own);
+                self.local_path(&DeclKey {
+                    instance: Some(i),
+                    ..own
+                })?
+            }
+        };
+        self.path_from(k, 0, &mut path)?;
+        Ok((library, path))
     }
 
     /// The entry of a design unit or of a declaration.
@@ -1589,10 +1735,11 @@ impl<'a> Build<'a> {
     /// The entry of the body of the package instance `k`, that of its
     /// uninstantiated package being `body`. It is where the instance is.
     fn instance_body(&mut self, k: &DeclKey, body: &Container) -> R<DeclarationId> {
-        if let Some(&id) = self.bodies.get(k) {
+        let of = (self.held_by(k), k.clone());
+        if let Some(&id) = self.bodies.get(&of) {
             return Ok(id);
         }
-        let (library, mut path) = self.path(k)?;
+        let (library, mut path) = self.local_path(k)?;
         path.push(Segment::Body);
         let uninstantiated = Some(self.container(body)?);
         let span = self.span(k);
@@ -1603,7 +1750,7 @@ impl<'a> Build<'a> {
             uninstantiated,
             span,
         });
-        self.bodies.insert(k.clone(), id);
+        self.bodies.insert(of, id);
         Ok(id)
     }
 
@@ -1625,8 +1772,14 @@ impl<'a> Build<'a> {
             (None, Arena::Unit(u)) => (self.unit_path(u)?, 0),
             (None, Arena::Body(b)) => (self.body_path(b)?, 0),
         };
-        // The regions around the declaration, then the declaration, each as
-        // the uninstantiated package declares it.
+        self.path_from(k, from, &mut path)?;
+        Ok((library, path))
+    }
+
+    /// The steps of the regions around the declaration `k` after the first
+    /// `from`, then of the declaration, each as the uninstantiated package
+    /// declares it.
+    fn path_from(&mut self, k: &DeclKey, from: usize, path: &mut Vec<Segment>) -> R<()> {
         for (i, seg) in k.region.iter().enumerate().skip(from) {
             match seg {
                 RegionSeg::Decl(name, which) => self.step(
@@ -1637,14 +1790,13 @@ impl<'a> Build<'a> {
                         which: which.clone(),
                         instance: None,
                     },
-                    &mut path,
+                    path,
                 )?,
-                RegionSeg::Ast(ast) => self.block_step(k.arena, *ast, &mut path)?,
+                RegionSeg::Ast(ast) => self.block_step(k.arena, *ast, path)?,
                 _ => return broken(format!("{} is local to a statement", k.name)),
             }
         }
-        self.step(&k.uninstantiated(), &mut path)?;
-        Ok((library, path))
+        self.step(&k.uninstantiated(), path)
     }
 
     /// The way to the process or subprogram with the body `b`, whose

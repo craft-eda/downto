@@ -381,6 +381,12 @@ pub(crate) struct Ev<'a> {
     /// For the checks of statements, which read the declarations that wait
     /// for a conditional elaboration as if elaborated (`stmts.rs`).
     pub(super) open: Option<Box<super::stmts::Open<'a>>>,
+    /// The instance of the subprogram body the evaluator is of, for the
+    /// design stage, which names types and declarations as it has them.
+    pub(crate) seen: Option<Rc<ty::Subst<'a>>>,
+    /// Whether an attribute of an object alias has the value that the subtype
+    /// of the alias gives, as in the body of a call the design stage lowers.
+    pub(crate) views: bool,
 }
 
 fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
@@ -433,6 +439,8 @@ impl<'a> Ev<'a> {
             early: None,
             given: Vec::new(),
             open: None,
+            seen: None,
+            views: false,
         }
     }
 
@@ -2209,11 +2217,7 @@ impl<'a> Ev<'a> {
         let Some(d) = table.find(k) else {
             return Why::Object;
         };
-        let tree = match k.arena {
-            Arena::Unit(u) => hir::item_tree(self.db, u),
-            Arena::Body(b) => Arc::new(hir::body(self.db, b).locals.clone()),
-        };
-        match tree.decl(d).kind {
+        match crate::resolve::arena_tree(self.db, k.arena).decl(d).kind {
             // A parameter, read where a default expression is evaluated.
             DeclKind::InterfaceObject {
                 list: hir::ListKind::Parameter,
@@ -3178,6 +3182,12 @@ impl<'a> Ev<'a> {
                     }),
                     DeclVal::Object(s) => s,
                     DeclVal::Deferred(w) => Err(Stop::NotStatic(w)),
+                    DeclVal::None if self.views => {
+                        match self.env.as_ref().and_then(|env| env.alias(&k)) {
+                            Some(s) => Ok(s.clone()),
+                            None => self.mark(p),
+                        }
+                    }
                     _ => self.mark(p),
                 }
             }

@@ -1394,6 +1394,11 @@ pub(super) fn process_part(db: &dyn Db, project: Project, arena: Arena, ev: &mut
             && let Ok(Some(view)) = ev.alias_view(*subtype, *target)
         {
             ev.bind_alias(key.clone(), view);
+            // Each takes its value from the one before it: read last to
+            // first, they would nest as deep as they are many.
+            if ev.views {
+                ev.decl(d);
+            }
         }
     }
     // Elaboration reports what it found itself.

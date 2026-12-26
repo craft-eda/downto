@@ -1,19 +1,12 @@
 //! The package bodies declared in declarative parts, and the packages they
 //! complete (LRM 1076-2008 4.8).
-use super::{Arena, RegionSeg, Table, table_query};
+use super::{Arena, RegionSeg, Table, arena_tree, table_query};
 use crate::base::Name;
 use crate::db::{Db, Project, SourceFile};
-use crate::hir::{self, BodyId, BodyKey, DeclId, DeclKind, ItemTree, Owner};
+use crate::hir::{BodyId, BodyKey, DeclId, DeclKind, ItemTree, Owner};
 use crate::index::{Expect, FileAstId, UnitKind, UnitLookup, UnitSource};
 use std::collections::HashMap;
 use std::sync::Arc;
-
-fn arena_tree(db: &dyn Db, arena: Arena) -> Arc<ItemTree> {
-    match arena {
-        Arena::Unit(u) => hir::item_tree(db, u),
-        Arena::Body(b) => Arc::new(hir::body(db, b).locals.clone()),
-    }
-}
 
 /// The path of a declarative region.
 pub type Path = Arc<[RegionSeg]>;

@@ -2,12 +2,11 @@
 -- entity and architecture (DS-2, LRM 14.2). Each part the tool does not emit
 -- yet is listed with the requirement that describes it (DS-12).
 -- RUN: downto design --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-design 4
+-- CHECK: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK-NEXT: unit 0: work.top(rtl)
 -- CHECK-NEXT:   entity t.vhd:7..10
 -- CHECK-NEXT:   architecture t.vhd:39..42
--- CHECK-NEXT:   not yet emitted: subprograms (DS-10)
 -- CHECK-NEXT:   not yet emitted: attributes (DS-5)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd

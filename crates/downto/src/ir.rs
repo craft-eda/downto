@@ -17,6 +17,7 @@
 mod callee;
 mod lower;
 
+pub(crate) use callee::in_protected;
 pub use callee::{
     body_generics, callee, full_constants_query, method, protected_body, subprogram_bodies_query,
     subprogram_body_query,
