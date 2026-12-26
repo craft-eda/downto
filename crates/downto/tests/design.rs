@@ -844,7 +844,7 @@ fn check_unit(d: &DesignUnit) {
     assert!(lost.is_none(), "a place is of nothing: {lost:?}");
 }
 
-/// Each next and exit statement is in as many loops as it names.
+/// The statements of a callee.
 fn body_of(s: &Subprogram) -> &[StmtId] {
     match &s.body {
         Body::Statements(list) => list,
@@ -910,6 +910,7 @@ fn check_calls(u: &Unit) {
     }
 }
 
+/// Each next and exit statement is in as many loops as it names.
 fn check_exits(u: &Unit) {
     let mut todo: Vec<(StmtId, u32)> =
         u.processes.iter().flat_map(|p| p.body.iter().map(|s| (*s, 0))).collect();
