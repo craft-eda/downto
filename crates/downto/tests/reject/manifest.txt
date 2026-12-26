@@ -570,6 +570,31 @@ reject ghdl analyse
 expect nvc duplicate field name SRC_MAC
 expect ghdl identifier "src_mac" already used for a declaration
 
+case duplicate-declaration-enumeration-literal
+stage bind
+class duplicate-declaration
+file work duplicate-declaration/enumeration_literal.vhd
+top work arbiter
+defect duplicate-declaration/enumeration_literal.vhd 5
+seeded   type state_t is (idle, grant_a, grant_b, idle);
+fix 5   type state_t is (idle, grant_a, grant_b, park);
+reject nvc analyse
+reject ghdl analyse
+expect nvc duplicate enumeration literal IDLE
+expect ghdl redeclaration of enumeration literal idle
+
+case duplicate-declaration-protected-body
+stage bind
+class duplicate-declaration
+file work duplicate-declaration/protected_body.vhd
+defect duplicate-declaration/protected_body.vhd 21
+seeded   type tally is protected body variable failed : natural := 0; procedure add is begin end; impure function total return natural is begin return failed; end; end protected body;
+fix 21   shared variable failures : tally;
+reject nvc analyse
+reject ghdl analyse
+expect nvc TALLY already declared in this region
+expect ghdl protected type body already declared for protected type "tally"
+
 case use-before-declaration-constant-order
 stage bind
 class use-before-declaration
@@ -844,6 +869,31 @@ reject nvc analyse
 reject ghdl analyse
 expect nvc invalid use of label TRACK
 expect ghdl a sensitivity element must be a signal name
+
+case wrong-kind-name-port-in-own-list
+stage bind
+class wrong-kind-name
+file work wrong-kind-name/port_in_own_list.vhd
+top work byte_swap
+defect wrong-kind-name/port_in_own_list.vhd 9
+seeded     result : out std_ulogic_vector(operand'range)
+fix 9     result : out std_ulogic_vector(15 downto 0)
+reject nvc analyse
+reject ghdl analyse
+expect nvc no visible declaration for OPERAND
+expect ghdl port "operand" is not visible here
+
+case wrong-kind-name-parameter-in-own-list
+stage bind
+class wrong-kind-name
+file work wrong-kind-name/parameter_in_own_list.vhd
+defect wrong-kind-name/parameter_in_own_list.vhd 8
+seeded     mask : bit_vector(data'length - 1 downto 0)
+fix 8     mask : bit_vector
+reject nvc analyse
+reject ghdl analyse
+expect nvc no visible declaration for DATA
+expect ghdl constant interface "data" is not visible here
 
 case loop-label-misuse-exit-sibling-loop
 stage bind
@@ -2145,6 +2195,31 @@ reject ghdl analyse
 expect nvc operand of qualified expression must have type UNRESOLVED_UNSIGNED
 expect ghdl can't match "base" with type array type "UNRESOLVED_UNSIGNED"
 
+case illegal-conversion-string-literal
+stage types
+class illegal-conversion
+file work illegal-conversion/string_literal.vhd
+top work banner
+defect illegal-conversion/string_literal.vhd 6
+seeded   constant TITLE : text_t := text_t("ready");
+fix 6   constant TITLE : text_t := text_t(string'("ready"));
+reject nvc analyse
+reject ghdl analyse
+expect nvc type of string literal cannot be determined from the surrounding context
+expect ghdl string literal cannot be a type conversion operand
+
+case illegal-conversion-aggregate
+stage types
+class illegal-conversion
+file work illegal-conversion/aggregate.vhd
+defect illegal-conversion/aggregate.vhd 6
+seeded   constant ORIGIN : point_t := point_t((0, 0));
+fix 6   constant ORIGIN : point_t := point_t'(0, 0);
+reject nvc analyse
+reject ghdl analyse
+expect nvc type of aggregate cannot be determined from the surrounding context
+expect ghdl aggregate cannot be a type conversion operand
+
 case literal-not-in-type-release-level
 stage types
 class literal-not-in-type
@@ -3093,6 +3168,18 @@ reject nvc analyse
 reject ghdl analyse
 expect nvc no matching operator "\+" \[TIME, universal_integer return TIME\]
 expect ghdl no function declarations for operator "\+"
+
+case physical-type-misuse-real-multiple
+stage types
+class physical-type-misuse
+file work physical-type-misuse/real_multiple.vhd
+defect physical-type-misuse/real_multiple.vhd 5
+seeded       stride = 2.5 tick;
+fix 5       stride = 2 tick;
+reject nvc analyse
+reject ghdl analyse
+expect nvc the abstract literal portion of a secondary unit declaration must be an integer literal
+expect ghdl secondary units may only be defined by an integer
 
 case parameter-class-mismatch-variable-to-signal-formal
 stage types

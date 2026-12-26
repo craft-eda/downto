@@ -89,6 +89,9 @@ pub mod code {
     pub const NO_ELEMENT: &str = "DT0316";
     /// A type conversion between types that are not closely related.
     pub const CONVERSION: &str = "DT0317";
+    /// The operand of a type conversion is a literal without a type of its
+    /// own, an aggregate or an allocator.
+    pub const OPERAND: &str = "DT0323";
     /// A character or string literal with a character that is not a
     /// literal of the required type.
     pub const LITERAL: &str = "DT0318";

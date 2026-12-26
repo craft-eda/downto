@@ -91,6 +91,9 @@ pub const EARLY_READ: &str = "DT0917";
 /// Choices for the parameter of a loop that give the values of its locally
 /// static discrete range and not the others of its type.
 pub const LOOP_PARAMETER_CHOICES: &str = "DT0918";
+/// A file type whose type mark denotes a subtype that gives the ranges its
+/// base type leaves open.
+pub const FILE_OF_CONSTRAINED: &str = "DT0919";
 
 /// The table, one row per deviation, in code order.
 pub const TABLE: &[Deviation] = &[
@@ -206,6 +209,12 @@ pub const TABLE: &[Deviation] = &[
         code: LOOP_PARAMETER_CHOICES,
         name: "loop-parameter-choices-of-its-range",
         clause: "10.9, 10.10",
+        default: None,
+    },
+    Deviation {
+        code: FILE_OF_CONSTRAINED,
+        name: "file-of-constrained-subtype",
+        clause: "5.5.1",
         default: None,
     },
 ];

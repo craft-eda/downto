@@ -1100,8 +1100,22 @@ impl<'a> Ev<'a> {
                     )
                 });
                 if object {
+                    let value = self.alias_value(*subtype, *target);
+                    // Static evaluation has a check of its own
+                    // ([`super::alias_issues`]).
+                    if let Some(s) = subtype
+                        && (self.env.is_some() || self.inst.root != 0)
+                    {
+                        let view = match &value {
+                            Ok(c) => Some(c.sub.clone()),
+                            Err(_) => self.quiet_indication(*s),
+                        };
+                        if let Some(view) = view {
+                            self.elaborated_alias(*s, &view, *target);
+                        }
+                    }
                     // An alias of a signal or variable is no constant.
-                    match self.alias_value(*subtype, *target) {
+                    match value {
                         // The generic map of an instance gives an alias of a
                         // constant its value.
                         Err(Stop::NotStatic(Why::Generic)) if self.constant_root(*target) => {

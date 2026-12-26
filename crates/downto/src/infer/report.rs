@@ -127,6 +127,7 @@ pub(crate) fn report_with(
                 file: file.id(db),
                 names: HashMap::new(),
             };
+            let nodes = resolve::Nodes::default();
             let mut metrics = ExprMetrics::default();
             let mut lines: Vec<Line> = Vec::new();
             for arena in arenas(db, unit) {
@@ -139,7 +140,7 @@ pub(crate) fn report_with(
                     let (file, ast, key) = super::split(arena);
                     let span = resolve::table_query(db, file, ast, key)
                         .key(i.decl)
-                        .and_then(|k| resolve::decl_span(db, k))
+                        .and_then(|k| resolve::decl_span_in(db, &nodes, k))
                         .unwrap_or(Span {
                             source: r.file,
                             range: 0..0,
@@ -147,7 +148,7 @@ pub(crate) fn report_with(
                     (i.code, span, &i.message)
                 });
                 let key_issues = inferred.key_issues.iter().map(|i| {
-                    let span = resolve::decl_span(db, &i.decl).unwrap_or(Span {
+                    let span = resolve::decl_span_in(db, &nodes, &i.decl).unwrap_or(Span {
                         source: r.file,
                         range: 0..0,
                     });
@@ -162,7 +163,7 @@ pub(crate) fn report_with(
                     Arc::default()
                 };
                 let expr_issues = inferred.issues.iter().chain(literal.iter()).map(|i| {
-                    let related = related_sites(db, &i.related);
+                    let related = related_sites(db, &nodes, &i.related);
                     (i.code, r.span(&map, i.expr), &i.message, related)
                 });
                 let decl_issues = decl_issues.map(|(c, s, m)| (c, s, m, Vec::new()));
@@ -388,6 +389,7 @@ pub fn unit_diagnostics(
         source: file,
         range: map.expr_node(e).map_or(0..0, |(s, e, _)| s..e),
     };
+    let nodes = resolve::Nodes::default();
     let mut out = Vec::new();
     for arena in arenas(db, unit) {
         let inferred = infer_arena(db, project, arena);
@@ -400,13 +402,13 @@ pub fn unit_diagnostics(
         };
         for i in inferred.issues.iter().chain(literal.iter()) {
             let mut d = Diagnostic::error(i.code, span(&map, i.expr), i.message.clone());
-            d.related = related_sites(db, &i.related);
+            d.related = related_sites(db, &nodes, &i.related);
             out.push((d, true));
         }
         for i in &inferred.decl_issues {
             let span = resolve::table_query(db, f, ast, key)
                 .key(i.decl)
-                .and_then(|k| resolve::decl_span(db, k))
+                .and_then(|k| resolve::decl_span_in(db, &nodes, k))
                 .unwrap_or(Span {
                     source: file,
                     range: 0..0,
@@ -414,7 +416,7 @@ pub fn unit_diagnostics(
             out.push((Diagnostic::error(i.code, span, i.message.clone()), true));
         }
         for i in &inferred.key_issues {
-            let span = resolve::decl_span(db, &i.decl).unwrap_or(Span {
+            let span = resolve::decl_span_in(db, &nodes, &i.decl).unwrap_or(Span {
                 source: file,
                 range: 0..0,
             });
@@ -441,10 +443,14 @@ pub fn unit_diagnostics(
 /// notes, each site once: the types of two instances of one generic
 /// package share their declaration. An issue names a bounded number of
 /// definitions. A definition without a span is left out.
-fn related_sites(db: &dyn Db, related: &[(Def, &'static str)]) -> Vec<(Span, String)> {
+fn related_sites(
+    db: &dyn Db,
+    nodes: &resolve::Nodes,
+    related: &[(Def, &'static str)],
+) -> Vec<(Span, String)> {
     let mut sites: Vec<(Span, String)> = Vec::new();
     for (d, note) in related {
-        if let Some(span) = resolve::def_span(db, d)
+        if let Some(span) = resolve::def_span_in(db, nodes, d)
             && !sites.iter().any(|(s, _)| *s == span)
         {
             sites.push((span, (*note).to_owned()));

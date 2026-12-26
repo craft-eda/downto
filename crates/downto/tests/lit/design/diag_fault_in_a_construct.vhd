@@ -53,7 +53,7 @@ entity top is
   port (
     x : in integer;
     p : in bit_vector(nosuch1'range);
-    q : in bit_vector(x'range);
+    q : in bit_vector(n'range);
     r : in integer range 0 3);
 end entity;
 architecture a of top is

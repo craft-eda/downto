@@ -687,11 +687,24 @@ impl<'a> Typer<'a> {
             .collect()
     }
 
-    /// A secondary unit must be defined by a unit of its own type (LRM
-    /// 5.2.4.1).
+    /// A secondary unit must be defined by an integer multiple of a unit of
+    /// its own type (LRM 5.2.4.1).
     fn unit_value(&mut self, e: ExprId, d: DeclId, ty: &Ty) {
         let unit = match self.expr(e) {
-            Expr::Physical { unit, .. } => unit,
+            Expr::Physical { value, unit } => {
+                if matches!(value, hir::Literal::Real(_)) {
+                    let name = self.tree().decl(d).name.clone();
+                    self.issue(
+                        code::UNIT,
+                        At::Expr(e),
+                        format!(
+                            "secondary unit {} must be an integer multiple of a unit, so its literal takes no point (LRM 5.2.4.1)",
+                            name.map_or_else(String::new, |n| n.to_string())
+                        ),
+                    );
+                }
+                unit
+            }
             Expr::Name(_) => e,
             _ => return,
         };
@@ -1641,11 +1654,66 @@ impl<'a> Typer<'a> {
                 code::WRONG_CLASS
             };
             self.issue(code, At::Expr(at), message);
+        } else if place == Place::FileOf {
+            self.file_constrained(s, &ty, at);
+        }
+    }
+
+    /// The type of the values of a file must be fully constrained but for
+    /// the index range of an array (LRM 5.5.1): the element subtype of an
+    /// array type, and a record type. The rule is on the base type, read
+    /// here as the type its declaration writes, so a subtype that gives the
+    /// ranges the declaration leaves open is the deviation DT0919.
+    fn file_constrained(&mut self, s: &Subtype, ty: &str, at: ExprId) {
+        let array = self.class_of(&s.base) == Some(Class::Array);
+        let mut of_key = |k: &DeclKey| self.of_key(k);
+        let whole = Subtype {
+            mark: match &s.base {
+                Ty::Decl(k) => Some(k.clone()),
+                _ => None,
+            },
+            ..Subtype::of(s.base.clone())
+        };
+        let part = |s: &Subtype, of_key: &mut dyn FnMut(&DeclKey) -> DeclTy| {
+            if array {
+                super::fully_constrained(&super::element_subtype(s, of_key)?, of_key)
+            } else {
+                super::fully_constrained(s, of_key)
+            }
+        };
+        if part(&whole, &mut of_key) != Some(false) {
+            return;
+        }
+        let given = part(s, &mut of_key);
+        let what = if array {
+            "has an element subtype that is not fully constrained"
+        } else {
+            "is not fully constrained"
+        };
+        match given {
+            Some(false) => self.issue(
+                code::WRONG_CLASS,
+                At::Expr(at),
+                format!("a file type cannot hold values of type {ty}, which {what} (LRM 5.5.1)"),
+            ),
+            Some(true) => self.issue(
+                crate::base::strict::FILE_OF_CONSTRAINED,
+                At::Expr(at),
+                format!(
+                    "the subtype of the values of this file is constrained, but its base type {ty} {what}, which LRM 5.5.1 requires of the base type"
+                ),
+            ),
+            None => {}
         }
     }
 
     /// What the type mark of a file type may not denote (LRM 5.5.1).
     fn file_problem(&mut self, ty: &Ty, class: Class, name: &str) -> Option<String> {
+        if class == Class::Interface {
+            return Some(format!(
+                "a file type cannot hold values of the generic type {name}"
+            ));
+        }
         if matches!(class, Class::File | Class::Access | Class::Protected) {
             return Some(format!(
                 "a file type cannot hold values of {} type {name}",

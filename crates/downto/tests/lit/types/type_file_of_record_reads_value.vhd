@@ -1,8 +1,6 @@
 -- The LENGTH form of READ is declared only for an array type mark (LRM
--- 5.5.2); a file of a record keeps the two-parameter READ. LRM 5.5.1
--- requires that record to be fully constrained: GHDL 6.1.0 reports the
--- file type below, NVC 1.23.1 accepts it with the two-parameter READ. The
--- type stage does not check this rule.
+-- 5.5.2); a file of a record keeps the two-parameter READ. The record is
+-- fully constrained, as LRM 5.5.1 requires.
 -- RUN: downto types --unit work.p t.vhd | FileCheck %s
 -- CHECK: work.p package t.vhd
 -- CHECK-NEXT: type work.p.r : record (a)
@@ -20,6 +18,6 @@
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package p is
-  type r is record a : bit_vector; end record;
+  type r is record a : bit_vector(0 to 3); end record;
   type rf is file of r;
 end;
