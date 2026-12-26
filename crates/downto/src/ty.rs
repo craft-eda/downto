@@ -37,7 +37,7 @@ mod slice;
 
 pub use arena::{
     ArenaIndex, ArenaTypes, At, Issue, arena_index_query, arena_types, arena_types_query,
-    decl_type, decl_type_query, type_def,
+    decl_type, decl_type_query, operator_signature_query, type_def,
 };
 pub use element::{
     constrains_field, constrains_something, element_subtype, field_subtype, fully_constrained,

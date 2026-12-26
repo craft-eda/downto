@@ -25,6 +25,7 @@ use crate::resolve::{
     table_query,
 };
 use std::cell::OnceCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// Where a typing diagnostic points.
@@ -207,6 +208,39 @@ fn decl_type_cycle(db: &dyn Db, _id: salsa::Id, _project: Project, _key: DeclKey
     DeclTy::Untyped(Untyped::Cycle)
 }
 
+/// The signature of the subprogram `key` declares or names as an alias, apart
+/// from its [`decl_type_query`]: an operation asks for that of every visible
+/// operator, and need not copy the names and subtypes of their parameters.
+/// None when it has no type here.
+#[salsa::tracked(returns(clone), cycle_result = operator_signature_cycle)]
+pub fn operator_signature_query(
+    db: &dyn Db,
+    project: Project,
+    key: DeclKey,
+) -> Option<Arc<Signature>> {
+    db.note_execution("operator_signature");
+    signature_of(&decl_type(db, project, &key))
+}
+
+fn operator_signature_cycle(
+    db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _key: DeclKey,
+) -> Option<Arc<Signature>> {
+    db.note_execution("type cycle");
+    None
+}
+
+fn signature_of(t: &DeclTy) -> Option<Arc<Signature>> {
+    match t {
+        DeclTy::Subprogram(p) | DeclTy::Alias(AliasTy::Subprogram { profile: p, .. }) => {
+            Some(Arc::new(p.signature()))
+        }
+        _ => None,
+    }
+}
+
 /// The type of a declaration of any arena.
 pub fn decl_type(db: &dyn Db, project: Project, key: &DeclKey) -> DeclTy {
     decl_type_query(db, project, key.clone())
@@ -276,6 +310,18 @@ pub(crate) struct Typer<'a> {
     /// The type declarations of the arena with their literals and units,
     /// found once.
     owners: OnceCell<FastMap<hir::Src, Owned>>,
+    /// The operator symbols looked up.
+    operators: Vec<Operators>,
+    /// The item tree and name table of the arena, for looking them up.
+    held: resolve::Held<'a>,
+}
+
+/// An operator symbol, with the signatures of the operators it denotes at
+/// each place that was asked for, one place for all that see the same ones.
+struct Operators {
+    symbol: &'static str,
+    name: Name,
+    seen: FastMap<resolve::Frame, Rc<[Arc<Signature>]>>,
 }
 
 /// A type declaration and the literals and units it declares, in order.
@@ -317,6 +363,8 @@ impl<'a> Typer<'a> {
             current: None,
             seen: FastMap::default(),
             owners: OnceCell::new(),
+            operators: Vec::new(),
+            held: resolve::Held::new(db, arena),
         }
     }
     pub(super) fn arena(&self) -> Arena {
@@ -1116,62 +1164,77 @@ impl<'a> Typer<'a> {
     /// visible operator is not typed.
     fn operation(
         &mut self,
-        symbol: &str,
+        symbol: &'static str,
         operands: &[Option<Vec<Ty>>],
         predefined: Option<Vec<Ty>>,
     ) -> Option<Vec<Ty>> {
         let mut out = predefined.unwrap_or_default();
-        for k in &self.declared_operators(symbol)? {
-            let (params, result) = match self.of_key(k) {
-                DeclTy::Subprogram(p) | DeclTy::Alias(AliasTy::Subprogram { profile: p, .. }) => {
-                    let Some(r) = &p.result else { continue };
-                    (p.signature().params, r.base.clone())
-                }
-                _ => return None,
-            };
-            if params.len() == operands.len()
-                && params
-                    .iter()
-                    .zip(operands)
+        for s in self.declared_operators(symbol)?.iter() {
+            let Some(result) = &s.result else { continue };
+            if s.params.len() == operands.len()
+                && (s.params.iter().zip(operands))
                     .all(|(p, o)| o.as_ref().is_none_or(|o| self.takes(p, o)))
-                && !out.contains(&result)
+                && !out.contains(result)
             {
-                out.push(result);
+                out.push(result.clone());
             }
         }
         (!out.is_empty()).then_some(out)
     }
 
-    /// The operators `symbol` declared or named by an alias that are visible
-    /// at the declaration being typed. None when it has no place.
-    fn declared_operators(&self, symbol: &str) -> Option<Vec<DeclKey>> {
+    /// The signatures of the operators `symbol`, declared or named by an
+    /// alias, that are visible at the declaration being typed. None when it
+    /// has no place or one of them has no type here. Places that see the same
+    /// declarations share them.
+    fn declared_operators(&mut self, symbol: &'static str) -> Option<Rc<[Arc<Signature>]>> {
         let (region, pos) = *self.table.at.get(self.current?.0 as usize)?;
-        let scope = resolve::ScopeId {
-            arena: self.arena,
-            region,
+        let n = match self.operators.iter().position(|o| o.symbol == symbol) {
+            Some(n) => n,
+            None => {
+                self.operators.push(Operators {
+                    symbol,
+                    name: Name::new(&format!("\"{symbol}\"")),
+                    seen: FastMap::default(),
+                });
+                self.operators.len() - 1
+            }
         };
-        let name = Name::new(&format!("\"{symbol}\""));
-        let found = resolve::resolve_name_query(self.db, self.project, scope, pos, name);
-        Some(
-            (found.direct.iter().chain(&found.via_use))
-                .filter_map(|d| match d {
-                    Def::Decl(k) => Some(k.clone()),
-                    _ => None,
-                })
-                .collect(),
-        )
+        let name = &self.operators[n].name;
+        let at = resolve::Frame::new(self.arena, region, pos);
+        let at = resolve::canonical_frame(self.db, at, name, Some(&self.held));
+        if let Some(known) = self.operators[n].seen.get(&at) {
+            return Some(known.clone());
+        }
+        let found =
+            resolve::resolve_name_at_query(self.db, self.project, at.scope, at.pos, name.clone());
+        let mut out = Vec::new();
+        for d in found.direct.iter().chain(&found.via_use) {
+            let Def::Decl(k) = d else { continue };
+            out.push(if k.arena == self.arena {
+                signature_of(&self.of_key(k))?
+            } else {
+                operator_signature_query(self.db, self.project, k.clone())?
+            });
+        }
+        let out: Rc<[Arc<Signature>]> = out.into();
+        self.operators[n].seen.insert(at, out.clone());
+        Some(out)
     }
 
     /// Whether a parameter of type `p` takes an operand of one of `types`.
     fn takes(&mut self, p: &Ty, types: &[Ty]) -> bool {
-        let class = self.class_of(p);
-        types.iter().any(|t| {
-            t == p
-                || (*t == Ty::UniversalInteger
-                    && matches!(class, Some(Class::Integer | Class::UniversalInteger)))
-                || (*t == Ty::UniversalReal
-                    && matches!(class, Some(Class::Floating | Class::UniversalReal)))
-        })
+        if types.contains(p) {
+            return true;
+        }
+        let integer = types.contains(&Ty::UniversalInteger);
+        let real = types.contains(&Ty::UniversalReal);
+        // The class copies the definition of the type.
+        (integer || real)
+            && match self.class_of(p) {
+                Some(Class::Integer | Class::UniversalInteger) => integer,
+                Some(Class::Floating | Class::UniversalReal) => real,
+                _ => false,
+            }
     }
 
     fn callable(&mut self, d: &Def) -> bool {
