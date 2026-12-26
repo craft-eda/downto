@@ -35,21 +35,7 @@ pub(crate) struct SignalPlace {
 /// The number of scalar subelements of an object of subtype `s`, if its
 /// constraints are known.
 pub(crate) fn scalars(s: &Sub) -> Option<u64> {
-    match s {
-        Sub::Scalar(_) => Some(1),
-        Sub::Array(a) => {
-            let mut n = scalars(&a.element)?;
-            for b in a.bounds.as_ref()? {
-                n = n.checked_mul(u64::try_from(b.len()).ok()?)?;
-            }
-            Some(n)
-        }
-        Sub::Record(r) => r
-            .fields
-            .iter()
-            .try_fold(0u64, |n, (_, f)| n.checked_add(scalars(f)?)),
-        Sub::Other(_) => None,
-    }
+    s.scalars()
 }
 
 impl Ev<'_> {
