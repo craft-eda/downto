@@ -163,6 +163,9 @@ pub(super) struct Callees {
 /// give, none for `all` and `others`, each with the position of the name.
 type Specs = FastMap<(Arc<[RegionSeg]>, Option<Name>), Vec<(DeclId, u32)>>;
 
+/// Why something of an uninstantiated package is not lowered.
+pub(super) const UNINSTANTIATED: &str = "is of an uninstantiated package, which is not lowered";
+
 /// Where a subprogram is declared, seen from what is being lowered.
 enum Declared {
     Library,
@@ -243,33 +246,96 @@ impl<'a> Build<'a> {
         (self.through(outermost(k).arena)).map_or(0, |t| place_of(&t.1))
     }
 
+    /// Whether a package on the way to the declaration `k` is not
+    /// instantiated. What such a package declares is of no elaborated design
+    /// (LRM 4.7), and every name in an instance is one of the instance (LRM
+    /// 4.9), so this is what the lowering of an instance does not reach.
+    pub(super) fn is_uninstantiated(&self, k: &DeclKey) -> bool {
+        let lowered = |a| self.through(a).is_some();
+        eval::by_uninstantiated(self.db, self.project, k, &lowered)
+    }
+
     /// What the declarations of the uninstantiated package are in the
-    /// instance `site`. One in a callee of an instance has what is around it
-    /// from that one, at any depth (LRM 4.9).
-    fn subst(&self, site: &Container) -> Option<Rc<Subst<'a>>> {
-        let around = match site {
-            Container::Decl(k) => self.through(outermost(k).arena),
-            Container::Unit(_) => None,
+    /// instance `site`. What is around that package is seen from the instance
+    /// it is in, at any depth (LRM 4.9).
+    pub(super) fn subst(&self, site: &Container) -> Option<Rc<Subst<'a>>> {
+        let key = |c: &Container| {
+            let by = match c {
+                Container::Decl(k) => self.held_by(k),
+                Container::Unit(_) => 0,
+            };
+            (c.clone(), by)
         };
-        let key = (site.clone(), around.map_or(0, |a| place_of(&a.1)));
-        if let Some(s) = self.substs.borrow().get(&key) {
+        let first = key(site);
+        if let Some(s) = self.substs.borrow().get(&first) {
             return s.clone();
         }
-        let s = Subst::of_instance(self.db, self.project, site).map(|s| match around {
-            Some((_, outer)) => Rc::new(s.within(outer)),
-            None => Rc::new(s),
-        });
-        self.substs.borrow_mut().insert(key, s.clone());
-        s
+        // Each with its actuals, once they are known. One that waits for
+        // itself, which is an error, has none.
+        type Outer<'a> = Option<Rc<Subst<'a>>>;
+        type Waiting<'a> = Option<(Arc<ty::InstanceTypes>, Outer<'a>)>;
+        let mut todo: Vec<(_, Waiting<'a>)> = vec![(first.clone(), None)];
+        while let Some((of, known)) = todo.pop() {
+            // The substitution of the instance through which `k` is seen, or
+            // of the callee that declares it. An error for one to be made.
+            let outer = |k: &DeclKey| match &k.instance {
+                Some(i) => {
+                    let of = key(&i.container);
+                    self.substs.borrow().get(&of).cloned().ok_or(of)
+                }
+                None => Ok(self.through(k.arena).map(|t| t.1.clone())),
+            };
+            let mut wait = |of: &(Container, usize), known, before: (Container, usize)| {
+                self.substs.borrow_mut().insert(of.clone(), None);
+                todo.push((of.clone(), known));
+                todo.push((before, None));
+            };
+            let (types, by) = match (known, &of.0) {
+                (Some(k), _) => k,
+                (None, Container::Unit(_)) => {
+                    let types = ty::instance_types(self.db, self.project, of.0.clone());
+                    (types, None)
+                }
+                (None, Container::Decl(k)) => match outer(k) {
+                    Ok(outer) => {
+                        let own = Container::Decl(k.uninstantiated());
+                        let types = ty::instance_types(self.db, self.project, own);
+                        match outer {
+                            Some(s) => (s.seen(types), Some(s)),
+                            None => (types, None),
+                        }
+                    }
+                    Err(before) => {
+                        wait(&of, None, before);
+                        continue;
+                    }
+                },
+            };
+            let around = match &types.of {
+                Some(Uninstantiated::Package(Container::Decl(p))) => match outer(p) {
+                    Ok(s) => s,
+                    Err(before) => {
+                        wait(&of, Some((types, by)), before);
+                        continue;
+                    }
+                },
+                _ => None,
+            };
+            let s = Subst::of_instance(self.db, self.project, &of.0, types, around, by);
+            self.substs.borrow_mut().insert(of, s.map(Rc::new));
+        }
+        self.substs.borrow().get(&first).cloned().flatten()
     }
 
     /// What typing says of the declaration `k`, as the instance has it that
     /// the body around `k` is of.
     pub(super) fn decl_type(&self, k: &DeclKey) -> DeclTy {
-        // Typing sees no declaration of a package body through an instance.
+        // Typing sees no declaration of a package body through an instance,
+        // nor what a package body around an instance declares.
         let s = match &k.instance {
             Some(i)
                 if self.in_body(k, i.depth as usize)
+                    || matches!(&i.container, Container::Decl(c) if c.instance.is_some())
                     || self.through(outermost(k).arena).is_some() =>
             {
                 self.subst(&i.container)
@@ -541,13 +607,7 @@ impl<'a> Build<'a> {
 
     /// The subprogram `k`, or why no call of it is lowered.
     fn callable(&mut self, k: &DeclKey) -> R<Result<Rc<Callable>, &'static str>> {
-        // What a generic denotes that a callee of an instance gives to an
-        // instance of its own is seen from there.
-        let mut k = k.clone();
-        if let Some((_, s)) = self.through(self.statement_arena()) {
-            s.key(&mut k);
-        }
-        let Some(k) = self.canonical(&k) else {
+        let Some(k) = self.canonical(k) else {
             return Ok(Err(ELSEWHERE));
         };
         let (level, within) = match self.declared_at(&k) {
@@ -580,12 +640,8 @@ impl<'a> Build<'a> {
         }
         // What the body of a subprogram of a package instance declares is of
         // that instance too (LRM 4.9).
-        let uninstantiated = match self.through(k.arena) {
-            Some(_) => eval::in_nested_uninstantiated(self.db, self.project, k),
-            None => eval::in_uninstantiated(self.db, self.project, k),
-        };
-        if uninstantiated {
-            return Ok(Err("is of an uninstantiated package, which is not lowered"));
+        if self.is_uninstantiated(k) {
+            return Ok(Err(UNINSTANTIATED));
         }
         let source = match self.foreign(k)? {
             Some(v) => Origin::Foreign(v),
@@ -1739,7 +1795,7 @@ fn unbound(ty: &mut Type) {
 }
 
 /// The declaration `k`, or the outermost instance it is seen through.
-pub(super) fn outermost(mut k: &DeclKey) -> &DeclKey {
+fn outermost(mut k: &DeclKey) -> &DeclKey {
     while let Some(Container::Decl(c)) = k.instance.as_ref().map(|i| &i.container) {
         k = c;
     }

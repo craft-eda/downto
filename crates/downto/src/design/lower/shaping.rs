@@ -172,7 +172,14 @@ impl Build<'_> {
                     HirExpr::Binary { lhs, rhs, .. } => vec![positional(lhs), positional(rhs)],
                     _ => continue,
                 };
-                let callee = elab::denoted(self.db, self.project, o, None, &FastMap::default());
+                let callee = elab::denoted(
+                    self.db,
+                    self.project,
+                    o,
+                    None,
+                    &FastMap::default(),
+                    &|_, _| {},
+                );
                 let Some(SubActual::Declared(k)) = callee else {
                     continue;
                 };

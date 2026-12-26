@@ -25,7 +25,7 @@
 //! denotes, and every check of a generic map, is expression typing's.
 use super::arena::Typer;
 use super::model::*;
-use crate::base::{FastSet, Name};
+use crate::base::FastSet;
 use crate::db::{Db, Project};
 use crate::hir::{self, Actual as HirActual, DeclData, DeclId, DeclKind, ExprId, ItemTree};
 use crate::hir::{EntryKind, ListKind, Owner, RegionData, RegionId};
@@ -809,6 +809,9 @@ pub(crate) struct Subst<'a> {
     /// around both, the substitution of that one: the declarations of the
     /// package around the uninstantiated one are seen through it (LRM 4.9).
     around: Option<Rc<Subst<'a>>>,
+    /// That of the instance in which the instance is written, whose names
+    /// its generic map has.
+    outer: Option<Rc<Subst<'a>>>,
 }
 
 impl<'a> Subst<'a> {
@@ -836,47 +839,49 @@ impl<'a> Subst<'a> {
             body: None,
             actuals,
             around,
+            outer: None,
         })
     }
 
     /// The substitution for what is written in the declaration or the body
-    /// of the uninstantiated package of the instance `site`.
-    pub(crate) fn of_instance(db: &'a dyn Db, project: Project, site: &Container) -> Option<Self> {
-        let types = instance_types(db, project, site.clone());
+    /// of the uninstantiated package of the instance `site`, whose actuals
+    /// `types` are as `outer`, the one for the instance around it, has them
+    /// (see [`Self::seen`]). `around` is the one for what is around the
+    /// uninstantiated package.
+    pub(crate) fn of_instance(
+        db: &'a dyn Db,
+        project: Project,
+        site: &Container,
+        types: Arc<InstanceTypes>,
+        around: Option<Rc<Self>>,
+        outer: Option<Rc<Self>>,
+    ) -> Option<Self> {
         let shape = super::shape(db, project, site, types.of.as_ref()?)?;
-        let mut s = Self::through(
+        Some(Self {
             db,
             project,
-            &DeclKey {
-                arena: shape.spec,
-                region: shape.prefix.clone(),
-                name: Name::new(""),
-                which: Default::default(),
-                instance: Some(shape.inst.clone()),
-            },
-        )?;
-        s.body = (shape.below.clone()).map(|p| (shape.body.unwrap_or(shape.spec), p));
-        // As many as the package is nested deep.
-        if s.around.is_some()
-            && let Some(Uninstantiated::Package(Container::Decl(p))) = &types.of
-            && let Some(i) = &p.instance
-            && let Some(around) = Self::of_instance(db, project, &i.container)
-        {
-            s.around = Some(Rc::new(around));
-        }
-        Some(s)
+            body: (shape.below.clone()).map(|p| (shape.body.unwrap_or(shape.spec), p)),
+            mark: Some((shape.inst, shape.spec, shape.prefix)),
+            actuals: types,
+            around,
+            outer,
+        })
     }
 
-    /// The same for an instance that stands in the body of a subprogram of
-    /// the instance `outer`: what its generic map names, and what is declared
-    /// around its uninstantiated package, is that of `outer` (LRM 4.9).
-    pub(crate) fn within(mut self, outer: &Rc<Self>) -> Self {
-        outer.instance_types(Arc::make_mut(&mut self.actuals));
-        self.around = Some(match self.around.take().map(Rc::try_unwrap) {
-            Some(Ok(s)) => Rc::new(s.within(outer)),
-            _ => outer.clone(),
-        });
-        self
+    /// The actuals `types` of an instance that is written in the package of
+    /// this one, as this instance has them (LRM 4.9).
+    pub(crate) fn seen(&self, mut types: Arc<InstanceTypes>) -> Arc<InstanceTypes> {
+        self.instance_types(Arc::make_mut(&mut types));
+        types
+    }
+
+    /// The declaration `k` that the generic map of the instance names.
+    pub(crate) fn given(&self, k: &mut DeclKey) {
+        let mut at = self.outer.as_deref();
+        while let Some(s) = at {
+            s.key(k);
+            at = s.outer.as_deref();
+        }
     }
 
     fn mapped(db: &'a dyn Db, project: Project, actuals: Arc<InstanceTypes>) -> Self {
@@ -887,6 +892,7 @@ impl<'a> Subst<'a> {
             body: None,
             actuals,
             around: None,
+            outer: None,
         }
     }
 

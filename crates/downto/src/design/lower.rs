@@ -1296,6 +1296,15 @@ impl<'a> Build<'a> {
     /// The entry of the evaluated subtype `s` that `d` indicates, after
     /// those it is made of.
     fn subtype(&mut self, s: &Sub, d: &Subtype, holder: &mut Holder) -> R<Known<TypeId>> {
+        let base = match &d.base {
+            Ty::Decl(k) => Some(k),
+            _ => None,
+        };
+        if (base.into_iter().chain(&d.mark)).any(|k| self.is_uninstantiated(k)) {
+            let what = format!("the subtype of {}", holder.what);
+            let gap = Gap::Unsupported(subprogram::UNINSTANTIATED);
+            return Ok(Known::Unknown(self.unknown(gap, what, holder.span)));
+        }
         if let Some(k) = self.generic_type(&d.base) {
             let Some((d, scope)) = self.denoted(&k, d) else {
                 let what = format!("the subtype of {}", holder.what);

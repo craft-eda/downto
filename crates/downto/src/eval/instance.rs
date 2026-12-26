@@ -601,6 +601,12 @@ impl InNested {
         }
     }
 
+    /// The length of the region path of the innermost such package around
+    /// the declaration `i`.
+    pub(super) fn depth(&self, i: usize) -> usize {
+        self.depths.get(i).map_or(0, |&d| d as usize)
+    }
+
     pub(super) fn has(&self, i: usize) -> bool {
         self.depths.get(i).is_some_and(|&d| d > self.own)
     }

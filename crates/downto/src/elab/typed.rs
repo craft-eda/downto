@@ -252,7 +252,7 @@ pub(super) fn package_names(
                 }
                 (DeclKind::InterfaceSubprogram { .. }, _) => {
                     let o = Overload::Decl(seen(&from));
-                    let s = denoted(db, project, &o, scope, subs);
+                    let s = denoted(db, project, &o, scope, subs, &|_, _| {});
                     out.subprograms.extend(s.map(|s| (seen(&inst), s)));
                 }
                 (DeclKind::InterfacePackage { .. }, a) => {
@@ -389,20 +389,23 @@ impl Scope<'_> {
         formal: &DeclKey,
     ) -> Option<SubActual> {
         let o = self.chosen.get(&(self.at, formal.clone()))?;
-        denoted(db, project, o, self.types, self.subs)
+        denoted(db, project, o, self.types, self.subs, &|_, _| {})
     }
 }
 
 /// The subprogram `o` denotes where the generic types and subprograms of
 /// `types` and `subs` are visible: through aliases and generic subprograms,
 /// those of package instances included. None where a generic subprogram
-/// denotes none that is known.
+/// denotes none that is known. `seen` gives what the generic map of an
+/// instance names as the instances around it have it, where typing does not
+/// know these.
 pub(crate) fn denoted(
     db: &dyn Db,
     project: Project,
     o: &Overload,
     types: Option<&Arc<TypeScope>>,
     subs: &FastMap<DeclKey, SubActual>,
+    seen: &dyn Fn(&Container, &mut DeclKey),
 ) -> Option<SubActual> {
     let mut o = o.clone();
     let mut met = crate::base::FastSet::default();
@@ -445,6 +448,9 @@ pub(crate) fn denoted(
         let generic = k.uninstantiated();
         let (_, next) = info.subprograms.iter().find(|(f, _)| *f == generic)?;
         o = next.clone();
+        if let Overload::Decl(k) = &mut o {
+            seen(site, k);
+        }
         if let Container::Decl(site) = site {
             ty::seen_overload(db, project, site, &mut o);
         }

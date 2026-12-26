@@ -660,6 +660,27 @@ impl<'a> Build<'a> {
             | (_, Via::Index | Via::Slice | Via::Element(_)) => {
                 return self.names(t, f, arena, x, tries, stop);
             }
+            // An enumeration literal is its position (LRM 5.2.2.1), also where
+            // its type is not evaluated. One at which evaluation fails is an error.
+            (_, Via::Overload(Overload::Decl(k)))
+                if stop != Stop::Failed && matches!(self.decl_type(&k), DeclTy::Literal(_)) =>
+            {
+                let position = match self.definition(&ty) {
+                    Some(ty::TypeKind::Enumeration { literals }) => {
+                        literals.iter().position(|l| *l == k.name)
+                    }
+                    _ => None,
+                };
+                let shown = self.first(&ty, t.what, span)?;
+                match (position, shown) {
+                    (Some(n), Known::Known(_)) => {
+                        let v = ExprKind::Value(Value::Integer(n as i64));
+                        self.done(t, shown, v, span);
+                    }
+                    (_, Known::Unknown(u)) => self.give_up(t, f, u),
+                    (None, _) => return broken(format!("{} is no literal of its type", k.name)),
+                }
+            }
             (HirExpr::Name(_) | HirExpr::Selected { .. }, Via::Overload(o)) => {
                 return self.call(t, f, arena, (&o, Some(x)), &[], tries);
             }
@@ -1466,7 +1487,12 @@ impl<'a> Build<'a> {
         tries: u8,
     ) -> R<()> {
         let (db, project) = (self.db, self.project);
-        let callee = elab::denoted(db, project, o, self.scope.as_ref(), &self.denotes);
+        let seen = |site: &Container, k: &mut DeclKey| {
+            if let Some(s) = self.subst(site) {
+                s.given(k);
+            }
+        };
+        let callee = elab::denoted(db, project, o, self.scope.as_ref(), &self.denotes, &seen);
         let signature = match o {
             Overload::Implicit(t, i) => ty::implicit_ops(db, project, t)
                 .get(*i as usize)

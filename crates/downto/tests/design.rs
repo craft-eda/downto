@@ -6,13 +6,13 @@ use downto::api::{ArchDefault, DesignReport, ElabRequest, Session};
 use downto::design::{Body, Call, Callee, ParameterClass, Scope, Subprogram, SubprogramKind, 
     BaseType, Binding, BlackBoxGenericKind, Bounds, Choice, Delay, Design, DesignUnit,
     DynamicRange, ExprId, ExprKind, Generic, GenericKind, GlobalOrigin, IndexRange, Init, Known,
-    ObjectId, Object, ObjectKind, PackageActual, Part, ProcessOrigin, Reason, RegionKind, Scheme, Resolution,
+    ObjectId, Object, ObjectKind, PackageActual, Segment, Part, ProcessOrigin, Reason, RegionKind, Scheme, Resolution,
     Sensitivity, SpanId, StmtId, StmtKind, SubprogramActual, TypeId, TypeKind, Unit, UnitId,
     UnknownId, Value, code,
 };
 use downto::dump;
 use downto::{SourceId, base::Severity};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -466,14 +466,83 @@ fn ranges(u: &Unit, t: &Known<TypeId>) -> String {
     if out.is_empty() { "-".to_owned() } else { out }
 }
 
-/// What holds of every design: its tables, and what its units refer to.
-fn check_report(report: &DesignReport) {
+/// What holds of every design made of `texts`: its tables, and what its units
+/// refer to.
+fn check_report<'a>(report: &DesignReport, texts: impl IntoIterator<Item = &'a str>) {
     check_tables(&report.design);
     // What is said to be an instance of a package without a generic clause
     // leaves that package with objects of its own.
-    if report.diagnostics.iter().all(|(_, d)| d.code != "DT0354") {
-        report.design.units.iter().for_each(|u| check_instances(&u.unit));
+    let plain: HashSet<&str> = (report.diagnostics.iter())
+        .filter(|(_, d)| d.code == "DT0354")
+        .filter_map(|(_, d)| d.message.split_whitespace().next())
+        .collect();
+    // With an error, the text does not tell which package is one of the name.
+    let wrong = report.diagnostics.iter().any(|(_, d)| d.severity == Severity::Error);
+    let (generic, lone) = match wrong {
+        true => Default::default(),
+        false => packages(texts),
+    };
+    let plain = plain.into_iter().map(str::to_lowercase).chain(lone).collect();
+    for u in &report.design.units {
+        check_instances(&u.unit, &generic, &plain);
     }
+}
+
+/// The names that only uninstantiated packages have in `texts`, and those that
+/// more package bodies have than packages, which is an error; in lower case.
+fn packages<'a>(texts: impl IntoIterator<Item = &'a str>) -> (HashSet<String>, HashSet<String>) {
+    let (mut generic, mut other) = (HashSet::new(), HashSet::new());
+    let mut count: HashMap<String, i32> = HashMap::new();
+    for text in texts {
+        let mut words: Vec<String> = Vec::new();
+        for line in text.lines() {
+            let line = line.split("--").next().unwrap_or_default().to_lowercase();
+            let mut word = String::new();
+            for c in line.chars().chain([' ']) {
+                if c.is_alphanumeric() || c == '_' {
+                    word.push(c);
+                    continue;
+                }
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+                if !c.is_whitespace() {
+                    words.push(c.into());
+                }
+            }
+        }
+        let word = |i: usize| words.get(i).map_or("", String::as_str);
+        for i in 0..words.len() {
+            let name = word(i).to_owned();
+            // A label, or an object of the name.
+            if word(i + 1) == ":" || matches!(word(i.wrapping_sub(1)), "entity" | "function") {
+                other.insert(name);
+                continue;
+            }
+            if word(i.wrapping_sub(1)) == "body" && word(i + 1) == "is" {
+                *count.entry(name).or_default() -= 1;
+                continue;
+            }
+            if word(i.wrapping_sub(1)) != "package" || word(i + 1) != "is" {
+                continue;
+            }
+            *count.entry(name.clone()).or_default() += i32::from(word(i + 2) != "new");
+            // One with a generic map is itself an instance (LRM 4.7).
+            let mut depth = 0;
+            let end = (i + 3..words.len()).find(|&j| {
+                depth += i32::from(word(j) == "(") - i32::from(word(j) == ")");
+                depth == 0
+            });
+            let mapped = end.is_some_and(|e| (1..4).any(|n| word(e + n) == "map"));
+            match word(i + 2) == "generic" && !mapped {
+                true => generic.insert(name),
+                false => word(i.wrapping_sub(2)) != "end" && other.insert(name),
+            };
+        }
+    }
+    generic.retain(|n| !other.contains(n));
+    let lone = count.into_iter().filter(|(_, n)| *n < 0).map(|(n, _)| n);
+    (generic, lone.collect())
 }
 
 /// What holds of the tables of every design: each reference is to an entry
@@ -855,18 +924,43 @@ fn check_unit(d: &DesignUnit) {
     assert!(lost.is_none(), "a place is of nothing: {lost:?}");
 }
 
-/// What a unit refers to is of an instance and never of the package that is
-/// not instantiated, whose declarations stand beside those of the instance.
-fn check_instances(u: &Unit) {
+/// What a unit refers to is of an instance and never of a package that is not
+/// instantiated, at any level: one of the names `generic`, or one that a
+/// declaration of the unit is an instance of. The packages `plain` are none.
+fn check_instances(u: &Unit, generic: &HashSet<String>, plain: &HashSet<String>) {
     let of: HashSet<_> = u.declarations.iter().filter_map(|d| d.uninstantiated).collect();
     let globals = u.globals.iter().filter_map(|g| match g.origin {
         GlobalOrigin::Package(d) => Some(d),
         GlobalOrigin::External(_) => None,
     });
     let packages = u.objects.iter().filter_map(|o| o.package);
-    for d in globals.chain(packages).chain(u.subprograms.iter().map(|s| s.declaration)) {
+    let types = u.types.iter().flat_map(|t| {
+        let base = match t.base {
+            BaseType::Declared(d) => Some(d),
+            _ => None,
+        };
+        base.into_iter().chain(t.mark)
+    });
+    let callees = u.subprograms.iter().map(|s| s.declaration);
+    for d in globals.chain(packages).chain(types).chain(callees) {
         let name = u.expanded_name(d);
-        assert!(!of.contains(&d), "{name} is of a package that is not instantiated");
+        // The packages and regions on the way, without the subprograms.
+        let path = &u.declarations[d.index()].path;
+        let way: Vec<String> = path
+            .iter()
+            .filter_map(|s| match s {
+                Segment::Name { name, signature: None, .. } => Some(name.as_str().to_lowercase()),
+                _ => None,
+            })
+            .collect();
+        if way.iter().any(|n| plain.contains(n)) {
+            continue;
+        }
+        let last = usize::from(matches!(path.last(), Some(Segment::Name { signature: None, .. })));
+        assert!(
+            !of.contains(&d) && !way[..way.len() - last].iter().any(|n| generic.contains(n)),
+            "{name} is of a package that is not instantiated"
+        );
     }
 }
 
@@ -1066,7 +1160,7 @@ fn corpus_tops_have_designs() {
             {
                 problems.push(format!("{name}: {text}"));
             }
-            check_report(&report);
+            check_report(&report, design.files.iter().map(|f| f.text.as_str()));
             let shown: HashSet<String> = facts(&report.design).into_iter().collect();
             let seen: HashSet<String> = dump::elab_facts(&elab)
                 .lines()
@@ -1353,7 +1447,7 @@ fn check_mutations(mutate: Mutate) {
                     Some((_, d)) => d.message.clone(),
                     None if !earlier.eq(&elab.diagnostics) => "other diagnostics than elab".to_owned(),
                     None => {
-                        let check = || check_report(&report);
+                        let check = || check_report(&report, [text]);
                         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)) {
                             Ok(()) => continue,
                             Err(e) => format!(
@@ -1637,7 +1731,7 @@ begin
 end architecture;\n";
     let s = session(&[("t.vhd", "work", &text)]);
     let report = s.design(&ElabRequest::new("work", "top")).unwrap();
-    check_report(&report);
+    check_report(&report, [text.as_str()]);
     let codes: Vec<&str> = report.diagnostics.iter().map(|(_, d)| d.code).collect();
     assert_eq!(codes, [code::UNKNOWN, code::UNKNOWN], "{:?}", report.diagnostics);
     let top = &report.design.units[report.design.top.unwrap().index()];

@@ -1,7 +1,7 @@
 //! The instances of a unit with their associations, and the expressions
 //! these are made of: names of objects and values (LRM 6.5.7, 7.3.3, 8).
 use super::block::{Formals, MAX_PACKAGES, default_value};
-use super::subprogram::outermost;
+use super::subprogram::UNINSTANTIATED;
 use super::*;
 use crate::elab::{BoundPort, Child, ChildKind, Component, Slot};
 use crate::hir::{Actual as HirActual, Assoc, Expr as HirExpr, StmtKind};
@@ -899,10 +899,8 @@ impl Build<'_> {
                 let u = self.unknown(gap, format!("the object {}", key.name), span);
                 (Known::Unknown(u), ExprKind::Unknown(u))
             }
-            // Every name in an instance is one of it (LRM 4.9), so this is
-            // what the lowering of an instance does not reach.
-            None if eval::in_uninstantiated(self.db, self.project, outermost(key)) => {
-                let gap = Gap::Unsupported("is of an uninstantiated package, which is not lowered");
+            None if self.is_uninstantiated(key) => {
+                let gap = Gap::Unsupported(UNINSTANTIATED);
                 let u = self.unknown(gap, format!("the object {}", key.name), span);
                 (Known::Unknown(u), ExprKind::Unknown(u))
             }
