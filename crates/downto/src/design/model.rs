@@ -219,8 +219,7 @@ pub enum Part {
     Regions,
     Instances,
     /// Processes and the statements equivalent to them, with their
-    /// expressions. Those of concurrent signal assignments are there while
-    /// the part is pending.
+    /// expressions.
     Processes,
     Subprograms,
     Attributes,
@@ -579,7 +578,8 @@ pub enum IndexRange {
     Dynamic(DynamicRange),
     /// Undefined in the subtype, as in the designated subtype of an access
     /// to an unconstrained array, whose objects each have their own, in the
-    /// actual of a generic type, or in the type of the values of a file. The
+    /// actual of a generic type, or in the type of the values of a file, and
+    /// in a constant whose value has its range only when the design runs. The
     /// subtype of any other object is never open.
     Open,
     Unknown(UnknownId),
@@ -745,8 +745,9 @@ pub struct Object {
 pub enum Init {
     /// Evaluated once, by elaboration.
     Value(Known<Value>),
-    /// Evaluated each time the declaration is elaborated: at each call, in
-    /// the order of the declarations (LRM 14.6).
+    /// Evaluated each time the declaration is elaborated, in the order of the
+    /// declarations: once for a process, at each call for a subprogram (LRM
+    /// 14.5.5, 14.6).
     Expr(ExprId),
 }
 
@@ -978,7 +979,8 @@ pub struct Process {
     pub origin: ProcessOrigin,
     pub postponed: bool,
     pub sensitivity: Sensitivity,
-    /// The objects its declarative part declares.
+    /// The objects its declarative part declares, those of its packages
+    /// included. The parameter of a loop is named by the loop.
     pub locals: Vec<ObjectId>,
     pub body: Vec<StmtId>,
     pub span: SpanId,
@@ -991,6 +993,9 @@ pub enum ProcessOrigin {
     Assignment,
     Call,
     Assertion,
+    /// A PSL directive (LRM 11.1), which is not lowered: the body is
+    /// unknown.
+    Psl,
 }
 
 /// What resumes a process at its implicit final wait statement (LRM 11.3).
@@ -1019,16 +1024,22 @@ pub struct Stmt {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum StmtKind {
     Null,
+    /// A wait statement (LRM 10.2).
     Wait {
+        /// The names of the sensitivity clause or, without one, those the
+        /// condition reads.
         on: Vec<ExprId>,
         until: Option<ExprId>,
         timeout: Option<ExprId>,
     },
+    /// An assertion with the message and severity the source gives; the
+    /// defaults are those of LRM 10.3.
     Assert {
         condition: ExprId,
         report: Option<ExprId>,
         severity: Option<ExprId>,
     },
+    /// A report statement (LRM 10.4).
     Report {
         message: ExprId,
         severity: Option<ExprId>,
@@ -1055,7 +1066,7 @@ pub enum StmtKind {
         target: ExprId,
         value: ExprId,
     },
-    /// A procedure call.
+    /// A procedure call (LRM 10.7).
     Call(Call),
     If {
         /// The branches with a condition, in order.
@@ -1136,7 +1147,12 @@ pub enum Choice {
 pub enum Scheme {
     Forever,
     While(ExprId),
-    For { parameter: ObjectId, range: Bounds },
+    /// The parameter is of the base type of the range. A dynamic range is
+    /// evaluated once, when the loop begins.
+    For {
+        parameter: ObjectId,
+        range: Bounds,
+    },
 }
 
 /// An expression with its subtype.

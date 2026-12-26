@@ -1,19 +1,21 @@
-//! Concurrent signal assignments as the processes they are equivalent to
-//! (LRM 11.6), with the statements these consist of (LRM 10.5).
+//! Processes, and the concurrent statements that are equivalent to one with
+//! that process (LRM 11.3 to 11.6): their sensitivity and declarations, and
+//! the concurrent signal assignments with their guards.
+use super::stmt::{Form, How};
 use super::*;
-use crate::elab::process::{Lsp, Sens, Shape, Shapes};
-use crate::hir::{DeclData, EntryKind, Waveform, Waveforms};
+use crate::elab::process::{Lsp, Sens, Shapes};
+use crate::hir::{BodyId, EntryKind, Waveform};
 use crate::hir::{Expr as HirExpr, ExprId as Hir, StmtId as HirStmt, StmtKind as Source};
-use crate::infer::{Denotes, Via, decl_denotes};
+use crate::infer::{Denotes, ObjClass, Via, decl_denotes};
 use crate::resolve::{Def, Pos, ScopeId};
 
-/// What the waveforms of an assignment are assigned to.
-struct Assigned {
-    target: ExprId,
+/// What an assignment assigns to.
+pub(super) struct Assigned {
+    pub target: ExprId,
     /// The subtype of the object that is the target, where it is known.
-    sub: Option<Sub>,
-    delay: Delay,
-    span: SpanId,
+    pub sub: Option<Sub>,
+    pub how: How,
+    pub span: SpanId,
 }
 
 /// The disconnection specifications of one declarative part (LRM 7.4).
@@ -27,6 +29,9 @@ pub(super) struct Disconnections {
     /// Whether one is not understood, so that it can be for any signal.
     unclear: bool,
 }
+
+/// The sensitivity, the declarations and the statements of a process.
+type Parts = (Sensitivity, Vec<ObjectId>, Vec<StmtId>);
 
 /// How a guarded assignment disconnects its target while the guard is false.
 enum Disconnect {
@@ -60,10 +65,11 @@ fn type_mark(db: &dyn Db, project: Project, k: DeclKey) -> DeclKey {
 }
 
 impl Build<'_> {
+    /// The shapes of the statements of the statement part being lowered.
     fn shapes(&mut self) -> Arc<Shapes> {
-        let (db, project, arch) = (self.db, self.project, self.arch);
-        let new = || crate::elab::process::shapes(db, project, arch);
-        self.shapes.get_or_insert_with(new).clone()
+        let (db, project, unit) = (self.db, self.project, self.body.unit());
+        let new = || crate::elab::process::shapes(db, project, unit);
+        self.shapes.entry(unit).or_insert_with(new).clone()
     }
 
     /// The processes of the statements `list` of the block being lowered,
@@ -75,13 +81,20 @@ impl Build<'_> {
         region: hir::RegionId,
         dead: Option<UnknownId>,
     ) -> R<()> {
-        let body = self.maps().body.clone();
-        self.running = true;
+        let body = hir::body(self.db, self.body);
+        let shapes = self.shapes();
         for &s in list {
             let st = body.stmt(s);
-            if !matches!(st.kind, Source::SignalAssign { .. }) {
-                continue;
-            }
+            let origin = match &st.kind {
+                Source::Process { .. } => ProcessOrigin::Process,
+                Source::SignalAssign { .. } => ProcessOrigin::Assignment,
+                Source::Call(_) => ProcessOrigin::Call,
+                // Or a component instantiation.
+                Source::InstanceOrCall(_) if shapes.get(s).is_some() => ProcessOrigin::Call,
+                Source::Assert { .. } => ProcessOrigin::Assertion,
+                Source::Psl => ProcessOrigin::Psl,
+                _ => continue,
+            };
             let arena = self.statement_arena();
             let span = self.at(match st.label {
                 Some(_) => Place::Label(arena, s),
@@ -90,80 +103,137 @@ impl Build<'_> {
             self.label = span;
             self.named_statement = st.label.clone();
             self.statement = None;
+            let wrong = match dead {
+                Some(_) => None,
+                None => self.untyped_part(&st.kind)?,
+            };
             let dead = match dead {
-                None if !self.typed(&st.kind)? => {
+                Some(u) => Some(u),
+                None if origin == ProcessOrigin::Psl => {
                     let gap = Gap::Read {
                         at: vec![(arena, Loc::Stmt(s))],
                         around: None,
-                        stop: Stop::NotStatic(Why::Typing),
-                        limit: None,
+                        stop: Stop::Failed,
+                        limit: Some("is a PSL directive, which is not lowered"),
                     };
-                    Some(self.unknown(gap, "what the assignment does".into(), span))
+                    Some(self.unknown(gap, "what the statement does".into(), span))
                 }
-                dead => dead,
+                None if wrong.is_some() => {
+                    let what = match origin {
+                        ProcessOrigin::Assignment => "what the assignment does",
+                        ProcessOrigin::Call => "what the call does",
+                        _ => "what the assertion does",
+                    };
+                    let gap = wrong.map(|x| self.wrong_part(s, x));
+                    gap.map(|gap| self.unknown(gap, what.into(), span))
+                }
+                None => None,
             };
-            let (sensitivity, body) = match dead {
+            let (sensitivity, locals, body) = match dead {
                 Some(u) => {
                     let e = self.expr(Known::Unknown(u), ExprKind::Unknown(u), span);
-                    (vec![e], self.stmt(StmtKind::Unknown(u), span))
+                    let body = self.stmt(StmtKind::Unknown(u), span);
+                    (Sensitivity::Inferred(vec![e]), Vec::new(), vec![body])
                 }
                 None => {
-                    let Some(shape) = self.shapes().get(s).cloned() else {
-                        return broken("a signal assignment has no sensitivity");
+                    self.running = true;
+                    let parts = match &st.kind {
+                        Source::Process { ast } => {
+                            self.process(BodyId::Process(self.body.unit(), *ast), s, span)?
+                        }
+                        kind => self.equivalent(kind, s, region, span)?,
                     };
-                    let guard = match &st.kind {
-                        Source::SignalAssign { guarded: true, .. } => Some(self.guard_of(region)?),
-                        _ => None,
-                    };
-                    let names = self.sensitive(&shape, guard.as_ref(), span)?;
-                    (names, self.assignment(&st.kind, guard, span)?)
+                    self.running = false;
+                    parts
                 }
             };
             self.processes.push(Process {
                 label: st.label.clone(),
                 region: self.region,
-                origin: ProcessOrigin::Assignment,
+                origin,
                 postponed: st.postponed,
-                sensitivity: Sensitivity::Inferred(sensitivity),
-                locals: Vec::new(),
-                body: vec![body],
+                sensitivity,
+                locals,
+                body,
                 span,
             });
         }
         self.named_statement = None;
-        self.running = false;
         Ok(())
     }
 
-    /// Whether the target and every value and condition of an assignment
-    /// have a type: an error in one can leave the others without.
-    fn typed(&mut self, kind: &Source) -> R<bool> {
-        let Source::SignalAssign { target, value, .. } = kind else {
-            return Ok(false);
+    /// The sensitivity and the statement of the process equivalent to the
+    /// concurrent statement `s` of the block with the declarative region
+    /// `region` (LRM 11.4 to 11.6).
+    fn equivalent(
+        &mut self,
+        kind: &Source,
+        s: HirStmt,
+        region: hir::RegionId,
+        span: SpanId,
+    ) -> R<Parts> {
+        let Some(shape) = self.shapes().get(s).cloned() else {
+            return broken("a concurrent statement has no sensitivity");
         };
-        let arena = self.statement_arena();
-        let ev = self.replay()?.ev(arena);
-        let written = |w: &Waveform| match w {
-            Waveform::Elements(list) => list.iter().all(|(v, _)| {
-                matches!(ev.expr_of(*v), HirExpr::Literal(hir::Literal::Null)) || ev.is_typed(*v)
-            }),
-            Waveform::Unaffected => true,
+        let Sens::Implicit { names, .. } = &shape.sensitivity else {
+            return broken("an equivalent process has no inferred sensitivity");
         };
-        let values = match value {
-            Waveforms::Simple(w) => written(w),
-            Waveforms::Conditional(list) => list
-                .iter()
-                .all(|(w, c)| written(w) && c.is_none_or(|c| ev.is_typed(c))),
-            Waveforms::Selected {
-                selector,
-                alternatives,
-                ..
-            } => ev.is_typed(*selector) && alternatives.iter().all(|(w, _)| written(w)),
+        let guard = match kind {
+            Source::SignalAssign { guarded: true, .. } => Some(self.guard_of(region)?),
+            _ => None,
         };
-        Ok(values && ev.is_typed(*target))
+        let names = self.sensitive(names, guard.as_ref(), span)?;
+        let body = match kind {
+            Source::SignalAssign { .. } => self.assignment(kind, s, guard, span)?,
+            _ => self.concurrent(kind, span)?,
+        };
+        Ok((Sensitivity::Inferred(names), Vec::new(), vec![body]))
     }
 
-    fn stmt(&mut self, kind: StmtKind, span: SpanId) -> StmtId {
+    /// The sensitivity, the declarations and the statements of the process
+    /// statement `s`, whose body is `id` (LRM 11.3). Its declarations are
+    /// elaborated for each block that has it (LRM 14.5.3).
+    fn process(&mut self, id: BodyId, s: HirStmt, span: SpanId) -> R<Parts> {
+        let arena = Arena::Body(id);
+        let body = hir::body(self.db, id);
+        let outer = self.replay()?.enter_process(arena);
+        let around = std::mem::replace(&mut self.body, id);
+        let first = self.objects.len() as u32;
+        // The declarative part is elaborated once, before the process runs.
+        self.running = false;
+        self.declare_all(arena, hir::ItemTree::ROOT, &[])?;
+        self.running = true;
+        let locals = (first..self.objects.len() as u32).map(ObjectId).collect();
+        self.label = span;
+        let sensitivity = match &body.sensitivity {
+            None => Sensitivity::None,
+            Some(hir::Sensitivity::List(list)) => Sensitivity::List(
+                match self.signals(list, "a name of the sensitivity list")? {
+                    Ok(names) => names,
+                    Err(x) => {
+                        let gap = self.read(arena, x, Stop::Failed, None);
+                        let what = "what the process is sensitive to".to_owned();
+                        let at = self.at_expr(arena, x, span);
+                        let u = self.unknown(gap, what, at);
+                        vec![self.expr(Known::Unknown(u), ExprKind::Unknown(u), at)]
+                    }
+                },
+            ),
+            Some(hir::Sensitivity::All) => {
+                let shape = self.shapes().get(s).cloned();
+                let Some(Sens::All(names)) = shape.as_ref().map(|s| &s.sensitivity) else {
+                    return broken("a process sensitive to all signals has no such set");
+                };
+                Sensitivity::Inferred(self.sensitive(names, None, span)?)
+            }
+        };
+        let list = self.sequence(&body, &body.top)?;
+        self.body = around;
+        self.replay()?.leave_process(outer);
+        Ok((sensitivity, locals, list))
+    }
+
+    pub(super) fn stmt(&mut self, kind: StmtKind, span: SpanId) -> StmtId {
         self.db.note_steps("design statement", 1);
         self.stmts.push(Stmt {
             label: None,
@@ -178,7 +248,7 @@ impl Build<'_> {
     /// is an error.
     fn guard_of(&mut self, region: hir::RegionId) -> R<Option<DeclKey>> {
         let scope = ScopeId {
-            arena: Arena::Unit(self.arch),
+            arena: Arena::Unit(self.body.unit()),
             region,
         };
         let name = Name::new("guard");
@@ -197,34 +267,27 @@ impl Build<'_> {
                 return Ok(self.object_name(k, span)?.expr);
             }
             Some(_) => Gap::Unsupported("is an alias, which is not lowered"),
-            None => Gap::Read {
-                at: vec![(self.statement_arena(), self.statement_loc(span)?)],
-                around: None,
-                stop: Stop::Failed,
-                limit: None,
-            },
+            None => self.wrong(self.statement_of(span)?, Stop::Failed),
         };
         let u = self.unknown(gap, "the signal guard".into(), span);
         Ok(self.expr(Known::Unknown(u), ExprKind::Unknown(u), span))
     }
 
-    fn statement_loc(&self, span: SpanId) -> R<Loc> {
+    pub(super) fn statement_of(&self, span: SpanId) -> R<HirStmt> {
         match self.places[span.index()] {
-            Place::Label(_, s) | Place::Stmt(_, s) => Ok(Loc::Stmt(s)),
+            Place::Label(_, s) | Place::Stmt(_, s) => Ok(s),
             _ => broken("a statement is at no statement"),
         }
     }
 
-    /// The signals an assignment is sensitive to (LRM 11.6), each name once.
-    fn sensitive(
+    /// The names of signals that a rule gives, each name once, and that of the
+    /// signal GUARD where `guard` says so (LRM 10.2, 11.3, 11.6).
+    pub(super) fn sensitive(
         &mut self,
-        shape: &Shape,
+        names: &[Lsp],
         guard: Option<&Option<DeclKey>>,
         span: SpanId,
     ) -> R<Vec<ExprId>> {
-        let Sens::Implicit { names, .. } = &shape.sensitivity else {
-            return broken("an equivalent process has no inferred sensitivity");
-        };
         let mut seen = FastSet::default();
         let mut out = Vec::with_capacity(names.len() + 1);
         for Lsp { arena, expr } in names {
@@ -293,11 +356,12 @@ impl Build<'_> {
         }
     }
 
-    /// The statement transform of the assignment `kind` (LRM 11.6), guarded
-    /// by `guard` if it is a guarded one.
-    fn assignment(
+    /// The statement transform of the signal assignment `s` (LRM 10.5,
+    /// 11.6), guarded by `guard` if it is a guarded one.
+    pub(super) fn assignment(
         &mut self,
         kind: &Source,
+        s: HirStmt,
         guard: Option<Option<DeclKey>>,
         span: SpanId,
     ) -> R<StmtId> {
@@ -310,6 +374,10 @@ impl Build<'_> {
         else {
             return broken("a process is of no signal assignment");
         };
+        if !self.is_assignable(*target, ObjClass::Signal)? {
+            let gap = self.wrong(s, Stop::Failed);
+            return Ok(self.unknown_statement(gap, "what the assignment does", span));
+        }
         let disconnected = match guard {
             Some(_) => self.disconnected(*target)?,
             None => Ok(Disconnect::Never),
@@ -317,28 +385,23 @@ impl Build<'_> {
         let disconnected = match disconnected {
             Ok(d) => d,
             Err(gap) => {
-                let what = "what the assignment does while its guard is false".to_owned();
-                let u = self.unknown(gap, what, span);
-                return Ok(self.stmt(StmtKind::Unknown(u), span));
+                let what = "what the assignment does while its guard is false";
+                return Ok(self.unknown_statement(gap, what, span));
             }
         };
-        let choices = match value {
-            Waveforms::Selected { alternatives, .. } => match self.choices(alternatives, span)? {
-                Ok(c) => c,
-                Err(u) => return Ok(self.stmt(StmtKind::Unknown(u), span)),
-            },
-            _ => Vec::new(),
+        let form = Form::of_waveforms(value);
+        let choices = match self.form_choices(&form, span)? {
+            Ok(c) => c,
+            Err(u) => return Ok(self.stmt(StmtKind::Unknown(u), span)),
         };
         let condition = match &guard {
             Some(g) => Some(self.guard_name(g.as_ref(), span)?),
             None => None,
         };
-        let arena = self.statement_arena();
-        let at = self.at_expr(arena, *target, span);
         let to = Assigned {
-            target: self.tree(arena, *target, None, "the target", at)?,
+            target: self.target(*target, span)?,
             sub: self.target_sub(*target)?,
-            delay: match delay {
+            how: How::Signal(match delay {
                 Some(hir::Delay::Transport) => Delay::Transport,
                 None | Some(hir::Delay::Inertial { reject: None }) => {
                     Delay::Inertial { reject: None }
@@ -346,10 +409,10 @@ impl Build<'_> {
                 Some(hir::Delay::Inertial { reject: Some(t) }) => Delay::Inertial {
                     reject: Some(self.actual(*t, None, None, "the pulse rejection limit")?),
                 },
-            },
+            }),
             span,
         };
-        let transform = self.waveforms(&to, value, choices)?;
+        let transform = self.form(&to, &form, choices)?;
         let Some(condition) = condition else {
             return Ok(transform);
         };
@@ -451,13 +514,13 @@ impl Build<'_> {
             "is not lowered where it is not known which disconnection specification gives the delay",
         );
         let unit = key.arena.unit();
-        let source = self.source(unit);
+        let source = self.source(Arena::Unit(unit));
         let id = match key.instance {
             None if matches!(key.arena, Arena::Unit(_)) => source.table.find(key),
             _ => None,
         };
         let Some(id) = id else {
-            let decls = &source.tree.decls;
+            let decls = &source.tree().decls;
             return Ok(
                 match decls.iter().any(|d| d.kind == DeclKind::Disconnection) {
                     true => Err(unclear),
@@ -476,7 +539,7 @@ impl Build<'_> {
         if listed.unclear || misplaced {
             return Ok(Err(unclear));
         }
-        let mark = match source.data.decls.get(id.0 as usize) {
+        let mark = match source.data().get(id.0 as usize) {
             Some(DeclData::Object { subtype, .. }) => Some(*subtype),
             _ => None,
         };
@@ -505,10 +568,10 @@ impl Build<'_> {
             return Ok(d.clone());
         }
         let (db, project) = (self.db, self.project);
-        let source = self.source(unit);
+        let source = self.source(Arena::Unit(unit));
         let ev = self.replay()?.ev(Arena::Unit(unit));
         let mut out = Disconnections::default();
-        for e in &source.tree.region(region).entries {
+        for e in &source.tree().region(region).entries {
             let EntryKind::Decl(d) = e.kind else {
                 continue;
             };
@@ -516,7 +579,7 @@ impl Build<'_> {
                 signals,
                 mark,
                 after,
-            }) = source.data.decls.get(d.0 as usize)
+            }) = source.data().get(d.0 as usize)
             else {
                 continue;
             };
@@ -560,7 +623,7 @@ impl Build<'_> {
     /// The subtype of the object the target `x` names, also of an element
     /// whose index is not static; none for an aggregate and for a slice with
     /// a bound that is not static.
-    fn target_sub(&mut self, x: Hir) -> R<Option<Sub>> {
+    pub(super) fn target_sub(&mut self, x: Hir) -> R<Option<Sub>> {
         let arena = self.statement_arena();
         let mut sub = self.object_sub(arena, x)?;
         let ev = self.replay()?.ev(arena);
@@ -585,95 +648,19 @@ impl Build<'_> {
         Ok(sub.ok().flatten())
     }
 
-    /// The simple, conditional or selected assignment of `value` (LRM
-    /// 10.5.2 to 10.5.4).
-    fn waveforms(
-        &mut self,
-        to: &Assigned,
-        value: &Waveforms,
-        choices: Vec<Vec<Choice>>,
-    ) -> R<StmtId> {
-        match value {
-            Waveforms::Simple(w) => self.waveform(to, w),
-            Waveforms::Conditional(list) => {
-                let mut branches = Vec::with_capacity(list.len());
-                let mut otherwise = Vec::new();
-                for (w, c) in list {
-                    let condition = match c {
-                        Some(c) => Some(self.condition(*c, "a condition of the assignment")?),
-                        None => None,
-                    };
-                    let body = vec![self.waveform(to, w)?];
-                    match condition {
-                        Some(condition) => branches.push(Branch { condition, body }),
-                        None => otherwise = body,
-                    }
-                }
-                let kind = StmtKind::If {
-                    branches,
-                    otherwise,
-                };
-                Ok(self.stmt(kind, to.span))
-            }
-            Waveforms::Selected {
-                selector,
-                matching,
-                alternatives,
-            } => {
-                let selector = self.actual(*selector, None, None, "the selector")?;
-                let mut out = Vec::with_capacity(alternatives.len());
-                for ((w, _), choices) in alternatives.iter().zip(choices) {
-                    let body = vec![self.waveform(to, w)?];
-                    out.push(Alternative { choices, body });
-                }
-                let kind = StmtKind::Case {
-                    matching: *matching,
-                    selector,
-                    alternatives: out,
-                };
-                Ok(self.stmt(kind, to.span))
-            }
-        }
-    }
-
-    /// The choices of each alternative of a selected assignment, or why one
-    /// is not known.
-    fn choices(
-        &mut self,
-        alternatives: &[(Waveform, Vec<hir::Choice>)],
-        span: SpanId,
-    ) -> R<Result<Vec<Vec<Choice>>, UnknownId>> {
-        let arena = self.statement_arena();
-        let mut lists = Vec::with_capacity(alternatives.len());
-        for (_, choices) in alternatives {
-            let mut out = Vec::with_capacity(choices.len());
-            for c in choices {
-                out.push(match c {
-                    hir::Choice::Others => Choice::Others,
-                    hir::Choice::Expr(x) => match self.case_choice(arena, *x)? {
-                        Ok(c) => c,
-                        Err(stop) => {
-                            let at = self.at_expr(arena, *x, span);
-                            let gap = self.read(arena, *x, stop, None);
-                            let what = "what a choice of the assignment stands for".to_owned();
-                            return Ok(Err(self.unknown(gap, what, at)));
-                        }
-                    },
-                });
-            }
-            lists.push(out);
-        }
-        Ok(Ok(lists))
-    }
-
-    /// The assignment of one waveform. `unaffected` has no element, for it
-    /// leaves the drivers alone (LRM 10.5.2.1).
-    fn waveform(&mut self, to: &Assigned, w: &Waveform) -> R<StmtId> {
+    /// The elements of a waveform. `unaffected` has none, for it leaves the
+    /// drivers alone (LRM 10.5.2.1).
+    pub(super) fn waveform(&mut self, to: &Assigned, w: &Waveform) -> R<Vec<WaveformElement>> {
         let mut waveform = Vec::new();
         if let Waveform::Elements(list) = w {
+            let arena = self.statement_arena();
             for (v, t) in list {
+                let written = self.replay()?.ev(arena).expr_of(*v);
                 waveform.push(WaveformElement {
-                    value: self.assigned(to, *v)?,
+                    value: match written {
+                        HirExpr::Literal(hir::Literal::Null) => None,
+                        _ => Some(self.assigned(to, *v)?),
+                    },
                     after: match t {
                         Some(t) => Some(self.actual(*t, None, None, "the delay")?),
                         None => None,
@@ -681,24 +668,17 @@ impl Build<'_> {
                 });
             }
         }
-        let kind = StmtKind::SignalAssign {
-            target: to.target,
-            delay: to.delay,
-            waveform,
-        };
-        Ok(self.stmt(kind, to.span))
+        Ok(waveform)
     }
 
-    /// The value `x` assigned, converted to the subtype of the target; none
-    /// for `null`.
-    fn assigned(&mut self, to: &Assigned, x: Hir) -> R<Option<ExprId>> {
+    /// The value `x` assigned, converted to the subtype of the target.
+    pub(super) fn assigned(&mut self, to: &Assigned, x: Hir) -> R<ExprId> {
         let arena = self.statement_arena();
         let written = self.replay()?.ev(arena).expr_of(x);
         let what = "the value assigned";
         let ty = self.exprs[to.target.index()].ty;
         let open = self.is_open(ty);
         let e = match written {
-            HirExpr::Literal(hir::Literal::Null) => return Ok(None),
             // The index range is that of the target, which only the design
             // gives when it runs.
             HirExpr::Aggregate(_) if open => {
@@ -710,14 +690,14 @@ impl Build<'_> {
         // The subtype conversion of an array (LRM 9.3.6).
         match (ty, self.exprs[e.index()].ty) {
             (Known::Known(a), Known::Known(b)) if self.differ(a, b) => {}
-            _ => return Ok(Some(e)),
+            _ => return Ok(e),
         }
         let span = self.exprs[e.index()].span;
-        Ok(Some(self.expr(ty, ExprKind::Convert(e), span)))
+        Ok(self.expr(ty, ExprKind::Convert(e), span))
     }
 
     /// Whether an array subtype has an index range that is not static.
-    fn is_open(&self, t: Known<TypeId>) -> bool {
+    pub(super) fn is_open(&self, t: Known<TypeId>) -> bool {
         let Known::Known(t) = t else {
             return false;
         };

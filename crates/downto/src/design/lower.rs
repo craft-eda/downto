@@ -9,6 +9,7 @@ mod actual;
 mod block;
 mod expr;
 mod process;
+mod stmt;
 
 use super::model::{self, *};
 use crate::base::{FastMap, FastSet, Name};
@@ -27,7 +28,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 /// What this version leaves out of every unit.
-const PENDING: &[Part] = &[Part::Processes, Part::Subprograms, Part::Attributes];
+const PENDING: &[Part] = &[Part::Subprograms, Part::Attributes];
 
 /// Where an entry of a unit is in the sources, free of byte offsets.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -64,6 +65,9 @@ pub enum Gap {
     /// The unit, or the component of this entry of [`Lowered::maps`], is not
     /// given what this generic of its denotes.
     Denoted(DeclKey, Option<u32>),
+    /// A call of this generic subprogram, of which the unit is not given what
+    /// it denotes.
+    Calls(DeclKey),
     /// Evaluation stopped in one of these places.
     Read {
         at: Vec<(Arena, Loc)>,
@@ -95,6 +99,11 @@ pub enum Around {
     /// the actual of this formal there, or else a guard condition.
     Statement(u32, Option<DeclKey>),
     Declaration(DeclKey),
+    /// A case generate statement, of which it is the selector or a choice.
+    CaseGenerate,
+    /// The text of a statement of a body after the first and before the
+    /// second of the statements in it, where there are such.
+    Within(Arena, hir::StmtId, Option<hir::StmtId>, Option<hir::StmtId>),
 }
 
 /// A unit with the place of each [`SpanId`] and the gap behind each
@@ -359,6 +368,63 @@ fn table(db: &dyn Db, arena: Arena) -> Arc<Table> {
     resolve::table_query(db, file, ast, key)
 }
 
+/// The processes, blocks and generate statements of a unit, each by its
+/// position among those without a label in the region around it.
+struct Unlabelled {
+    regions: FastMap<hir::RegionId, u32>,
+    /// Those of the processes, with the region around each: one without a
+    /// label has no region of its own.
+    processes: FastMap<crate::index::FileAstId, (hir::RegionId, u32)>,
+}
+
+impl Unlabelled {
+    fn new(body: &hir::Body) -> Self {
+        let mut out = Self {
+            regions: FastMap::default(),
+            processes: FastMap::default(),
+        };
+        let mut lists = vec![(hir::ItemTree::ROOT, body.top.as_slice())];
+        while let Some((around, list)) = lists.pop() {
+            let mut next = 0;
+            for &s in list {
+                let st = body.stmt(s);
+                let at = next;
+                match &st.kind {
+                    hir::StmtKind::Process { ast } => {
+                        out.processes.insert(*ast, (around, at));
+                    }
+                    hir::StmtKind::Block { region, body, .. }
+                    | hir::StmtKind::ForGenerate { region, body, .. } => {
+                        out.regions.insert(*region, at);
+                        lists.push((*region, body));
+                    }
+                    hir::StmtKind::IfGenerate { alternatives } => {
+                        for (_, region, body) in alternatives {
+                            out.regions.insert(*region, at);
+                            lists.push((*region, body));
+                        }
+                    }
+                    hir::StmtKind::CaseGenerate { alternatives, .. } => {
+                        for (_, region, body) in alternatives {
+                            out.regions.insert(*region, at);
+                            lists.push((*region, body));
+                        }
+                    }
+                    _ => continue,
+                }
+                next += u32::from(st.label.is_none());
+            }
+        }
+        out
+    }
+
+    /// The step into the region `r` of a block or generate statement without
+    /// a label, an error.
+    fn step(&self, r: hir::RegionId) -> Segment {
+        Segment::Unlabelled(self.regions.get(&r).copied().unwrap_or(0))
+    }
+}
+
 /// What a subtype is lowered for: an index range left open is reported at
 /// it, once.
 struct Holder {
@@ -371,6 +437,9 @@ struct Holder {
     /// Why an index range is left open.
     gap: Gap,
 }
+
+/// The reason a call of a generic subprogram without an actual is unknown.
+pub const NOT_CALLED: &str = "calls a subprogram that is not elaborated";
 
 /// The reason an index range of a constant is open though its value is
 /// known.
@@ -397,12 +466,34 @@ enum Actual<'a> {
     NotElaborated,
 }
 
-/// The declarations of a design unit with their expressions.
+/// The declarations of a design unit, or those of a process or subprogram
+/// body, with their expressions.
 struct Source {
     arena: Arena,
-    tree: Arc<hir::ItemTree>,
     table: Arc<Table>,
-    data: Arc<hir::DeclExprs>,
+    items: Items,
+}
+
+enum Items {
+    Unit(Arc<hir::ItemTree>, Arc<hir::DeclExprs>),
+    Body(Arc<hir::Body>),
+}
+
+impl Source {
+    fn tree(&self) -> &hir::ItemTree {
+        match &self.items {
+            Items::Unit(tree, _) => tree,
+            Items::Body(b) => &b.locals,
+        }
+    }
+
+    /// The expressions of each declaration of the tree.
+    fn data(&self) -> &[DeclData] {
+        match &self.items {
+            Items::Unit(_, data) => &data.decls,
+            Items::Body(b) => &b.decl_data,
+        }
+    }
 }
 
 /// The key of a composite subtype lowered before: the evaluated subtype and
@@ -440,8 +531,13 @@ struct Build<'a> {
     project: Project,
     arch: UnitSource,
     entity: Option<UnitSource>,
-    sources: FastMap<UnitSource, Rc<Source>>,
+    /// The body whose statements are being lowered: a statement part, or a
+    /// process in it.
+    body: hir::BodyId,
+    sources: FastMap<Arena, Rc<Source>>,
     declared: FastMap<Container, DeclarationId>,
+    /// The statements without a label of the units looked at.
+    unlabelled: FastMap<UnitSource, Rc<Unlabelled>>,
     /// The entries of the bodies of package instances with objects.
     bodies: FastMap<DeclKey, DeclarationId>,
     declarations: Vec<Declaration>,
@@ -476,8 +572,8 @@ struct Build<'a> {
     regions: Vec<Region>,
     instances: Vec<model::Instance>,
     processes: Vec<Process>,
-    /// The sensitivity of the concurrent statements of the architecture.
-    shapes: Option<Arc<crate::elab::process::Shapes>>,
+    /// The sensitivity of the statements of each statement part.
+    shapes: FastMap<UnitSource, Arc<crate::elab::process::Shapes>>,
     /// The disconnection specifications of each declarative part asked for.
     disconnections: FastMap<(UnitSource, hir::RegionId), Rc<process::Disconnections>>,
     exprs: Vec<Expr>,
@@ -497,6 +593,9 @@ struct Build<'a> {
     statement: Option<u32>,
     /// The label of the statement being lowered.
     label: SpanId,
+    /// The part of a sequential statement whose expressions are being
+    /// lowered.
+    around: Option<Around>,
     /// What the generic types visible in the block being lowered denote.
     scope: Option<Arc<TypeScope>>,
     /// While a component of a package instance is lowered: that instance,
@@ -534,8 +633,10 @@ impl<'a> Build<'a> {
             project,
             arch,
             entity: None,
+            body: hir::BodyId::Concurrent(arch),
             sources: FastMap::default(),
             declared: FastMap::default(),
+            unlabelled: FastMap::default(),
             bodies: FastMap::default(),
             declarations: Vec::new(),
             interned: FastMap::default(),
@@ -557,7 +658,7 @@ impl<'a> Build<'a> {
             regions: Vec::new(),
             instances: Vec::new(),
             processes: Vec::new(),
-            shapes: None,
+            shapes: FastMap::default(),
             disconnections: FastMap::default(),
             exprs: Vec::new(),
             stmts: Vec::new(),
@@ -570,6 +671,7 @@ impl<'a> Build<'a> {
             named_statement: None,
             statement: None,
             label: SpanId(0),
+            around: None,
             scope: None,
             seen: None,
             component: None,
@@ -585,18 +687,20 @@ impl<'a> Build<'a> {
         }
     }
 
-    fn source(&mut self, unit: UnitSource) -> Rc<Source> {
+    fn source(&mut self, arena: Arena) -> Rc<Source> {
         let db = self.db;
         let new = || {
-            let arena = Arena::Unit(unit);
+            let items = match arena {
+                Arena::Unit(u) => Items::Unit(hir::item_tree(db, u), hir::decl_exprs(db, u)),
+                Arena::Body(b) => Items::Body(hir::body(db, b)),
+            };
             Rc::new(Source {
                 arena,
-                tree: hir::item_tree(db, unit),
                 table: table(db, arena),
-                data: hir::decl_exprs(db, unit),
+                items,
             })
         };
-        self.sources.entry(unit).or_insert_with(new).clone()
+        self.sources.entry(arena).or_insert_with(new).clone()
     }
 
     /// The evaluators of the block being lowered.
@@ -719,6 +823,15 @@ impl<'a> Build<'a> {
         }
     }
 
+    /// The arena whose evaluator knows the declaration `k`: that of the
+    /// process that declares it, or of the architecture.
+    fn declaring_arena(&self, k: &DeclKey) -> Arena {
+        match k.arena {
+            Arena::Body(_) => k.arena,
+            Arena::Unit(_) => Arena::Unit(self.arch),
+        }
+    }
+
     /// Add an object of the block being lowered, which `key` names there.
     fn object(&mut self, key: &DeclKey, object: Object) -> ObjectId {
         let id = ObjectId(self.objects.len() as u32);
@@ -727,12 +840,12 @@ impl<'a> Build<'a> {
         id
     }
 
-    /// The declaration `key` of a design unit and its place there.
+    /// The declaration `key` of a design unit or body and its place there.
     fn declaration_of(&mut self, key: &DeclKey) -> R<(Rc<Source>, DeclId)> {
-        let source = self.source(key.arena.unit());
+        let source = self.source(key.arena);
         match source.table.find(key) {
-            Some(d) if key.arena == source.arena => Ok((source, d)),
-            _ => broken(format!("{} is not declared by a design unit", key.name)),
+            Some(d) => Ok((source, d)),
+            None => broken(format!("{} is not declared", key.name)),
         }
     }
 
@@ -776,7 +889,7 @@ impl<'a> Build<'a> {
 
     fn generic(&mut self, key: &DeclKey, g: &elab::Generic) -> R<Generic> {
         let (source, d) = self.declaration_of(key)?;
-        let kind = source.tree.decl(d).kind.clone();
+        let kind = source.tree().decl(d).kind.clone();
         let actual = self.actual_of(key, g)?;
         self.generic_as(key, &kind, actual)
     }
@@ -987,7 +1100,7 @@ impl<'a> Build<'a> {
                 holder.open = Some(value);
                 // The subtype can be known without the value.
                 let (source, d) = self.declaration_of(&key.uninstantiated())?;
-                let fixed = match source.data.decls.get(d.0 as usize) {
+                let fixed = match source.data().get(d.0 as usize) {
                     Some(DeclData::Object { subtype, .. }) => {
                         self.evaluate(key, |ev| ev.indication(*subtype))?
                     }
@@ -1006,14 +1119,14 @@ impl<'a> Build<'a> {
         let span = self.span(key);
         let name = &key.name;
         let (source, d) = self.declaration_of(key)?;
-        let DeclKind::InterfaceObject { mode, .. } = source.tree.decl(d).kind else {
+        let DeclKind::InterfaceObject { mode, .. } = source.tree().decl(d).kind else {
             return broken(format!("{name} is no port"));
         };
         let what = format!("port {name}");
         let ty = self.signal_type(key, &what, sub, span)?;
         let resolution = self.signal_resolution(key, &what, &ty, span)?;
         // A default of a port of mode linkage is an error (LRM 6.5.2).
-        let init = match source.data.decls.get(d.0 as usize) {
+        let init = match source.data().get(d.0 as usize) {
             Some(DeclData::Object { init: Some(x), .. }) if mode != hir::Mode::Linkage => {
                 let value = self.default(key, &what, *x, sub, &ty, span)?;
                 Some(Init::Value(value))
@@ -1035,6 +1148,17 @@ impl<'a> Build<'a> {
         })
     }
 
+    /// The holder of the subtype of the object `key`. An index range of a
+    /// signal or variable is open for an error alone (LRM 5.3.2.2).
+    fn holder(&self, key: &DeclKey, what: &str, span: SpanId) -> Holder {
+        let mut holder = Holder::new(what, span);
+        let kind = ty::decl_kind(self.db, key);
+        if let Some(DeclKind::Signal(_) | DeclKind::Variable { .. }) = kind {
+            holder.gap = self.stopped(key, Stop::Failed, true);
+        }
+        holder
+    }
+
     /// The subtype of the signal `key`.
     fn signal_type(
         &mut self,
@@ -1043,7 +1167,7 @@ impl<'a> Build<'a> {
         sub: Result<&Sub, Stop>,
         span: SpanId,
     ) -> R<Known<TypeId>> {
-        let mut holder = Holder::new(what, span);
+        let mut holder = self.holder(key, what, span);
         let indication = self.indication(key);
         // No signal is of an access, file or protected type (LRM 6.4.2.3,
         // 6.5.2): typing reports it.
@@ -1179,13 +1303,15 @@ impl<'a> Build<'a> {
                     of: self.file_values(&of, holder)?,
                 },
                 Some(ty::TypeKind::Protected) => TypeKind::Protected,
-                // An access type, which no signal and no constant of a
-                // declarative part has (LRM 6.4.2.2, 6.4.2.3, 6.5.2): an
+                // An access type, which no signal, no constant and no
+                // shared variable has (LRM 6.4.2.2 to 6.4.2.4, 6.5.2): an
                 // error typing reports.
                 _ => {
                     let gap = match self.places[holder.span.index()].clone() {
-                        Place::Decl(key) => self.stopped(&key, Stop::Failed, true),
-                        _ => Gap::Unsupported("is of an access type"),
+                        Place::Decl(key) if !self.is_local_variable(&key) => {
+                            self.stopped(&key, Stop::Failed, true)
+                        }
+                        _ => Gap::Unsupported("is of an access type, which is not lowered"),
                     };
                     let what = format!("the subtype of {}", holder.what);
                     return Ok(Known::Unknown(self.unknown(gap, what, holder.span)));
@@ -1203,13 +1329,20 @@ impl<'a> Build<'a> {
         Ok(Known::Known(self.entry(&d.base, mark, kind)?))
     }
 
+    /// Whether `k` is a variable of a process, which can have a value of an
+    /// access type (LRM 6.4.2.4).
+    fn is_local_variable(&self, k: &DeclKey) -> bool {
+        let kind = ty::decl_kind(self.db, k);
+        matches!(kind, Some(DeclKind::Variable { shared: false }))
+    }
+
     /// The subtype of the values of a file type (LRM 5.5.1).
     fn file_values(&mut self, of: &Subtype, holder: &Holder) -> R<Known<TypeId>> {
         let mut values = Holder::new(&format!("the values of {}", holder.what), holder.span);
         values.free = true;
         let sub = match &of.mark {
             Some(k) => {
-                let arena = Arena::Unit(self.arch);
+                let arena = self.declaring_arena(k);
                 match self.replay()?.ev(arena).decl_value(k) {
                     DeclVal::Subtype(s) => s,
                     _ => Err(Stop::NotStatic(Why::Typing)),
@@ -1490,8 +1623,7 @@ impl<'a> Build<'a> {
                 (outer, from)
             }
             (None, Arena::Unit(u)) => (self.unit_path(u)?, 0),
-            // No slice yet names a declaration of a process or subprogram.
-            (None, Arena::Body(_)) => return broken(format!("{} is local to a body", k.name)),
+            (None, Arena::Body(b)) => (self.body_path(b)?, 0),
         };
         // The regions around the declaration, then the declaration, each as
         // the uninstantiated package declares it.
@@ -1513,6 +1645,65 @@ impl<'a> Build<'a> {
         }
         self.step(&k.uninstantiated(), &mut path)?;
         Ok((library, path))
+    }
+
+    /// The way to the process or subprogram with the body `b`, whose
+    /// declarative region the declarations of `b` are in (LRM 12.1).
+    fn body_path(&mut self, b: hir::BodyId) -> R<(Name, Vec<Segment>)> {
+        let (unit, ast) = match b {
+            hir::BodyId::Concurrent(u) => return self.unit_path(u),
+            hir::BodyId::Process(u, ast) => (u, ast),
+            hir::BodyId::Subprogram(u, _) => {
+                let scope = hir::body_scope(self.db, b);
+                let arena = scope.parent.map_or(Arena::Unit(u), Arena::Body);
+                let key = scope
+                    .decl
+                    .and_then(|d| table(self.db, arena).key(d).cloned());
+                let Some(key) = key else {
+                    return broken("a subprogram body has no name");
+                };
+                return self.path(&self.declared_first(&key));
+            }
+        };
+        let arena = Arena::Unit(unit);
+        let source = self.source(arena);
+        let tree = source.tree();
+        let Some(&(region, position)) = self.unlabelled(unit).processes.get(&ast) else {
+            return broken("a process is no statement of its unit");
+        };
+        let mut steps = Vec::new();
+        let mut around = Some(region);
+        while let Some(r) = around {
+            match tree.region(r).owner {
+                hir::Owner::Block { ast }
+                | hir::Owner::ForGenerate { ast }
+                | hir::Owner::Alternative { ast, .. } => steps.push(ast),
+                _ => {}
+            }
+            around = tree.region(r).parent;
+        }
+        let (library, mut path) = self.unit_path(unit)?;
+        while let Some(ast) = steps.pop() {
+            self.block_step(arena, ast, &mut path)?;
+        }
+        path.push(match self.labelled(arena, ast)? {
+            Some(label) => label,
+            None => Segment::Unlabelled(position),
+        });
+        Ok((library, path))
+    }
+
+    /// The first declaration of the subprogram `k`, which its body
+    /// completes (LRM 4.3).
+    fn declared_first(&self, k: &DeclKey) -> DeclKey {
+        let profile = self.profile(k);
+        let table = table(self.db, k.arena);
+        let mut same = table
+            .keys
+            .iter()
+            .flatten()
+            .filter(|o| o.name == k.name && o.region == k.region && self.profile(o) == profile);
+        same.next().unwrap_or(k).clone()
     }
 
     /// Whether `k`, seen through an instance, is declared in the body of the
@@ -1543,19 +1734,19 @@ impl<'a> Build<'a> {
         ast: crate::index::FileAstId,
         path: &mut Vec<Segment>,
     ) -> R<()> {
-        let source = self.source(arena.unit());
+        let source = self.source(Arena::Unit(arena.unit()));
         let alternative = source
-            .tree
+            .tree()
             .region_of_ast(ast)
-            .and_then(|r| Some((r, source.tree.alternative(r)?)));
+            .and_then(|r| Some((r, source.tree().alternative(r)?)));
         if let Some((r, a)) = alternative {
-            let own = match &source.tree.region(r).owner {
+            let own = match &source.tree().region(r).owner {
                 hir::Owner::Alternative { label, .. } => label.clone(),
                 _ => None,
             };
             path.push(match self.labelled(arena, a.statement)? {
                 Some(label) => label,
-                None => unlabelled(&source.tree, r),
+                None => self.unlabelled(arena.unit()).step(r),
             });
             path.push(Segment::Alternative {
                 label: own,
@@ -1565,22 +1756,34 @@ impl<'a> Build<'a> {
         }
         match self.labelled(arena, ast)? {
             Some(label) => path.push(label),
-            None => match source.tree.region_of_ast(ast) {
-                Some(r) => path.push(unlabelled(&source.tree, r)),
+            None => match source.tree().region_of_ast(ast) {
+                Some(r) => path.push(self.unlabelled(arena.unit()).step(r)),
                 None => return broken("a declaration is local to no statement"),
             },
         }
         Ok(())
     }
 
+    /// The statements without a label of the architecture or entity `unit`.
+    fn unlabelled(&mut self, unit: UnitSource) -> Rc<Unlabelled> {
+        let db = self.db;
+        let new = || {
+            Rc::new(Unlabelled::new(&hir::body(
+                db,
+                hir::BodyId::Concurrent(unit),
+            )))
+        };
+        self.unlabelled.entry(unit).or_insert_with(new).clone()
+    }
+
     /// The step to the statement at `ast` by its label, if it has one: each
     /// of several with one label, an error (LRM 12.3), has its own.
     fn labelled(&mut self, arena: Arena, ast: crate::index::FileAstId) -> R<Option<Segment>> {
-        let source = self.source(arena.unit());
+        let source = self.source(Arena::Unit(arena.unit()));
         let found = source
-            .tree
+            .tree()
             .decls_of_ast(ast)
-            .find(|d| matches!(source.tree.decl(*d).kind, DeclKind::Label(_)));
+            .find(|d| matches!(source.tree().decl(*d).kind, DeclKind::Label(_)));
         let key = found.and_then(|d| table(self.db, arena).key(d).cloned());
         key.map(|k| self.segment(&k)).transpose()
     }
@@ -1814,27 +2017,6 @@ impl<'a> Build<'a> {
             _ => Ok(None),
         }
     }
-}
-
-/// The step into the region `r` of a statement without a label: a block or
-/// generate statement with an error, or a process.
-fn unlabelled(tree: &hir::ItemTree, r: hir::RegionId) -> Segment {
-    // The first alternative of a generate statement stands for it.
-    let without = |r: &hir::RegionId| match tree.alternative(*r) {
-        Some(a) => a.label.is_none() && a.position == 0,
-        None => match tree.region(*r).owner {
-            hir::Owner::Process { ast }
-            | hir::Owner::Block { ast }
-            | hir::Owner::ForGenerate { ast } => !tree
-                .decls_of_ast(ast)
-                .any(|d| matches!(tree.decl(d).kind, DeclKind::Label(_))),
-            _ => false,
-        },
-    };
-    let around = tree.region(r).parent;
-    let upto = around.into_iter().flat_map(|p| tree.children(p));
-    let count = upto.take_while(|o| o.0 <= r.0).filter(without).count();
-    Segment::Unlabelled(count.saturating_sub(1) as u32)
 }
 
 /// Whether a declaration is the body of a package or protected type, which

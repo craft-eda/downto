@@ -11,7 +11,7 @@ use super::block::{Generic, Header};
 use crate::base::Name;
 use crate::db::{Db, Project};
 use crate::eval::{Contexts, DeclVal, Env, Ev, PackageActual, Stop, Sub, Value};
-use crate::hir::{DeclKind, ExprId, RegionId};
+use crate::hir::{BodyId, DeclKind, ExprId, RegionId};
 use crate::index::UnitSource;
 use crate::ir::FastMap;
 use crate::resolve::{Arena, Container, DeclKey, Instance};
@@ -607,6 +607,29 @@ impl<'a> Replay<'a> {
     pub(crate) fn leave(&mut self, outer: Outer) {
         self.env = outer.env;
         self.rel.truncate(outer.rel);
+    }
+
+    /// Enter a process of the block entered, the declarations and statements of
+    /// which are `arena`: they are elaborated for each block that has the
+    /// process (LRM 14.5.3). [`Replay::leave_process`] takes what this gives.
+    pub(crate) fn enter_process(&mut self, arena: Arena) -> Outer {
+        let (db, project) = (self.db, self.project);
+        let env = Rc::new(Env::inside(self.env.clone()));
+        let mut ev = Ev::elaborating(db, project, arena, env, &mut self.cxs);
+        super::block::process_part(db, project, arena, &mut ev);
+        let env = ev.env_rc().unwrap_or_else(|| self.env.clone());
+        self.evs.insert(arena, ev);
+        let rel = self.rel.len();
+        let env = std::mem::replace(&mut self.env, env);
+        Outer { env, rel }
+    }
+
+    /// Leave a process: nothing of its declarations and of those of the
+    /// subprograms in it holds in another block.
+    pub(crate) fn leave_process(&mut self, outer: Outer) {
+        let part = |a: &Arena| matches!(a, Arena::Unit(_) | Arena::Body(BodyId::Concurrent(_)));
+        self.evs.retain(|a, _| part(a));
+        self.leave(outer);
     }
 
     /// The evaluator of `arena`, the declaration or the body of the package

@@ -22,7 +22,7 @@
 -- CHECK-NEXT:   port level : inout type 6, unresolved at
 -- CHECK-NEXT:   port state : buffer type 7, unresolved at
 -- CHECK-NEXT:   port ready : out type 3, unresolved = false at
--- CHECK-NEXT:   not yet emitted: processes (DS-8)
+-- CHECK-NEXT:   not yet emitted: subprograms (DS-10)
 -- FILE: t.vhd
 package kinds is
   type state_t is (idle, run, done);
