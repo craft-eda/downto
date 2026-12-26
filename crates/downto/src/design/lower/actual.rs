@@ -4,13 +4,13 @@ use super::block::{Formals, MAX_PACKAGES, default_value};
 use super::*;
 use crate::elab::{BoundPort, Child, ChildKind, Component, Slot};
 use crate::hir::{Actual as HirActual, Assoc, Expr as HirExpr, StmtKind};
-use crate::infer::Via;
+use crate::infer::{StaticClass, Via};
 
 /// A name of an object being lowered, from the inside out.
-struct Named {
-    expr: ExprId,
+pub(super) struct Named {
+    pub expr: ExprId,
     /// The subtype of the object it denotes so far.
-    ty: Known<TypeId>,
+    pub ty: Known<TypeId>,
 }
 
 /// What has the generics and ports that the maps of a statement associate.
@@ -434,7 +434,13 @@ impl Build<'_> {
 
     /// The gap where the expression `x` of a statement or declaration has
     /// no value.
-    fn read(&self, arena: Arena, x: hir::ExprId, stop: Stop, around: Option<Around>) -> Gap {
+    pub(super) fn read(
+        &self,
+        arena: Arena,
+        x: hir::ExprId,
+        stop: Stop,
+        around: Option<Around>,
+    ) -> Gap {
         Gap::Read {
             at: vec![(arena, Loc::Expr(x))],
             around,
@@ -748,12 +754,12 @@ impl Build<'_> {
         let arena = self.statement_arena();
         let span = self.at_expr(arena, x, self.label);
         let around = (self.statement).map(|s| Around::Statement(s, formal.cloned()));
-        let ev = self.replay()?.ev(arena);
-        let object = match ev.is_typed(x) {
-            true => ev.actual_sub(x),
+        let typed = self.replay()?.ev(arena).is_typed(x);
+        let object = match typed {
+            true => self.object_sub(arena, x)?,
             false => Err(Stop::NotStatic(Why::Typing)),
         };
-        ev.take_issues();
+        let ev = self.replay()?.ev(arena);
         // A whole composite constant is named, so that its value is there
         // once.
         let (root, links) = ev.parts(x);
@@ -790,16 +796,27 @@ impl Build<'_> {
             && ev.type_of(root).is_some_and(composite)
             && ev.denotes(root).is_some_and(constant);
         match object {
-            Ok(Some(_)) => self.name(arena, x, what, span),
-            Ok(None) if whole => self.name(arena, x, what, span),
+            Ok(Some(_)) => self.tree(arena, x, sub, what, span),
+            // It has no value before the design runs, and evaluation could
+            // copy a large constant before it finds out.
+            Ok(None) if typed && !aliased && self.class(arena, x) == StaticClass::None => {
+                self.tree(arena, x, sub, what, span)
+            }
+            Ok(None) if whole => self.tree(arena, x, sub, what, span),
             Ok(None) if aliased => {
                 let value = self.replay()?.ev(arena).expr_in(x, sub);
                 match value {
-                    Err(Stop::NotStatic(Why::Object)) => self.name(arena, x, what, span),
+                    Err(Stop::NotStatic(Why::Object)) => self.tree(arena, x, sub, what, span),
                     _ => self.value_expr(arena, x, sub, around, what, span),
                 }
             }
             Ok(None) => self.value_expr(arena, x, sub, around, what, span),
+            Err(stop)
+                if stop == Stop::NotStatic(Why::Object)
+                    || (self.running && self.runs(arena, x, stop)?) =>
+            {
+                self.tree(arena, x, sub, what, span)
+            }
             Err(stop) => {
                 let gap = self.read(arena, x, stop, around);
                 Ok(self.unknown_expr(gap, what.to_owned(), span))
@@ -826,7 +843,7 @@ impl Build<'_> {
     }
 
     /// The value of `x` as one of the subtype `sub`, or of its own type.
-    fn value_expr(
+    pub(super) fn value_expr(
         &mut self,
         arena: Arena,
         x: hir::ExprId,
@@ -842,7 +859,7 @@ impl Build<'_> {
             (None, Some(t)) => ev.first_subtype(t),
             (None, None) => Err(Stop::NotStatic(Why::Typing)),
         };
-        let found = sub.and_then(|s| {
+        let found = sub.clone().and_then(|s| {
             let v = ev.expr_in(x, Some(&s))?;
             ev.convert_to(x, v, &s)
         });
@@ -859,87 +876,19 @@ impl Build<'_> {
                 Ok(self.expr(ty, ExprKind::Value(v), span))
             }
             (Err(stop), _) => {
-                let gap = match stop {
-                    // What it reads has no value before the design runs.
-                    Stop::NotStatic(Why::Object) => {
-                        let limit = "is an expression of signals, which is not lowered";
-                        Gap::Read {
-                            at: vec![(arena, Loc::Expr(x))],
-                            around: None,
-                            stop,
-                            limit: Some(limit),
-                        }
-                    }
-                    stop => self.read(arena, x, stop, around),
-                };
+                // What it reads has no value before the design runs.
+                if self.runs(arena, x, stop)? {
+                    return self.tree(arena, x, sub.as_ref().ok(), what, span);
+                }
+                let gap = self.read(arena, x, stop, around);
                 Ok(self.unknown_expr(gap, what.to_owned(), span))
             }
             (Ok(_), None) => broken(format!("{what} has a value and no type")),
         }
     }
 
-    /// The name `x` of an object or of a part of one (LRM 8), through the
-    /// aliases it names (LRM 6.6.2). Each alias stands after what it names,
-    /// so the names end.
-    fn name(&mut self, arena: Arena, x: hir::ExprId, what: &str, span: SpanId) -> R<ExprId> {
-        // The names whose prefix is an alias, the outermost first: the parts
-        // each names and the alias.
-        let mut aliases: Vec<(Arena, Vec<hir::ExprId>, DeclKey)> = Vec::new();
-        let (mut arena, mut x) = (arena, x);
-        let (key, links) = loop {
-            let ev = self.replay()?.ev(arena);
-            let (root, links) = ev.parts(x);
-            if matches!(ev.expr_of(root), HirExpr::External { .. }) {
-                let gap = Gap::Unsupported("is an external name, which is not lowered");
-                return Ok(self.unknown_expr(gap, what.to_owned(), span));
-            }
-            let Some(key) = ev.denotes(root) else {
-                return broken(format!("{what} is the name of no object"));
-            };
-            if !matches!(ty::decl_kind(self.db, &key), Some(DeclKind::Alias { .. })) {
-                break (key, links);
-            }
-            if key.instance.is_some() {
-                let gap =
-                    Gap::Unsupported("is an alias of a package instance, which is not followed");
-                return Ok(self.unknown_expr(gap, what.to_owned(), span));
-            }
-            let (source, d) = self.declaration_of(&key)?;
-            let Some(DeclData::Alias { target, .. }) = source.data.decls.get(d.0 as usize) else {
-                return broken(format!("alias {} names nothing", key.name));
-            };
-            aliases.push((arena, links, key.clone()));
-            (arena, x) = (key.arena, *target);
-        };
-        let mark = self.mark();
-        let mut n = self.object_name(&key, span)?;
-        for l in links {
-            n = match self.part(arena, l, n, what, span)? {
-                Ok(n) => n,
-                Err(u) => return Ok(self.instead(&mark, u, span)),
-            };
-        }
-        while let Some((arena, links, alias)) = aliases.pop() {
-            n = self.view(&alias, n, what, span)?;
-            for l in links {
-                n = match self.part(arena, l, n, what, span)? {
-                    Ok(n) => n,
-                    Err(u) => return Ok(self.instead(&mark, u, span)),
-                };
-            }
-        }
-        Ok(n.expr)
-    }
-
-    /// The unknown expression that stands for a name whose parts came after
-    /// `mark`: what it is a part of has no user then.
-    fn instead(&mut self, mark: &Mark, u: UnknownId, span: SpanId) -> ExprId {
-        let u = self.undo_but(mark, u);
-        self.expr(Known::Unknown(u), ExprKind::Unknown(u), span)
-    }
-
     /// The name of the whole object `key`.
-    fn object_name(&mut self, key: &DeclKey, span: SpanId) -> R<Named> {
+    pub(super) fn object_name(&mut self, key: &DeclKey, span: SpanId) -> R<Named> {
         let (ty, kind) = match self.named.get(key) {
             Some(&o) => (self.objects[o.index()].ty, ExprKind::Object(o)),
             None => match self.global(key)? {
@@ -1008,7 +957,7 @@ impl Build<'_> {
 
     /// The object `n` as the alias `key` views it: with the index ranges of
     /// the alias where these differ (LRM 6.6.2).
-    fn view(&mut self, key: &DeclKey, n: Named, what: &str, span: SpanId) -> R<Named> {
+    pub(super) fn view(&mut self, key: &DeclKey, n: Named, what: &str, span: SpanId) -> R<Named> {
         let arena = self.statement_arena();
         let ev = self.replay()?.ev(arena);
         let sub = match ev.env_alias(key) {
@@ -1067,7 +1016,7 @@ impl Build<'_> {
 
     /// The part of the object `n` that the element, slice or record element
     /// `l` names, or why it is not known.
-    fn part(
+    pub(super) fn part(
         &mut self,
         arena: Arena,
         l: hir::ExprId,

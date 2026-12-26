@@ -438,13 +438,12 @@ impl Engine<'_> {
                     },
                     Pos::END,
                 );
+                // The guard condition and the actuals are evaluated in the
+                // enclosing region (LRM 11.2, 12.3).
+                self.place = place;
                 if let Some(g) = guard {
-                    self.place = inner;
                     self.condition(*g);
                 }
-                // The actuals are evaluated in the enclosing region (LRM
-                // 11.2).
-                self.place = place;
                 self.conc_block(w.unit, *region, generic_map.as_deref(), port_map.as_deref());
                 self.statements(w, body, b, inner);
             }

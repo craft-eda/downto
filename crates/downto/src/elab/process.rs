@@ -87,7 +87,7 @@ impl Shapes {
 
 /// The shapes of the statements of the concurrent body of `unit` that are
 /// processes or equivalent to processes.
-pub(super) fn shapes(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Shapes> {
+pub(crate) fn shapes(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Shapes> {
     shapes_query(db, project, unit.file, unit.ast)
 }
 

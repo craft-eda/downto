@@ -2248,8 +2248,10 @@ impl<'a> Walker<'a> {
                 body,
             } => {
                 let inner = Frame::new(unit, *region, Pos::END);
+                // It stands before what the block declares, which is visible
+                // only after its declaration (LRM 11.2, 12.3).
                 if let Some(g) = guard {
-                    self.expr(*g, inner);
+                    self.expr(*g, f);
                 }
                 for (map, list) in [(generic_map, ListKind::Generic), (port_map, ListKind::Port)] {
                     if let Some(map) = map {

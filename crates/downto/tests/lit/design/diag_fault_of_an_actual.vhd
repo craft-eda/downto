@@ -47,13 +47,13 @@
 -- CHECK: type 0: natural = std.standard.integer range 0 to 2147483647
 -- CHECK-NEXT: type 1: bit = std.standard.bit enumeration ('0', '1') range '0' to '1'
 -- CHECK-NEXT: type 2: std.standard.bit_vector array (type 0 range 3 downto 0) of type 1
+-- CHECK-NEXT: type 3: std.standard.bit_vector array (type 0 range <>) of type 1
 -- CHECK-NEXT: unknown 0: the actual of port d of instance sliced: error, DT0406 at t.vhd:{{[0-9.]+}}: slice 7 downto 1 is outside the index range 3 downto 0 (in instance :top)
 -- CHECK-NEXT: unknown 1: the actual of port e of instance external: error, DT0461 at t.vhd:{{[0-9.]+}}: :top declares no object nosuch3 (LRM 8.7) (in instance :top)
 -- CHECK-NEXT: unknown 2: the actual of port e of instance aliased: error, DT0461 at t.vhd:{{[0-9.]+}}: :top declares no object nosuch2 (LRM 8.7) (in instance :top)
 -- CHECK-NEXT: unknown 3: the actual of port d of instance ranged: error, DT0206 at t.vhd:{{[0-9.]+}}: nosuch4 is not declared
--- CHECK-NEXT: unknown 4: the actual of port d of instance negated: error, DT0406 at t.vhd:{{[0-9.]+}}: slice 7 downto 1 is outside the index range 3 downto 0 (in instance :top)
--- CHECK-NEXT: unknown 5: the actual of port d of instance own: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the actual of port d of instance own is an expression of signals, which is not lowered (in work.top(a))
--- CHECK-NEXT: unknown 6: the actual of port e of instance own: error, DT0206 at t.vhd:{{[0-9.]+}}: nosuch6 is not declared
+-- CHECK-NEXT: unknown 4: a part of the actual of port d of instance negated: error, DT0406 at t.vhd:{{[0-9.]+}}: slice 7 downto 1 is outside the index range 3 downto 0 (in instance :top)
+-- CHECK-NEXT: unknown 5: the actual of port e of instance own: error, DT0206 at t.vhd:{{[0-9.]+}}: nosuch6 is not declared
 -- CHECK-NEXT: signal v : type 2, unresolved at
 -- CHECK-NEXT: instance sliced in block 0: unit 0 at
 -- CHECK-NEXT: port 0 => unknown 0
@@ -71,11 +71,11 @@
 -- CHECK-NEXT: instance external_value in block 0: unit 4 at
 -- CHECK-NEXT: instance called in block 0: unit 5 at
 -- CHECK-NEXT: instance negated in block 0: unit 6 at
--- CHECK-NEXT: port 0 => unknown 4
+-- CHECK-NEXT: port 0 => (not unknown 4) : type 3
 -- CHECK-NEXT: port 1 => open
 -- CHECK-NEXT: instance own in block 0: unit 7 at
--- CHECK-NEXT: port 0 => unknown 5
--- CHECK-NEXT: port 1 => unknown 6
+-- CHECK-NEXT: port 0 => (not v) : type 2
+-- CHECK-NEXT: port 1 => unknown 5
 -- FILE: t.vhd
 entity leaf is
   port (d : in bit_vector; e : in bit := '0');

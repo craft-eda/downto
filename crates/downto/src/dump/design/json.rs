@@ -523,7 +523,7 @@ enums! {
         Attribute { prefix, attribute, argument }
     }
     Callee {; Subprogram, Operation, Unknown; }
-    Operation {; Unary, Binary, Predefined; Package { declaration, parameters, result } }
+    Operation {; Unary, Binary, Predefined; Attribute { of, attribute }, Package { declaration, parameters, result } }
     UnaryOp { Condition, Plus, Minus, Abs, Not, And, Or, Nand, Nor, Xor, Xnor;; }
     BinaryOp {
         And, Or, Nand, Nor, Xor, Xnor, Eq, Ne, Lt, Le, Gt, Ge, MatchEq, MatchNe, MatchLt, MatchLe,

@@ -2288,3 +2288,192 @@ fn deep_and_wide_designs_are_lowered_on_a_small_stack() {
         ));
     });
 }
+
+/// Signals and a function for the assignments below.
+const SIGNALS: &str = "  signal a, b, q : bit;\n  signal c, t : boolean;\n  \
+     signal i, m : integer;\n  signal v, w : bit_vector(3 downto 0);\n  \
+     function f(x : bit) return bit is\n  begin\n    return x;\n  end function;\n";
+
+/// `n` times what `f` gives for each number, with `by` between them.
+fn joined(n: usize, by: &str, f: impl Fn(usize) -> String) -> String {
+    (0..n).map(f).collect::<Vec<_>>().join(by)
+}
+
+/// What grows, and the design of a given size.
+type Growing = (&'static str, fn(usize) -> String);
+
+/// Designs of one or of many concurrent assignments that grow with `n`, all
+/// of which is known.
+fn design_assignments() -> Vec<Growing> {
+    vec![
+        ("an operator chain", |n| {
+            top(SIGNALS, &format!("  q <= {};\n", joined(n, " xor ", |_| "a".into())))
+        }),
+        ("an operator chain of different signals", |n| {
+            let declared = joined(n, "", |k| format!("  signal s{k} : bit;\n"));
+            let chain = joined(n, " xor ", |k| format!("s{k}"));
+            top(&(SIGNALS.to_owned() + &declared), &format!("  q <= {chain};\n"))
+        }),
+        ("a concatenation", |n| {
+            let last = n - 1;
+            let declared = format!("  signal wide : bit_vector(0 to {last});\n");
+            let chain = joined(n, " & ", |_| "a".into());
+            top(&(SIGNALS.to_owned() + &declared), &format!("  wide <= {chain};\n"))
+        }),
+        ("the links of a name", |n| {
+            let name = format!("v{}(i)", "(3 downto 0)".repeat(n));
+            top(SIGNALS, &format!("  q <= {name};\n"))
+        }),
+        ("the elements of an aggregate", |n| {
+            let last = n - 1;
+            let declared = format!("  signal wide : bit_vector(0 to {last});\n");
+            let list = joined(n, ", ", |k| if k % 2 == 0 { "a" } else { "b" }.into());
+            top(&(SIGNALS.to_owned() + &declared), &format!("  wide <= ({list});\n"))
+        }),
+        ("the choices of an aggregate", |n| {
+            let last = n - 1;
+            let declared = format!("  signal wide : bit_vector(0 to {last});\n");
+            let list = joined(n, ", ", |k| format!("{k} => a"));
+            top(&(SIGNALS.to_owned() + &declared), &format!("  wide <= ({list});\n"))
+        }),
+        ("the elements of a waveform", |n| {
+            let list = joined(n, ", ", |k| format!("a after {k} ns"));
+            top(SIGNALS, &format!("  q <= {list};\n"))
+        }),
+        ("the branches of a conditional assignment", |n| {
+            let list = joined(n, " else ", |k| format!("v when i = {k}"));
+            top(SIGNALS, &format!("  (a, b, q, t2) <= {list};\n").replace("t2", "e"))
+                .replace("signal a,", "signal e, a,")
+        }),
+        ("the alternatives of a selected assignment", |n| {
+            let list = joined(n, ", ", |k| format!("a and b when {k}"));
+            top(SIGNALS, &format!("  with i select q <= {list}, b when others;\n"))
+        }),
+        ("assignments", |n| {
+            let declared = format!("  signal wide : bit_vector(0 to {n});\n");
+            let list = joined(n, "", |k| {
+                format!("  wide({k}) <= v(i) and not a when i > {k} else b;\n")
+            });
+            top(&(SIGNALS.to_owned() + &declared), &list)
+        }),
+        ("assignments of generated blocks", |n| {
+            let declared = format!("  signal wide : bit_vector(0 to {n});\n");
+            let list = format!(
+                "  g : for k in 0 to {n} generate\n    wide(k) <= v(k mod 4) and a;\n  end generate;\n"
+            );
+            top(&(SIGNALS.to_owned() + &declared), &list)
+        }),
+        ("disconnection specifications", |n| {
+            let resolved = "  function wired(x : bit_vector) return bit is\n  begin\n    \
+                            return '0';\n  end function;\n";
+            let one = |k: usize| {
+                format!(
+                    "  signal r{k} : wired bit bus;\n  disconnect r{k} : bit after {k} ns;\n"
+                )
+            };
+            let block = format!(
+                "  g : block (a = '1') is\n{}  begin\n{}  end block;\n",
+                joined(n, "", one),
+                joined(n, "", |k| format!("    r{k} <= guarded b;\n")),
+            );
+            top(&(SIGNALS.to_owned() + resolved), &block)
+        }),
+    ]
+}
+
+/// The same with something in each part that is not known, for an error or
+/// for what is not lowered.
+fn design_unknown_assignments() -> Vec<Growing> {
+    vec![
+        ("assignments with an error", |n| {
+            let list = joined(n, "", |k| format!("  q <= a and nosuch{k} and b;\n"));
+            top(&SIGNALS.replace(", q : bit", " : bit;\n  signal q : resolved_bit"), &list)
+                .replace("  signal a", &format!("{RESOLVED}  signal a"))
+        }),
+        ("calls in one assignment", |n| {
+            let declared = joined(n, "", |k| {
+                format!(
+                    "  function f{k}(x : bit) return bit is\n  begin\n    return x;\n  \
+                     end function;\n"
+                )
+            });
+            let chain = joined(n, " xor ", |k| format!("f{k}(a)"));
+            top(&(SIGNALS.to_owned() + &declared), &format!("  q <= {chain};\n"))
+        }),
+        ("reads of an alias with an error", |n| {
+            let declared = format!(
+                "  alias wrong is v(9 downto 8);\n  signal wide : bit_vector(0 to {n});\n"
+            );
+            let list = joined(n, "", |k| format!("  wide({k}) <= wrong(8) and a;\n"));
+            top(&(SIGNALS.to_owned() + &declared), &list)
+        }),
+    ]
+}
+
+/// Statements that each hand a constant of `n` elements to a function whose
+/// other argument has no value, in each part of an assignment and in a guard
+/// condition.
+fn design_reads(n: usize) -> String {
+    let last = n - 1;
+    let declared = format!(
+        "  type table is array (0 to {last}) of integer;\n  \
+         constant rom : table := (others => 5);\n  \
+         signal wide, more : table;\n  \
+         function pick(t : table; at : integer) return integer is\n  begin\n    \
+         return t(at);\n  end function;\n",
+    );
+    let one = |k: usize| match k % 6 {
+        0 => format!("  wide({k}) <= pick(rom, i);\n"),
+        1 => format!("  wide({k}) <= i when pick(rom, i) = 2 else m;\n"),
+        2 => format!("  wide({k}) <= more(pick(rom, i));\n"),
+        3 => format!("  g{k} : block (pick(rom, i) = {k}) is\n  begin\n  end block;\n"),
+        4 => format!("  wide({k}) <= i after pick(rom, i) * 1 ns;\n"),
+        _ => "  resolved(pick(rom, i)) <= i;\n".to_owned(),
+    };
+    let resolved = "  function first(x : integer_vector) return integer is\n  begin\n    \
+                    return x(0);\n  end function;\n  \
+                    signal resolved : (first) integer_vector(0 to 9);\n";
+    let declared = SIGNALS.to_owned() + &declared + resolved;
+    top(&declared, &joined(n, "", one))
+}
+
+const RESOLVED: &str = "\
+  function wired(x : bit_vector) return bit is\n  begin\n    \
+  return '0';\n  end function;\n  subtype resolved_bit is wired bit;\n";
+
+/// Assignments and their expressions are lowered in work linear in their
+/// size in each direction they grow in, known or not (DS-14).
+#[test]
+fn assignments_are_lowered_in_linear_work() {
+    let n = if cfg!(debug_assertions) { 30 } else { 1_000 };
+    for (what, text) in design_assignments() {
+        assert_linear(what, n, |n| design_work(&text(n)));
+    }
+    for (what, text) in design_unknown_assignments() {
+        assert_linear(what, n, |n| {
+            let (work, unknowns, _) = design_work_and_unknowns(&text(n));
+            assert!(unknowns >= n, "{what}: {unknowns} unknowns");
+            work
+        });
+    }
+    // The function has no body in the design.
+    assert_linear("reads of a large constant", n, |n| {
+        let (work, unknowns, _) = design_work_and_unknowns(&design_reads(n));
+        assert_eq!(unknowns, 1);
+        work
+    });
+}
+
+/// Long and deep expressions are lowered and printed on a small stack
+/// (DS-14).
+#[test]
+fn long_expressions_are_lowered_on_a_small_stack() {
+    let n = if cfg!(debug_assertions) { 1_000 } else { 100_000 };
+    on_a_small_stack(move || {
+        for (what, text) in design_assignments() {
+            if what.starts_with("an operator chain") || what.starts_with("the ") {
+                design_work(&text(n));
+            }
+        }
+    });
+}
