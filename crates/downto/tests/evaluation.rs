@@ -162,6 +162,27 @@ const EVAL_CAUGHT: &[&str] = &[
     "static-assertion-failure-ram-geometry",
     "static-assertion-failure-register-names",
     "static-assertion-failure-link-mode",
+    "missing-choice-fsm-state",
+    "missing-choice-slv-decoder",
+    "missing-choice-int-range",
+    "missing-choice-selected-assign",
+    "missing-choice-pkg-function",
+    "missing-choice-bit-vector",
+    "duplicate-choice-fsm-twice",
+    "duplicate-choice-overlap-range",
+    "duplicate-choice-string-twice",
+    "duplicate-choice-selected-dup",
+    "duplicate-choice-char-choice",
+    "duplicate-choice-constant-alias",
+    "missing-choice-matching-no-others",
+    "missing-choice-function-result",
+    "missing-choice-base-type",
+    "duplicate-choice-variable-selected",
+    "foreign-choice-beyond-range",
+    "foreign-choice-short-literal",
+    "foreign-choice-two-lengths",
+    "foreign-choice-enum-subrange",
+    "foreign-choice-qualified-width",
 ];
 
 /// The eval stage gate on the reject corpus: every listed case is rejected
@@ -1039,4 +1060,111 @@ end package;
         let n = runs.get(query).copied().unwrap_or(0);
         assert!(n <= most, "{query} ran {n} times: {runs:?}");
     }
+}
+
+/// The choices of matching case statements over subtypes of STD_ULOGIC,
+/// ranges among them, are legal where an enumeration of the values by LRM
+/// 10.9 and the table of `?=` (9.2.3) finds them so: each value other than
+/// '-' matches one choice, each choice matches such a value, and no two
+/// choices match each other.
+#[test]
+fn matching_choices_over_std_ulogic_agree_with_an_enumeration() {
+    const LITERALS: [char; 9] = ['U', 'X', '0', '1', 'Z', 'W', 'L', 'H', '-'];
+    let meet = |a: usize, b: usize| {
+        let class = |i: usize| match LITERALS[i] {
+            '0' | 'L' => 0,
+            '1' | 'H' => 1,
+            _ => 2,
+        };
+        LITERALS[a] == '-' || LITERALS[b] == '-' || class(a) != 2 && class(a) == class(b)
+    };
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut below = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let n = if cfg!(debug_assertions) { 300 } else { 6000 };
+    let mut src = String::from(
+        "library ieee;\nuse ieee.std_logic_1164.all;\nentity e is\n  port (s : in std_ulogic);\n\
+         end entity;\narchitecture a of e is\nbegin\n  process (s)\n",
+    );
+    // The declarations of the subtypes, the statements and what is expected
+    // of each.
+    let mut statements = String::new();
+    let mut expected = Vec::new();
+    for i in 0..n {
+        let (a, b) = (below(9), below(9));
+        // Most of the subtypes are those of the values '0' and '1'.
+        let (lo, hi) = match below(3) {
+            0 => (a.min(b), a.max(b)),
+            _ => (2, 3),
+        };
+        src.push_str(&format!(
+            "    subtype t{i} is std_ulogic range '{}' to '{}';\n",
+            LITERALS[lo], LITERALS[hi]
+        ));
+        let mut choices: Vec<(String, Vec<usize>)> = Vec::new();
+        for _ in 0..1 + below(3) {
+            let (a, b) = (below(9), below(9));
+            choices.push(match below(4) {
+                0 | 1 => (format!("'{}'", LITERALS[a]), vec![a]),
+                2 => (
+                    format!("'{}' to '{}'", LITERALS[a], LITERALS[b]),
+                    (a..=b).collect(),
+                ),
+                _ => (
+                    format!("'{}' downto '{}'", LITERALS[a], LITERALS[b]),
+                    (b..=a).collect(),
+                ),
+            });
+        }
+        let others = below(4) == 0;
+        let values: Vec<usize> = (lo..=hi).filter(|&v| v != 8).collect();
+        let gives = |c: &[usize], v: usize| c.iter().any(|&x| meet(x, v));
+        let legal = choices
+            .iter()
+            .all(|(_, c)| values.iter().any(|&v| gives(c, v)))
+            && choices.iter().enumerate().all(|(i, (_, c))| {
+                choices[..i]
+                    .iter()
+                    .all(|(_, d)| !d.iter().any(|&v| gives(c, v)))
+            })
+            && (others
+                || values
+                    .iter()
+                    .all(|&v| choices.iter().any(|(_, c)| gives(c, v))));
+        statements.push_str(&format!("    case? t{i}'(s) is"));
+        for (c, _) in &choices {
+            statements.push_str(&format!(" when {c} => null;"));
+        }
+        if others {
+            statements.push_str(" when others => null;");
+        }
+        statements.push_str(" end case?;\n");
+        expected.push(legal);
+    }
+    src.push_str("  begin\n");
+    let first = line_of(&src, src.len());
+    src.push_str(&statements);
+    src.push_str("  end process;\nend architecture;\n");
+    let report = session(&[("t.vhd", "work", &src)]).eval(false);
+    let mut legal = vec![true; n];
+    for (_, d) in &report.exprs.types.diagnostics {
+        assert!(d.code.starts_with("DT04"), "{}: {}", d.code, d.message);
+        legal[line_of(&src, d.span.range.start) - first] = false;
+    }
+    let wrong: Vec<String> = statements
+        .lines()
+        .zip(legal.iter().zip(&expected))
+        .filter(|(_, (a, b))| a != b)
+        .map(|(s, (_, legal))| format!("legal {legal}: {s}"))
+        .collect();
+    let accepted = expected.iter().filter(|&&l| l).count();
+    assert!(
+        accepted > n / 20 && accepted < n - n / 20,
+        "{accepted} of {n} legal"
+    );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

@@ -814,6 +814,9 @@ impl<'a> Ev<'a> {
 
     /// [`Ev::actual_sub`], or [`Ev::name_sub`] with `constants`.
     pub(super) fn object_sub(&mut self, e: ExprId, constants: bool) -> R<Option<Sub>> {
+        if self.open.is_some() {
+            return self.opened_object_sub(e, constants);
+        }
         let (root, links) = self.parts(e);
         let mut sub = self.part_sub_of(root, constants, None)?;
         for x in links {
@@ -867,7 +870,7 @@ impl<'a> Ev<'a> {
                     DeclVal::Object(s) => s.map(Some),
                     DeclVal::Constant(c) if constants => c.map(|c| Some(c.sub)),
                     DeclVal::Deferred(w) => Err(Stop::NotStatic(w)),
-                    _ => Ok(None),
+                    _ => Ok(self.opened_alias(&k)),
                 }
             }
             (Expr::Selected { .. }, Via::Element(name)) => match whole {

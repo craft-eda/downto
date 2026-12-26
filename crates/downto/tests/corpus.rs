@@ -350,7 +350,8 @@ fn bundled_libraries_lower_cleanly() {
     session.set_std(StdLibraries::None);
     let sources = downto_stdlib::std_2008()
         .iter()
-        .chain(downto_stdlib::ieee_2008());
+        .chain(downto_stdlib::ieee_2008())
+        .chain(downto_stdlib::ieee_contexts_2008());
     for (id, source) in sources.enumerate() {
         session.set_file(
             SourceId(id as u32),

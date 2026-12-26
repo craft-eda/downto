@@ -811,6 +811,9 @@ impl Ev<'_> {
             return Err(Stop::NotStatic(Why::Need));
         }
         let listed = crate::infer::static_package(self.db, key);
+        if !listed && self.open.is_some() && self.run.frames.is_empty() {
+            return Err(Stop::NotStatic(Why::Call));
+        }
         if !listed {
             self.global = true;
         }

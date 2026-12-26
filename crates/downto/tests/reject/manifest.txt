@@ -4294,6 +4294,7 @@ top work door_ctrl
 defect missing-choice/fsm_state.vhd 31
 seeded             if close_req = '1' then state <= CLOSING; end if;
 fix 31             if close_req = '1' then state <= CLOSING; end if; when CLOSING => if at_limit = '1' then state <= CLOSED; end if;
+site missing-choice/fsm_state.vhd 25
 reject nvc analyse
 reject ghdl analyse
 expect nvc missing choice for element CLOSING of type STATE_T
@@ -4307,6 +4308,7 @@ top work bank_select
 defect missing-choice/slv_decoder.vhd 26
 seeded       when "11" => cs_ext <= '1';
 fix 26       when "11" => cs_ext <= '1'; when others => null;
+site missing-choice/slv_decoder.vhd 22
 reject nvc analyse
 reject ghdl analyse
 expect nvc choices cover only 4 of 81 possible values
@@ -4320,6 +4322,7 @@ top work gain_top
 defect missing-choice/int_range.vhd 18
 seeded       when 6      => gain <= 32;
 fix 18       when 6 to 7 => gain <= 32;
+site missing-choice/int_range.vhd 12
 reject nvc analyse
 reject ghdl analyse
 expect nvc missing choice for element 7 of type NATURAL range 0 to 7
@@ -4333,6 +4336,7 @@ top work tiny_alu
 defect missing-choice/selected_assign.vhd 28
 seeded               a xor b when OP_XOR;
 fix 28               a xor b when OP_XOR, a when OP_PASS;
+site missing-choice/selected_assign.vhd 23
 reject nvc analyse
 reject ghdl analyse
 expect nvc missing choice for element OP_PASS of type ALU_OP
@@ -4346,6 +4350,7 @@ top work uart_frame
 defect missing-choice/pkg_function.vhd 13
 seeded       when MARK        => extra := 1;
 fix 13       when MARK | SPACE => extra := 1;
+site missing-choice/pkg_function.vhd 10
 reject nvc analyse
 reject ghdl analyse
 expect nvc missing choice for element SPACE of type PARITY_T
@@ -4359,10 +4364,53 @@ top work seg_top
 defect missing-choice/bit_vector.vhd 19
 seeded       when "110" => segs <= "1111101";
 fix 19       when "110" => segs <= "1111101"; when "111" => segs <= "0000111";
+site missing-choice/bit_vector.vhd 12
 reject nvc analyse
 reject ghdl analyse
 expect nvc choices cover only 7 of 8 possible values
 expect ghdl bit_vector\.vhd:13:[0-9]+:error: missing choice\(s\)
+
+case missing-choice-matching-no-others
+stage eval
+class missing-choice
+file work missing-choice/matching_no_others.vhd
+top work bus_decode
+defect missing-choice/matching_no_others.vhd 17
+site missing-choice/matching_no_others.vhd 15
+seeded       when "1-" => space <= '1';
+fix 17       when others => space <= '1';
+reject nvc analyse
+reject ghdl analyse
+expect nvc choices cover only 18 of 81 possible values
+expect ghdl missing choice\(s\)
+
+case missing-choice-function-result
+stage eval
+class missing-choice
+file work missing-choice/function_result.vhd
+top work phase_gen
+defect missing-choice/function_result.vhd 28
+site missing-choice/function_result.vhd 26
+seeded       when DRIVE       => enable <= '1';
+fix 28       when DRIVE to SAMPLE => enable <= '1';
+reject nvc analyse
+reject ghdl analyse
+expect nvc missing choice for element SAMPLE of type PHASE_T
+expect ghdl no choice for SAMPLE
+
+case missing-choice-base-type
+stage eval
+class missing-choice
+file work missing-choice/base_type.vhd
+top work wrap_counter_top
+defect missing-choice/base_type.vhd 14
+site missing-choice/base_type.vhd 12
+seeded       when 4      => carry <= '1';
+fix 14       when others => carry <= '1';
+reject nvc analyse
+reject ghdl analyse
+expect nvc missing choice for element -2147483648 to 0, 5 to 2147483647 of type INTEGER
+expect ghdl no choices for 5 to 2147483647
 
 case duplicate-choice-fsm-twice
 stage eval
@@ -4441,6 +4489,84 @@ reject nvc analyse
 reject ghdl analyse
 expect nvc value 2 is already covered
 expect ghdl duplicate choice for 2
+
+case duplicate-choice-variable-selected
+stage eval
+class duplicate-choice
+file work duplicate-choice/variable_selected.vhd
+top work gain_table_top
+defect duplicate-choice/variable_selected.vhd 15
+seeded            2 when 3 to 5,
+fix 15            2 when 4 to 5,
+reject nvc analyse
+reject ghdl analyse
+expect nvc value 3 is already covered
+expect ghdl duplicate choices for 3 to 3
+
+case foreign-choice-beyond-range
+stage eval
+class foreign-choice
+file work foreign-choice/beyond_range.vhd
+top work digit_mux
+defect foreign-choice/beyond_range.vhd 17
+seeded       when 4 => anode <= "0000";
+fix 17       when others => anode <= "0000";
+reject nvc analyse
+reject ghdl analyse
+expect nvc case choice index 4 outside of NATURAL range 0 to 3
+expect ghdl choice is out of index range
+
+case foreign-choice-short-literal
+stage eval
+class foreign-choice
+file work foreign-choice/short_literal.vhd
+top work opcode_decode_top
+defect foreign-choice/short_literal.vhd 14
+seeded       when "11"   => branch <= true;
+fix 14       when "011"  => branch <= true;
+reject nvc analyse
+reject ghdl analyse
+expect nvc expected 3 elements in string literal but have 2
+expect ghdl incorrect length for the choice value
+
+case foreign-choice-two-lengths
+stage eval
+class foreign-choice
+file work foreign-choice/two_lengths.vhd
+top work frame_check_top
+defect foreign-choice/two_lengths.vhd 15
+seeded       when "1011" => ok <= true;
+fix 15       when "011"  => ok <= true;
+reject nvc analyse
+reject ghdl analyse
+expect nvc expected case choice to have length 3 but is 4
+expect ghdl incorrect length for the choice value
+
+case foreign-choice-enum-subrange
+stage eval
+class foreign-choice
+file work foreign-choice/enum_subrange.vhd
+top work clock_div
+defect foreign-choice/enum_subrange.vhd 21
+seeded            8 when SLEEP;
+fix 21            8 when others;
+reject nvc analyse
+reject ghdl analyse
+expect nvc case choice index SLEEP outside of AWAKE_T range IDLE to BOOST
+expect ghdl choice is out of index range
+
+case foreign-choice-qualified-width
+stage eval
+class foreign-choice
+file work foreign-choice/qualified_width.vhd
+top work nibble_flag_top
+defect foreign-choice/qualified_width.vhd 15
+seeded       when "10101" => flag <= '1';
+fix 15       when "0101"  => flag <= '1';
+reject nvc analyse
+reject ghdl analyse
+expect nvc expected 4 elements in string literal but have 5
+expect ghdl incorrect length for the choice value
 
 case non-static-choice-signal-choice
 stage eval

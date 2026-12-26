@@ -18,6 +18,7 @@ mod access;
 mod aggregate;
 #[cfg(test)]
 pub(crate) mod agree;
+pub mod choices;
 mod direct;
 mod env;
 mod held;
@@ -39,11 +40,13 @@ mod place;
 #[cfg(test)]
 pub(crate) use native::LONGEST as PADDED_LONGEST;
 pub mod ops;
+mod stmts;
 mod store;
 pub mod subtype;
 pub mod value;
 
 pub use crate::base::Severity;
+pub(crate) use stmts::{dead_query, statement_issues, statement_issues_query};
 pub use store::Effect;
 pub use subtype::{Kind, Num, Sub};
 pub use value::Value;

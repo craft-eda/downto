@@ -158,6 +158,7 @@ fn load(set: &str) -> Result<Input, String> {
                 downto_stdlib::std_2008()
                     .iter()
                     .chain(downto_stdlib::ieee_2008())
+                    .chain(downto_stdlib::ieee_contexts_2008())
                     .map(|s| InputFile {
                         path: s.path.to_string(),
                         library: s.library.to_string(),

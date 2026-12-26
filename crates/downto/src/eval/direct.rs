@@ -378,6 +378,9 @@ pub(crate) struct Ev<'a> {
     /// before the call that reads them (`direct/chain.rs`), by arena and
     /// expression.
     pub(super) given: Vec<(Arena, ExprId, R<Value>)>,
+    /// For the checks of statements, which read the declarations that wait
+    /// for a conditional elaboration as if elaborated (`stmts.rs`).
+    pub(super) open: Option<Box<super::stmts::Open<'a>>>,
 }
 
 fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
@@ -429,6 +432,7 @@ impl<'a> Ev<'a> {
             apart: None,
             early: None,
             given: Vec::new(),
+            open: None,
         }
     }
 
@@ -533,6 +537,24 @@ impl<'a> Ev<'a> {
             return Err(Stop::NotStatic(Why::Typing));
         }
         Ok(())
+    }
+
+    /// How typing took expression `e`, borrowed.
+    pub(super) fn via_ref(&self, e: ExprId) -> Option<&Via> {
+        self.fact(e).map(|t| &t.via)
+    }
+
+    /// The declaration name `e` denotes, borrowed.
+    pub(super) fn name_ref(&self, e: ExprId) -> Option<&DeclKey> {
+        match self.cx.res_of(e) {
+            Some(Res::Def(Def::Decl(k))) => Some(k),
+            _ => None,
+        }
+    }
+
+    /// The declaration of the evaluator's own arena that `key` names.
+    pub(super) fn root_table_find(&self, key: &DeclKey) -> Option<DeclId> {
+        self.root_cx.table.find(key)
     }
 
     pub(super) fn untyped(&self, e: ExprId) -> Stop {
@@ -828,6 +850,7 @@ impl<'a> Ev<'a> {
                     .get(d.0 as usize)
                     .cloned()
                     .unwrap_or(DeclVal::Deferred(Why::Parts));
+                let v = self.opened_decl(key, d, v);
                 // During elaboration a deferred constant of a library
                 // package has the value of its full declaration, which the
                 // package body elaborated before any block that uses the
@@ -978,7 +1001,7 @@ impl<'a> Ev<'a> {
             };
             self.early_declaration(&k, at);
         }
-        if self.inst.outside.get(i) == Some(&true) {
+        if self.inst.outside.get(i) == Some(&true) || self.open.is_some() {
             self.issues.truncate(failures);
         }
         // What a declaration left unevaluated has no effect.
@@ -2351,7 +2374,7 @@ impl<'a> Ev<'a> {
         }
     }
 
-    fn is(&mut self, ty: &Ty, lang: Lang) -> bool {
+    pub(super) fn is(&mut self, ty: &Ty, lang: Lang) -> bool {
         matches!(self.info(ty), Ok(i) if i.lang() == Some(lang))
     }
 
@@ -2835,6 +2858,9 @@ impl<'a> Ev<'a> {
                 b.dir.word(),
                 b.right
             );
+            if let Some(open) = &mut self.open {
+                open.against = Some(r);
+            }
             return self.fail(r, Fault::new(code::INDEX, msg));
         }
         if s.is_null() {
@@ -3506,7 +3532,7 @@ impl<'a> Ev<'a> {
 
     /// A scalar subtype by its name, or by its type and range when it is
     /// anonymous, as an index subtype `natural range 0 to 3` is.
-    fn subtype_text(&mut self, s: &Scalar) -> String {
+    pub(super) fn subtype_text(&mut self, s: &Scalar) -> String {
         if let Some(n) = &s.name {
             return n.to_string();
         }
@@ -3548,7 +3574,7 @@ impl<'a> Ev<'a> {
         self.show(&n.value(), ty)
     }
 
-    fn show_pos(&mut self, i: i64, ty: Option<&Ty>) -> R<String> {
+    pub(super) fn show_pos(&mut self, i: i64, ty: Option<&Ty>) -> R<String> {
         match ty {
             Some(t) => self.show(&Value::Int(i), t),
             None => Ok(i.to_string()),

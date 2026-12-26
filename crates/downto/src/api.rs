@@ -60,6 +60,7 @@ fn bundled_files() -> &'static [BundledFile] {
         downto_stdlib::std_2008()
             .iter()
             .chain(downto_stdlib::ieee_2008())
+            .chain(downto_stdlib::ieee_contexts_2008())
             .map(|source| {
                 let name = source.path.rsplit('/').next().unwrap_or(source.path);
                 BundledFile {
@@ -214,6 +215,8 @@ impl Default for Database {
                 .ingredient::<crate::eval::instance_values_query>()
                 .ingredient::<crate::eval::held_query>()
                 .ingredient::<crate::eval::generated_processes_query>()
+                .ingredient::<crate::eval::statement_issues_query>()
+                .ingredient::<crate::eval::dead_query>()
                 .ingredient::<crate::eval::arena_names_query>()
                 .ingredient::<crate::eval::arena_externals_query>()
                 .ingredient::<crate::eval::project_externals_query>()
