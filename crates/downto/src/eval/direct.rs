@@ -381,6 +381,11 @@ pub(crate) struct Ev<'a> {
     /// For the checks of statements, which read the declarations that wait
     /// for a conditional elaboration as if elaborated (`stmts.rs`).
     pub(super) open: Option<Box<super::stmts::Open<'a>>>,
+    /// Whether a package bound in the environment has a home, the home last
+    /// captured, and the evaluators of the homes that calls ran in.
+    pub(super) homes_bound: bool,
+    pub(super) captured: Option<super::home::Captured>,
+    pub(super) homes: Vec<(Arc<super::home::Home>, Box<Ev<'a>>)>,
 }
 
 fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
@@ -433,6 +438,9 @@ impl<'a> Ev<'a> {
             early: None,
             given: Vec::new(),
             open: None,
+            homes_bound: false,
+            captured: None,
+            homes: Vec::new(),
         }
     }
 
@@ -448,6 +456,7 @@ impl<'a> Ev<'a> {
         if self.inst.rebind() {
             self.run.rebind();
         }
+        self.homes_bound = env.as_ref().is_some_and(|e| e.has_homes());
         self.env = env;
         self.types.clear();
         self.recent.clear();
