@@ -1427,7 +1427,17 @@ impl<'a> Build<'a> {
                     Some(_) => Some(self.declaration(&k.uninstantiated())?),
                     None => None,
                 };
-                (self.path(k)?, uninstantiated, Place::Decl(k.clone()))
+                let way = self.path(k)?;
+                // Seen through its uninstantiated package in the place of an
+                // instance, an error (LRM 6.5.7.2), it is that declaration.
+                if let Some(id) = uninstantiated {
+                    let own = &self.declarations[id.index()];
+                    if (&own.library, &own.path) == (&way.0, &way.1) {
+                        self.declared.insert(c.clone(), id);
+                        return Ok(id);
+                    }
+                }
+                (way, uninstantiated, Place::Decl(k.clone()))
             }
         };
         self.places.push(place);
@@ -1580,15 +1590,8 @@ impl<'a> Build<'a> {
     /// to its body.
     fn step(&mut self, k: &DeclKey, path: &mut Vec<Segment>) -> R<()> {
         if is_body(ty::decl_kind(self.db, k)) {
-            let completed = match self.completed(k) {
-                Some(of) => self.segment(&of)?,
-                None => Segment::Name {
-                    name: k.name.clone(),
-                    signature: None,
-                    homograph: 0,
-                },
-            };
-            path.push(completed);
+            let segment = self.body_segment(k)?;
+            path.push(segment);
             path.push(Segment::Body);
         } else {
             let segment = self.segment(k)?;
@@ -1597,22 +1600,38 @@ impl<'a> Build<'a> {
         Ok(())
     }
 
-    /// The declaration that the body `k` completes, where several
-    /// declarations have its name, which is an error (LRM 12.3).
-    fn completed(&self, k: &DeclKey) -> Option<DeclKey> {
+    /// The step to what the body `k` completes. One that completes nothing,
+    /// or what another body completes, is an error (LRM 4.8, 5.6.3), and has
+    /// a number after those of the declarations of its name.
+    fn body_segment(&mut self, k: &DeclKey) -> R<Segment> {
         let table = table(self.db, k.arena);
-        if table.homograph_count(&k.region, &k.name) < 2 {
-            return None;
+        let named = (0..).map_while(|nth| {
+            let which = resolve::Homograph {
+                nth,
+                ..k.which.clone()
+            };
+            let d = table.find_at(&k.region, &k.name, &which)?;
+            table.key(d)
+        });
+        let (mut declared, mut bodies, mut completed) = (0, 0, None);
+        for o in named {
+            match ty::decl_kind(self.db, o) {
+                kind if is_body(kind.clone()) => bodies += u32::from(o.which.nth < k.which.nth),
+                Some(DeclKind::Package { .. } | DeclKind::Type(hir::TypeKind::Protected)) => {
+                    declared += 1;
+                    completed.get_or_insert(o);
+                }
+                _ => declared += 1,
+            }
         }
-        let of = table.keys.iter().flatten();
-        of.filter(|o| o.name == k.name && o.region == k.region)
-            .find(|o| {
-                matches!(
-                    ty::decl_kind(self.db, o),
-                    Some(DeclKind::Package { .. } | DeclKind::Type(hir::TypeKind::Protected))
-                )
-            })
-            .cloned()
+        match completed {
+            Some(of) if bodies == 0 => self.segment(of),
+            _ => Ok(Segment::Name {
+                name: k.name.clone(),
+                signature: None,
+                homograph: declared + bodies,
+            }),
+        }
     }
 
     /// The step to the declaration `k`, of no instance, from the region
