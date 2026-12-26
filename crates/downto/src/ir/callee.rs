@@ -47,7 +47,7 @@ pub fn callee(db: &dyn Db, project: Project, key: &DeclKey) -> Callee {
 }
 
 /// Whether the declaration lies in a protected type declaration or body.
-fn in_protected(db: &dyn Db, key: &DeclKey) -> bool {
+pub(crate) fn in_protected(db: &dyn Db, key: &DeclKey) -> bool {
     let tree = arena_tree(db, key.arena);
     let (file, ast, k) = split(key.arena);
     let table = crate::resolve::table_query(db, file, ast, k);

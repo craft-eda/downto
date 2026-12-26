@@ -37,7 +37,7 @@ pub const FORMAT: &str = "downto-design";
 
 /// The version of the format. It grows with every change to what a reader
 /// of the version before relies on (DS-1).
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// Diagnostic codes of the design stage.
 pub mod code {

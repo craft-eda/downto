@@ -2534,6 +2534,16 @@ fn design_assignments() -> Vec<Growing> {
             );
             top(&(SIGNALS.to_owned() + resolved), &block)
         }),
+        ("calls in one assignment", |n| {
+            let declared = joined(n, "", |k| {
+                format!(
+                    "  function f{k}(x : bit) return bit is\n  begin\n    return x;\n  \
+                     end function;\n"
+                )
+            });
+            let chain = joined(n, " xor ", |k| format!("f{k}(a)"));
+            top(&(SIGNALS.to_owned() + &declared), &format!("  q <= {chain};\n"))
+        }),
     ]
 }
 
@@ -2546,15 +2556,14 @@ fn design_unknown_assignments() -> Vec<Growing> {
             top(&SIGNALS.replace(", q : bit", " : bit;\n  signal q : resolved_bit"), &list)
                 .replace("  signal a", &format!("{RESOLVED}  signal a"))
         }),
-        ("calls in one assignment", |n| {
+        ("calls of functions without a body", |n| {
             let declared = joined(n, "", |k| {
-                format!(
-                    "  function f{k}(x : bit) return bit is\n  begin\n    return x;\n  \
-                     end function;\n"
-                )
+                format!("  function f{k}(x : bit) return bit;
+")
             });
             let chain = joined(n, " xor ", |k| format!("f{k}(a)"));
-            top(&(SIGNALS.to_owned() + &declared), &format!("  q <= {chain};\n"))
+            top(&(SIGNALS.to_owned() + &declared), &format!("  q <= {chain};
+"))
         }),
         ("reads of an alias with an error", |n| {
             let declared = format!(
@@ -2612,10 +2621,9 @@ fn assignments_are_lowered_in_linear_work() {
             work
         });
     }
-    // The function has no body in the design.
     assert_linear("reads of a large constant", n, |n| {
         let (work, unknowns, _) = design_work_and_unknowns(&design_reads(n));
-        assert_eq!(unknowns, 1);
+        assert_eq!(unknowns, 0);
         work
     });
 }
@@ -2643,7 +2651,7 @@ fn process_of(declarations: &str, sensitivity: &str, statements: &str) -> String
 }
 
 /// Designs of one or of many processes that grow with `n`, all of
-/// which is known but the procedure called.
+/// which is known.
 fn design_statements() -> Vec<Growing> {
     vec![
         ("signal assignments", |n| {
@@ -2738,7 +2746,6 @@ fn design_statements() -> Vec<Growing> {
             let list = joined(n, "", |k| format!("    p{k}.x := 1;\n"));
             process_of(&declared, "(a)", &list)
         }),
-        // The procedure has no body in the design.
         ("procedure calls", |n| {
             process_of("", "(all)", &joined(n, "", |_| "    pr(a, i);\n".into()))
         }),
@@ -2785,10 +2792,9 @@ fn design_unknown_statements() -> Vec<Growing> {
 fn processes_are_lowered_in_linear_work() {
     let n = if cfg!(debug_assertions) { 20 } else { 1_000 };
     for (what, text) in design_statements() {
-        let expected = usize::from(what.ends_with("procedure calls"));
         assert_linear(what, n, |n| {
             let (work, unknowns, _) = design_work_and_unknowns(&text(n));
-            assert_eq!(unknowns, expected, "{what}: unknowns");
+            assert_eq!(unknowns, 0, "{what}: unknowns");
             work
         });
     }
@@ -2831,5 +2837,163 @@ fn deep_and_long_statements_are_lowered_on_a_small_stack() {
             let (_, _, diagnostics) = design_work_and_unknowns(&nested(open, close, deep));
             assert!(diagnostics > 0, "{open}: no diagnostic");
         }
+    });
+}
+
+/// `n` functions with the parameters and the body that `one` gives each, and
+/// an assignment that calls the last one with `arguments`.
+fn functions(n: usize, arguments: &str, one: impl Fn(usize) -> (String, String)) -> String {
+    let declared = joined(n, "", |k| {
+        let (parameters, body) = one(k);
+        format!("  function f{k}({parameters}) return integer is\n{body}  end function;\n")
+    });
+    let last = n - 1;
+    top(&(SIGNALS.to_owned() + &declared), &format!("  m <= f{last}({arguments});\n"))
+}
+
+/// Designs that grow with `n` in their subprograms, all of which is known.
+fn design_subprograms() -> Vec<Growing> {
+    vec![
+        ("the statements of a subprogram", |n| {
+            let list = joined(n, "", |k| format!("    y := y + x * {k};\n"));
+            let body = format!("    variable y : integer := x;\n  begin\n{list}    return y;\n");
+            functions(1, "i", |_| ("x : integer".into(), body.clone()))
+        }),
+        ("the parameters and variables of a subprogram", |n| {
+            let parameters = joined(n, "; ", |k| format!("x{k} : integer := {k}"));
+            let declared = joined(n, "", |k| format!("    variable y{k} : integer := x{k};\n"));
+            let body = format!("{declared}  begin\n    return y0;\n");
+            functions(1, "i", |_| (parameters.clone(), body.clone()))
+        }),
+        ("a chain of calls", |n| {
+            functions(n, "i", |k| {
+                let next = match k {
+                    0 => "x".into(),
+                    _ => format!("f{}(x + 1)", k - 1),
+                };
+                ("x : integer".into(), format!("  begin\n    return {next};\n"))
+            })
+        }),
+        ("a chain of calls that hand on what shapes the last one", |n| {
+            functions(n, "5, v", |k| {
+                let next = match k {
+                    0 => "y'length + z'length".into(),
+                    _ => format!("f{}(x + 1 - 1, z)", k - 1),
+                };
+                let body = format!(
+                    "    variable y : bit_vector(1 to x);\n  begin\n    return {next};\n"
+                );
+                ("x : integer; z : bit_vector".into(), body)
+            })
+        }),
+        ("subprograms that a subprogram declares", |n| {
+            let declared = joined(n, "", |k| {
+                format!(
+                    "    procedure p{k} is\n    begin\n      y := y + x;\n    end procedure;\n"
+                )
+            });
+            let calls = joined(n, "", |k| format!("    p{k};\n"));
+            let body = format!(
+                "    variable y : integer;\n{declared}  begin\n{calls}    return y;\n"
+            );
+            functions(1, "i", |_| ("x : integer".into(), body.clone()))
+        }),
+        ("subprograms of processes", |n| {
+            let one = "  process (all)\n    procedure p is\n    begin\n      m <= i;\n    \
+                       end procedure;\n  begin\n    p;\n  end process;\n";
+            top(SIGNALS, &one.repeat(n))
+        }),
+        ("a subprogram of each generated block", |n| {
+            let one = format!(
+                "  g : for k in 1 to {n} generate\n    function f(x : integer) return integer is\n      \
+                 variable y : integer range 0 to k;\n    begin\n      return x + k;\n    \
+                 end function;\n    signal s : integer;\n  begin\n    s <= f(i);\n  end generate;\n"
+            );
+            top(SIGNALS, &one)
+        }),
+        ("calls with subtypes of their own", |n| {
+            let declared = format!(
+                "  function f(x : bit_vector) return bit is\n    \
+                 variable y : bit_vector(x'range) := x;\n  begin\n    return y(y'low);\n  \
+                 end function;\n  signal wide : bit_vector({n} downto 0);\n"
+            );
+            let one = |k: usize| format!("  wide({k}) <= f(wide({k} downto 0));\n");
+            top(&(SIGNALS.to_owned() + &declared), &joined(n, "", one))
+        }),
+        ("calls with values of their own", |n| {
+            let declared = "  function f(x, n : integer) return integer is\n    \
+                            variable y : bit_vector(1 to n);\n  begin\n    return y'length + x;\n  \
+                            end function;\n";
+            let one = |k: usize| format!("  g{k} : block is\n    signal s : integer;\n  begin\n    \
+                                          s <= f(i, {k});\n  end block;\n");
+            top(&(SIGNALS.to_owned() + declared), &joined(n, "", one))
+        }),
+        ("instances of a generic package", |n| {
+            let declared = "  package gp is\n    generic (k : integer);\n    \
+                            function f(x : integer) return integer;\n  end package;\n  \
+                            package body gp is\n    function f(x : integer) return integer is\n      \
+                            variable y : bit_vector(1 to k);\n    begin\n      return x + y'length;\n    \
+                            end function;\n  end package body;\n";
+            let list = joined(n, "", |k| {
+                format!("  package p{k} is new gp generic map (k => {k});\n")
+            });
+            let calls = joined(n, " + ", |k| format!("p{k}.f(i)"));
+            top(
+                &(SIGNALS.to_owned() + declared + &list),
+                &format!("  m <= {calls};\n"),
+            )
+        }),
+        ("a function that calls itself", |n| {
+            let calls = joined(n, " + ", |k| format!("f0(x - {k})"));
+            let body = format!(
+                "  begin\n    if x < 0 then return 0; end if;\n    return {calls};\n"
+            );
+            functions(1, "i", |_| ("x : integer".into(), body.clone()))
+        }),
+    ]
+}
+
+/// Subprograms are lowered in work linear in their size and number, however
+/// they call each other (DS-10, DS-14).
+#[test]
+fn subprograms_are_lowered_in_linear_work() {
+    let n = if cfg!(debug_assertions) { 20 } else { 1_000 };
+    for (what, text) in design_subprograms() {
+        assert_linear(what, n, |n| {
+            let (work, unknowns, _) = design_work_and_unknowns(&text(n));
+            assert_eq!(unknowns, 0, "{what}: unknowns");
+            work
+        });
+    }
+}
+
+/// A chain of calls takes no more of the native stack the longer it is, and
+/// neither does a function that calls itself with an argument of another
+/// length each time, whose callees have a limit (DS-14).
+#[test]
+fn chains_of_calls_are_lowered_on_a_small_stack() {
+    let n = if cfg!(debug_assertions) { 200 } else { 2_000 };
+    on_a_small_stack(move || {
+        for (what, text) in design_subprograms() {
+            if what.starts_with("a chain") || what.starts_with("subprograms that") {
+                design_work(&text(n));
+            }
+        }
+    });
+    let shorter = |n: usize| {
+        let declared = format!(
+            "  function f(x : bit_vector) return bit is\n    alias y : \
+             bit_vector(x'length - 1 downto 0) is x;\n  begin\n    if y'length = 1 then\n      \
+             return y(0);\n    end if;\n    return y(0) xor f(y(y'high downto 1));\n  \
+             end function;\n  signal wide : bit_vector({n} downto 1);\n"
+        );
+        top(&(SIGNALS.to_owned() + &declared), "  q <= f(wide);\n")
+    };
+    let work = |n: usize| design_work_and_unknowns(&shorter(n)).0;
+    // Beyond the limit a longer argument has no more callees.
+    let (some, more) = (work(300), work(3_000));
+    assert!(more < some + some / 10, "{some} steps for 300 bits, {more} for 3000");
+    on_a_small_stack(move || {
+        design_work(&shorter(n));
     });
 }

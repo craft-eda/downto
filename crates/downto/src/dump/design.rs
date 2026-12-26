@@ -2,11 +2,11 @@
 //! programs. Both begin with the name and version of the format.
 use crate::design::{
     ArrayValue, BaseType, Binding, BlackBoxGenericKind, Bounds, Connection, Conversion,
-    DeclarationId, Design, DesignReport, DesignUnit, Direction, DynamicRange, Elements, ExprId,
-    FORMAT, FileOpen, Generic, GenericKind, GlobalOrigin, IndexRange, Init, Instance, Known, Mode,
-    Object, ObjectId, ObjectKind, Operation, PackageActual, Port, Range, Real, Region, RegionKind,
-    Resolution, Segment, Selector, SignalKind, SourceSpan, SubprogramActual, Type, TypeId,
-    TypeKind, UnknownId, VERSION, Value,
+    DeclarationId, Design, DesignReport, DesignUnit, Direction, Elements, FORMAT, FileOpen,
+    Generic, GenericKind, GlobalOrigin, IndexRange, Init, Instance, Known, Mode, Object, ObjectId,
+    ObjectKind, Operation, PackageActual, Port, Range, Real, Region, RegionKind, Resolution,
+    Segment, Selector, SignalKind, SourceSpan, SubprogramActual, Type, TypeId, TypeKind, UnknownId,
+    VERSION, Value,
 };
 use std::fmt::Write as _;
 
@@ -27,7 +27,7 @@ const LITERALS: usize = 32;
 /// the diagnostic that explains it.
 ///
 /// ```text
-/// downto-design 4
+/// downto-design 5
 /// top: work.top(rtl)
 /// unit 0: work.top(rtl)
 ///   entity t.vhd:7..10
@@ -47,7 +47,11 @@ const LITERALS: usize = 32;
 ///     variable v : type 0 at t.vhd:210..211
 ///     if (clk = '1') : type 3
 ///       v := (v + 1) : type 0
-///   not yet emitted: subprograms (DS-10)
+///   subprogram 0: function work.p.inc[std.standard.integer return
+///   std.standard.integer] return type 0 at t.vhd:230..233
+///     parameter a : constant in type 0 at t.vhd:234..235
+///     return (a + 1) : type 0
+///   not yet emitted: attributes (DS-5)
 /// ```
 pub fn design(report: &DesignReport) -> String {
     let d = &report.design;
@@ -124,6 +128,10 @@ impl Text<'_> {
         for p in &u.processes {
             p.locals.iter().for_each(|o| shown[o.index()] = true);
         }
+        for s in &u.subprograms {
+            s.locals.iter().for_each(|o| shown[o.index()] = true);
+            (s.parameters.iter()).for_each(|p| shown[p.object.index()] = true);
+        }
         let mut lists: Vec<&[Generic]> = vec![&u.generics];
         for r in &u.regions {
             match &r.kind {
@@ -179,6 +187,9 @@ impl Text<'_> {
         }
         for p in &u.processes {
             self.process(p, out);
+        }
+        for (i, s) in u.subprograms.iter().enumerate() {
+            self.callee(i, s, out);
         }
         for p in &u.pending {
             let _ = writeln!(out, "  not yet emitted: {} ({})", p.word(), p.requirement());
@@ -489,10 +500,10 @@ impl Text<'_> {
                     let list: Vec<&str> = literals.iter().map(|l| l.as_str()).collect();
                     let _ = write!(text, " enumeration ({})", list.join(", "));
                 }
-                let _ = write!(text, " range {}", bounds(range, of));
+                let _ = write!(text, " range {}", self.bounds(range, of));
             }
             TypeKind::Integer { range } => {
-                let _ = write!(text, " range {}", bounds(range, of));
+                let _ = write!(text, " range {}", self.bounds(range, of));
             }
             TypeKind::Physical { units, range } => {
                 let list: Vec<String> = units
@@ -506,11 +517,11 @@ impl Text<'_> {
                     text,
                     " physical ({}) range {}",
                     list.join(", "),
-                    bounds(range, of)
+                    self.bounds(range, of)
                 );
             }
             TypeKind::Floating { range } => {
-                let _ = write!(text, " range {}", bounds(range, real));
+                let _ = write!(text, " range {}", self.bounds(range, real));
             }
             TypeKind::Array { indexes, element } => {
                 let list: Vec<String> = indexes
@@ -519,7 +530,9 @@ impl Text<'_> {
                         let of = |v: &i64| scalar(self.entry(i.ty), *v);
                         let range = match &i.range {
                             IndexRange::Static(r) => format!("range {}", static_range(r, of)),
-                            IndexRange::Dynamic(r) => format!("range {}", dynamic(r)),
+                            IndexRange::Dynamic(r) => {
+                                format!("range {}", self.range(&Bounds::Dynamic(*r), None))
+                            }
                             IndexRange::Open => "range <>".into(),
                             IndexRange::Unknown(x) => format!("range {}", unknown(*x)),
                         };
@@ -544,6 +557,13 @@ impl Text<'_> {
             TypeKind::Protected => text.push_str(" protected"),
         }
         text
+    }
+
+    fn bounds<T>(&self, b: &Bounds<T>, of: impl Fn(&T) -> String) -> String {
+        match b {
+            Bounds::Static(r) => static_range(r, of),
+            Bounds::Dynamic(r) => self.range(&Bounds::Dynamic(*r), None),
+        }
     }
 
     fn entry(&self, id: TypeId) -> &Type {
@@ -640,10 +660,6 @@ fn unknown(u: UnknownId) -> String {
     format!("unknown {}", u.0)
 }
 
-fn expr(e: ExprId) -> String {
-    format!("expression {}", e.0)
-}
-
 fn type_ref(t: &Known<TypeId>) -> String {
     match t {
         Known::Known(t) => format!("type {}", t.0),
@@ -662,33 +678,6 @@ fn static_range<T>(r: &Range<T>, of: impl Fn(&T) -> String) -> String {
         direction(r.direction),
         of(&r.right)
     )
-}
-
-fn dynamic(r: &DynamicRange) -> String {
-    match r {
-        DynamicRange::Bounds {
-            left,
-            direction: d,
-            right,
-        } => format!("{} {} {}", expr(*left), direction(*d), expr(*right)),
-        DynamicRange::Attribute {
-            prefix,
-            dimension,
-            reverse,
-        } => format!(
-            "{}'{}({})",
-            expr(*prefix),
-            if *reverse { "reverse_range" } else { "range" },
-            dimension + 1
-        ),
-    }
-}
-
-fn bounds<T>(b: &Bounds<T>, of: impl Fn(&T) -> String) -> String {
-    match b {
-        Bounds::Static(r) => static_range(r, of),
-        Bounds::Dynamic(r) => dynamic(r),
-    }
 }
 
 /// A scalar of type `t`: the literal of an enumeration value, a physical

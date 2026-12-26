@@ -381,6 +381,9 @@ pub(crate) struct Ev<'a> {
     /// For the checks of statements, which read the declarations that wait
     /// for a conditional elaboration as if elaborated (`stmts.rs`).
     pub(super) open: Option<Box<super::stmts::Open<'a>>>,
+    /// The instance of the subprogram body the evaluator is of, for the
+    /// design stage, which names types and declarations as it has them.
+    pub(crate) seen: Option<Rc<ty::Subst<'a>>>,
 }
 
 fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
@@ -433,6 +436,7 @@ impl<'a> Ev<'a> {
             early: None,
             given: Vec::new(),
             open: None,
+            seen: None,
         }
     }
 

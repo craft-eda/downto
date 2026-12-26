@@ -423,7 +423,7 @@ impl Instances {
                     let info = instance_info(db, project, s.clone());
                     // One declared in an uninstantiated package is
                     // elaborated with the instances of that package.
-                    if !in_uninstantiated(db, project, &s) {
+                    if !matches!(&s, Container::Decl(k) if in_uninstantiated(db, project, k)) {
                         todo.push(Step::Leave(s));
                     }
                     todo.push(Step::Arena(arena));
@@ -605,12 +605,9 @@ fn library_sites(db: &dyn Db, project: Project) -> Vec<Container> {
     out
 }
 
-/// Whether the instance `site` is declared in an uninstantiated package and
-/// seen through no instance of it.
-fn in_uninstantiated(db: &dyn Db, project: Project, site: &Container) -> bool {
-    let Container::Decl(k) = site else {
-        return false;
-    };
+/// Whether the declaration `k` is in an uninstantiated package and seen
+/// through no instance of it.
+pub(crate) fn in_uninstantiated(db: &dyn Db, project: Project, k: &DeclKey) -> bool {
     let (file, ast, key) = crate::infer::split(k.arena);
     k.instance.is_none()
         && (super::packages::generic_unit(db, project, k.arena.unit())

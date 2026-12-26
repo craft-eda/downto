@@ -561,7 +561,7 @@ pub(crate) struct Contexts {
 }
 
 impl Contexts {
-    pub(super) fn get(&mut self, db: &dyn Db, project: Project, arena: Arena) -> Rc<Cx> {
+    pub(crate) fn get(&mut self, db: &dyn Db, project: Project, arena: Arena) -> Rc<Cx> {
         self.cxs
             .entry(arena)
             .or_insert_with(|| Rc::new(Cx::new(db, project, arena)))
@@ -1057,6 +1057,57 @@ impl Ev<'_> {
     /// How typing took expression `e`: as a value, a call, a conversion.
     pub(crate) fn fact_via(&self, e: ExprId) -> Option<Via> {
         self.fact(e).map(|t| t.via.clone())
+    }
+
+    /// [`Ev::type_of`] as the instance the body is of has the type.
+    pub(crate) fn seen_type(&self, e: ExprId) -> Option<crate::ty::Ty> {
+        let mut t = self.type_of(e)?;
+        if let Some(s) = &self.seen {
+            s.ty(&mut t);
+        }
+        Some(t)
+    }
+
+    /// [`Ev::denotes`] as the instance the body is of has the declaration.
+    pub(crate) fn seen_decl(&self, e: ExprId) -> Option<DeclKey> {
+        let mut k = self.denotes(e)?;
+        if let Some(s) = &self.seen {
+            s.key(&mut k);
+        }
+        Some(k)
+    }
+
+    /// [`Ev::fact_via`] as the instance the body is of has the subprogram.
+    pub(crate) fn seen_via(&self, e: ExprId) -> Option<Via> {
+        let mut v = self.fact_via(e)?;
+        if let (Some(s), Via::Overload(o)) = (&self.seen, &mut v) {
+            s.overload(o);
+        }
+        Some(v)
+    }
+
+    /// The declarations of the evaluator's own arena with what they are
+    /// here, but those without a value.
+    pub(crate) fn declared(&mut self) -> Vec<(DeclKey, DeclVal)> {
+        let mut out = Vec::new();
+        for i in 0..self.decl_count() {
+            let Some(k) = self.root_cx.table_key(DeclId(i as u32)) else {
+                continue;
+            };
+            let v = self.decl_val(&k);
+            if !matches!(v, DeclVal::None | DeclVal::Deferred(_)) {
+                out.push((k, v));
+            }
+        }
+        self.take_issues();
+        out
+    }
+
+    /// Evaluate every declaration of the arena anew, as those of a
+    /// subprogram body are for each call (LRM 14.6).
+    pub(crate) fn forget_all(&mut self) {
+        let all: Vec<DeclId> = (0..self.decl_count()).map(|i| DeclId(i as u32)).collect();
+        self.forget(&all);
     }
 }
 

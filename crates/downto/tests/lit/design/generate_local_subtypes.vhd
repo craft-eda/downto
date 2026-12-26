@@ -11,9 +11,10 @@
 -- CHECK-NEXT: type 3: natural = std.standard.integer range 0 to 2147483647
 -- CHECK-NEXT: type 4: t = std.standard.bit_vector array (type 3 range 1 downto 0) of type 0
 -- CHECK-NEXT: type 5: small = std.standard.integer range 0 to 1
--- CHECK-NEXT: type 6: t = std.standard.bit_vector array (type 3 range 2 downto 0) of type 0
--- CHECK-NEXT: type 7: small = std.standard.integer range 0 to 2
--- CHECK-NEXT: unknown 0: subprogram f: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: subprogram f is not lowered (in work.top(rtl))
+-- CHECK-NEXT: type 6: std.standard.bit_vector array (type 3 range 1 downto 0) of type 0
+-- CHECK-NEXT: type 7: t = std.standard.bit_vector array (type 3 range 2 downto 0) of type 0
+-- CHECK-NEXT: type 8: small = std.standard.integer range 0 to 2
+-- CHECK-NEXT: type 9: std.standard.bit_vector array (type 3 range 2 downto 0) of type 0
 -- CHECK-NEXT: port a : in type 0, unresolved at
 -- CHECK-NEXT: port n : in type 1, unresolved at
 -- CHECK-NEXT: block 1 g in 0: for generate, i : type 2 = 1 at
@@ -22,12 +23,12 @@
 -- CHECK-NEXT: signal m : type 5, unresolved at
 -- CHECK-NEXT: signal l : type 1, unresolved at
 -- CHECK-NEXT: block 2 g in 0: for generate, i : type 2 = 2 at
--- CHECK-NEXT: signal s : type 6, unresolved at
--- CHECK-NEXT: signal u : type 6, unresolved at
--- CHECK-NEXT: signal m : type 7, unresolved at
+-- CHECK-NEXT: signal s : type 7, unresolved at
+-- CHECK-NEXT: signal u : type 7, unresolved at
+-- CHECK-NEXT: signal m : type 8, unresolved at
 -- CHECK-NEXT: signal l : type 1, unresolved at
 -- CHECK-NEXT: process in block 1: assignment on a at
--- CHECK-NEXT: s <= unknown 0(a) : type 4
+-- CHECK-NEXT: s <= subprogram 0(a) : type 4
 -- CHECK-NEXT: process in block 1: assignment on s at
 -- CHECK-NEXT: u <= type 4'(s) : type 4
 -- CHECK-NEXT: process in block 1: assignment on n at
@@ -35,14 +36,19 @@
 -- CHECK-NEXT: process in block 1: assignment on n at
 -- CHECK-NEXT: l <= type 5'pos(n) : type 2
 -- CHECK-NEXT: process in block 2: assignment on a at
--- CHECK-NEXT: s <= unknown 0(a) : type 6
+-- CHECK-NEXT: s <= subprogram 1(a) : type 7
 -- CHECK-NEXT: process in block 2: assignment on s at
--- CHECK-NEXT: u <= type 6'(s) : type 6
+-- CHECK-NEXT: u <= type 7'(s) : type 7
 -- CHECK-NEXT: process in block 2: assignment on n at
--- CHECK-NEXT: m <= type 7'(n) : type 7
+-- CHECK-NEXT: m <= type 8'(n) : type 8
 -- CHECK-NEXT: process in block 2: assignment on n at
--- CHECK-NEXT: l <= type 7'pos(n) : type 2
--- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0600]: subprogram f is not lowered (in work.top(rtl))
+-- CHECK-NEXT: l <= type 8'pos(n) : type 2
+-- CHECK-NEXT: subprogram 0: function work.top(rtl).g.f[std.standard.bit return std.standard.bit_vector] return type 4 in block 1 at
+-- CHECK-NEXT: parameter x : constant in type 0 at
+-- CHECK-NEXT: return value (others => x) : type 6
+-- CHECK-NEXT: subprogram 1: function work.top(rtl).g.f[std.standard.bit return std.standard.bit_vector] return type 7 in block 2 at
+-- CHECK-NEXT: parameter x : constant in type 0 at
+-- CHECK-NEXT: return value (others => x) : type 9
 -- FILE: t.vhd
 entity top is
   port (a : in bit; n : in integer);

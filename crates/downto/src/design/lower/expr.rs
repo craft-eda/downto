@@ -3,6 +3,7 @@
 //! operands. A stack of its own holds what is left to do, so the native
 //! stack does not grow with the expression.
 use super::actual::Named;
+use super::stmt::Repeated;
 use super::*;
 use crate::hir::{Actual as HirActual, Assoc, Choice as HirChoice, Expr as HirExpr, ExprId as Hir};
 use crate::infer::{Classes, StaticClass, Via};
@@ -33,7 +34,8 @@ const SIGNAL_ATTRIBUTES: [&str; 11] = [
 ];
 
 /// The predefined attributes of an array that are values (LRM 16.2.3).
-const ARRAY_ATTRIBUTES: [&str; 6] = ["left", "right", "high", "low", "length", "ascending"];
+pub(super) const ARRAY_ATTRIBUTES: [&str; 6] =
+    ["left", "right", "high", "low", "length", "ascending"];
 
 /// The predefined functions of a scalar type (LRM 16.2.2).
 const TYPE_FUNCTIONS: [&str; 8] = [
@@ -86,12 +88,15 @@ enum Task {
     Part(Frame, Arena, Hir, u8),
     /// The same once its index values or bounds are there.
     Indexed(Frame, usize),
-    Sliced(Frame, Direction),
+    Sliced(Frame, Pick),
     /// The alias of the name before it.
     View(Frame, DeclKey),
     Call(Frame, Box<Called>),
     Convert(Frame, Box<(Sub, Subtype)>),
     Qualify(Frame, Box<(Sub, Subtype)>),
+    /// A conversion or qualification with a subtype of a callee that is known
+    /// when it is called, and which of them it is.
+    To(Frame, TypeId, bool),
     Attribute(Frame, Name, bool, Ty),
     /// An attribute that is a function of a type, and its result.
     Function(Frame, TypeId, Name, Ty),
@@ -150,6 +155,9 @@ enum Pick {
     Known(Choice),
     Expr,
     Range(Direction),
+    /// The range of an array that has none before the design runs: its
+    /// dimension and whether it is reversed.
+    Attribute(u32, bool),
 }
 
 /// How an operator takes its index range from its operands (LRM 9.2).
@@ -228,9 +236,18 @@ impl<'a> Build<'a> {
     /// The choice `x` of a case statement or selected assignment, which is
     /// static (LRM 10.9).
     pub(super) fn case_choice(&mut self, arena: Arena, x: Hir) -> R<Result<Choice, Stop>> {
-        Ok(match self.choice(arena, x, 0, &mut Vec::new())? {
-            Ok(Pick::Known(c)) => Ok(c),
-            Ok(_) => Err(Stop::NotStatic(Why::Object)),
+        let ev = self.replay()?.ev(arena);
+        let found = ev.generate_choice(x);
+        ev.take_issues();
+        Ok(match found {
+            Ok(eval::GenChoice::Value(v)) => match value(&v) {
+                Some(v) => Ok(Choice::Value(v)),
+                None => Err(Stop::NotStatic(Why::Unsupported)),
+            },
+            Ok(eval::GenChoice::Range(r)) => match r.bounds() {
+                Some(b) => Ok(Choice::Range(range(&b))),
+                None => Err(Stop::NotStatic(Why::Typing)),
+            },
             Err(stop) => Err(stop),
         })
     }
@@ -241,8 +258,7 @@ impl<'a> Build<'a> {
         let Some(o) = self.conditions(arena).get(&x).cloned() else {
             return Ok(None);
         };
-        let class = self.class(arena, x);
-        if class != StaticClass::None
+        if self.can_know(arena, x)?
             && let Overload::Implicit(t, i) = &o
         {
             let ops = ty::implicit_ops(self.db, self.project, t);
@@ -413,22 +429,31 @@ impl<'a> Build<'a> {
                 self.done(t, ty, kind, f.span);
                 Ok(())
             }
-            Task::Sliced(f, direction) => {
-                let right = self.operand(t)?.expr;
-                let left = self.operand(t)?.expr;
+            Task::Sliced(f, pick) => {
+                let range = match pick {
+                    Pick::Attribute(dimension, reverse) => DynamicRange::Attribute {
+                        prefix: self.operand(t)?.expr,
+                        dimension,
+                        reverse,
+                    },
+                    Pick::Range(direction) => {
+                        let right = self.operand(t)?.expr;
+                        DynamicRange::Bounds {
+                            left: self.operand(t)?.expr,
+                            direction,
+                            right,
+                        }
+                    }
+                    _ => return broken(format!("{} is a slice without a range", t.what)),
+                };
                 let prefix = self.operand(t)?;
                 let Known::Known(p) = prefix.ty else {
                     return broken(format!("{} is a slice of no array", t.what));
                 };
                 let ty = Known::Known(self.ranged(p, IndexRange::Open));
-                let range = Bounds::Dynamic(DynamicRange::Bounds {
-                    left,
-                    direction,
-                    right,
-                });
                 let kind = ExprKind::Slice {
                     prefix: prefix.expr,
-                    range,
+                    range: Bounds::Dynamic(range),
                 };
                 self.done(t, ty, kind, f.span);
                 Ok(())
@@ -461,12 +486,21 @@ impl<'a> Build<'a> {
                 let n = self.operand(t)?;
                 let ty = match (closed(&m.0), n.ty) {
                     (false, Known::Known(p)) => {
-                        let same = self.types[p.index()].clone();
-                        Known::Known(self.intern(Type { mark: None, ..same }))
+                        let same = self.opened(p);
+                        Known::Known(self.intern(same))
                     }
                     _ => self.shown(&m.0, &m.1, t.what, f.span)?,
                 };
                 self.done(t, ty, ExprKind::Qualify(n.expr), f.span);
+                Ok(())
+            }
+            Task::To(f, to, qualified) => {
+                let x = self.operand(t)?.expr;
+                let kind = match qualified {
+                    true => ExprKind::Qualify(x),
+                    false => ExprKind::Convert(x),
+                };
+                self.done(t, Known::Known(to), kind, f.span);
                 Ok(())
             }
             Task::Attribute(f, attribute, argued, ty) => {
@@ -511,6 +545,10 @@ impl<'a> Build<'a> {
     /// Whether elaboration stopped at the alias `key` of the architecture or
     /// entity, which then views no object.
     fn failed_alias(&mut self, key: &DeclKey) -> R<bool> {
+        // In a callee the view can be known only when it is called.
+        if self.is_inside() {
+            return Ok(false);
+        }
         let arena = self.statement_arena();
         let ev = self.replay()?.ev(arena);
         Ok(ev.env_alias(key).is_none()
@@ -552,7 +590,7 @@ impl<'a> Build<'a> {
             x = y;
             expr = ev.expr_of(x);
         }
-        let (ty, via) = (ev.type_of(x), ev.fact_via(x));
+        let (ty, via) = (ev.seen_type(x), ev.seen_via(x));
         let before = self.frame(t, t.near, root.is_some());
         let span = match root {
             Some(s) => s,
@@ -586,7 +624,7 @@ impl<'a> Build<'a> {
         if root.is_none()
             && (leaf || tries < TRIES)
             && !self.whole_constant(arena, x)?
-            && self.class(arena, x) != StaticClass::None
+            && self.can_know(arena, x)?
         {
             match self.known(arena, x, hint.as_ref())? {
                 Ok((v, s)) => {
@@ -638,6 +676,10 @@ impl<'a> Build<'a> {
                         t.todo.push(Task::Convert(f, Box::new(m)));
                         t.todo.push(inner(arena, operand, None, tries));
                     }
+                    Err(_) if let Some(to) = self.dynamic_mark(arena, prefix)? => {
+                        t.todo.push(Task::To(f, to, false));
+                        t.todo.push(inner(arena, operand, None, tries));
+                    }
                     Err(stop) => {
                         let gap = self.read(arena, prefix, stop, None);
                         self.stop(t, f, gap);
@@ -649,6 +691,10 @@ impl<'a> Build<'a> {
                     let hint = Some(m.0.clone());
                     t.todo.push(Task::Qualify(f, Box::new(m)));
                     t.todo.push(inner(arena, operand, hint, tries));
+                }
+                Err(_) if let Some(to) = self.dynamic_mark(arena, mark)? => {
+                    t.todo.push(Task::To(f, to, true));
+                    t.todo.push(inner(arena, operand, None, tries));
                 }
                 Err(stop) => {
                     let gap = self.read(arena, mark, stop, None);
@@ -705,10 +751,10 @@ impl<'a> Build<'a> {
     fn whole_constant(&mut self, arena: Arena, x: Hir) -> R<bool> {
         let (db, project) = (self.db, self.project);
         let ev = self.replay()?.ev(arena);
-        if ev.fact_via(x) != Some(Via::Value) {
+        if ev.seen_via(x) != Some(Via::Value) {
             return Ok(false);
         }
-        let constant = ev.denotes(x).is_some_and(|k| {
+        let constant = ev.seen_decl(x).is_some_and(|k| {
             matches!(
                 ty::decl_kind(db, &k),
                 Some(
@@ -721,7 +767,7 @@ impl<'a> Build<'a> {
             )
         });
         Ok(constant
-            && ev.type_of(x).is_some_and(|t| {
+            && ev.seen_type(x).is_some_and(|t| {
                 matches!(
                     ty::type_def(db, project, &t).map(|d| d.kind),
                     Some(ty::TypeKind::Array { .. } | ty::TypeKind::Record { .. })
@@ -741,7 +787,7 @@ impl<'a> Build<'a> {
     ) -> R<Result<(Value, Option<Sub>), Stop>> {
         let ev = self.replay()?.ev(arena);
         let found = (|| {
-            let first = match ev.type_of(x) {
+            let first = match ev.seen_type(x) {
                 Some(t) => ev.first_subtype(&t)?,
                 None => return Err(Stop::NotStatic(Why::Typing)),
             };
@@ -765,7 +811,13 @@ impl<'a> Build<'a> {
 
     /// The entry of the subtype of an expression: an index range that only
     /// its value gives is open.
-    fn shown(&mut self, s: &Sub, d: &Subtype, what: &str, span: SpanId) -> R<Known<TypeId>> {
+    pub(super) fn shown(
+        &mut self,
+        s: &Sub,
+        d: &Subtype,
+        what: &str,
+        span: SpanId,
+    ) -> R<Known<TypeId>> {
         let mut holder = Holder::new(what, span);
         holder.free = true;
         self.subtype(s, d, &mut holder)
@@ -777,7 +829,7 @@ impl<'a> Build<'a> {
     }
 
     /// The entry of the subtype `d`, a type or type mark.
-    fn marked(&mut self, d: &Subtype, what: &str, span: SpanId) -> R<Known<TypeId>> {
+    pub(super) fn marked(&mut self, d: &Subtype, what: &str, span: SpanId) -> R<Known<TypeId>> {
         let scope = self.scope.as_ref().map_or(0, |s| Arc::as_ptr(s) as usize);
         let key = (scope, d.clone());
         let library = match (&d.mark, &d.base) {
@@ -794,6 +846,12 @@ impl<'a> Build<'a> {
         let known = self.unknowns.len();
         let ty = match self.sub_of(d)? {
             Ok(s) => self.shown(&s, d, what, span)?,
+            Err(_) if (d.mark.as_ref()).is_some_and(|k| self.dynamics.contains_key(k)) => {
+                match d.mark.as_ref().and_then(|k| self.dynamics.get(k)) {
+                    Some(t) => return Ok(Known::Known(*t)),
+                    None => return broken("a subtype has no entry"),
+                }
+            }
             Err(stop) => {
                 let gap = match (&d.mark, &d.base) {
                     (Some(k), _) | (None, Ty::Decl(k)) => self.stopped(k, stop, false),
@@ -817,7 +875,7 @@ impl<'a> Build<'a> {
     }
 
     /// The evaluated subtype `d`, a type or type mark.
-    fn sub_of(&mut self, d: &Subtype) -> R<Result<Sub, Stop>> {
+    pub(super) fn sub_of(&mut self, d: &Subtype) -> R<Result<Sub, Stop>> {
         let arena = self.statement_arena();
         let ev = self.replay()?.ev(arena);
         let sub = match &d.mark {
@@ -835,17 +893,17 @@ impl<'a> Build<'a> {
     /// The subtype the type mark `m` denotes, evaluated and as typing has
     /// it.
     #[allow(clippy::type_complexity)]
-    fn mark_of(&mut self, arena: Arena, m: Hir) -> R<Result<(Sub, Subtype), Stop>> {
-        let (db, project) = (self.db, self.project);
+    pub(super) fn mark_of(&mut self, arena: Arena, m: Hir) -> R<Result<(Sub, Subtype), Stop>> {
         let ev = self.replay()?.ev(arena);
         let sub = ev.indication(m);
         ev.take_issues();
+        let named = ev.seen_decl(m);
         let sub = match sub {
             Ok(s) => s,
             Err(stop) => return Ok(Err(stop)),
         };
-        let d = match ev.denotes(m) {
-            Some(k) => match ty::decl_type(db, project, &k) {
+        let d = match named {
+            Some(k) => match self.decl_type(&k) {
                 DeclTy::Type(_) => Subtype {
                     mark: Some(k.clone()),
                     ..Subtype::of(Ty::Decl(k))
@@ -861,6 +919,13 @@ impl<'a> Build<'a> {
             None => Subtype::of(sub.ty().clone()),
         };
         Ok(Ok((sub, d)))
+    }
+
+    /// The entry of the subtype that `m` denotes, where it is declared in a
+    /// callee and known only when that is called.
+    fn dynamic_mark(&mut self, arena: Arena, m: Hir) -> R<Option<TypeId>> {
+        let named = self.replay()?.ev(arena).seen_decl(m);
+        Ok(named.and_then(|k| self.dynamics.get(&k).copied()))
     }
 
     /// The array subtype `t` with another range of its first index.
@@ -887,6 +952,13 @@ impl<'a> Build<'a> {
             }
             _ => return t,
         }
+        self.drop_last(before, t);
+        self.intern(ty)
+    }
+
+    /// Take out the entry `t` if it came last and after `before`: what it was
+    /// made for has another in its place.
+    pub(super) fn drop_last(&mut self, before: &Mark, t: TypeId) {
         if t.index() >= before.types && t.index() + 1 == self.types.len() {
             self.differ.clear();
             if let Some(old) = self.types.pop() {
@@ -908,7 +980,6 @@ impl<'a> Build<'a> {
                 self.kept.pop();
             }
         }
-        self.intern(ty)
     }
 
     /// The range of the first index of an array subtype.
@@ -962,9 +1033,9 @@ impl<'a> Build<'a> {
         let (root, links) = loop {
             let ev = self.replay()?.ev(arena);
             let (root, links) = ev.parts(x);
-            let key = match ev.fact_via(root) {
+            let key = match ev.seen_via(root) {
                 Some(Via::Value) if !matches!(ev.expr_of(root), HirExpr::External { .. }) => {
-                    ev.denotes(root)
+                    ev.seen_decl(root)
                 }
                 _ => None,
             };
@@ -1052,7 +1123,7 @@ impl<'a> Build<'a> {
                 _ => None,
             })
             .collect();
-        let via = ev.fact_via(l);
+        let via = ev.seen_via(l);
         // Evaluation of one that has no value could copy a large constant.
         let fixed: Vec<bool> = args
             .iter()
@@ -1106,36 +1177,49 @@ impl<'a> Build<'a> {
                     ));
                 };
                 let bounds = match fixed.as_slice() {
-                    [true] => ev.discrete_range(*x).map(|_| ()),
+                    [true] => ev.discrete_range(*x).and_then(|s| {
+                        let bounds = s.range.bounds().map(|_| ());
+                        bounds.ok_or(Stop::NotStatic(Why::Typing))
+                    }),
                     _ => Err(Stop::NotStatic(Why::Object)),
                 };
                 let written = ev.expr_of(*x);
                 ev.take_issues();
-                match (bounds, written) {
-                    // Also with the attribute of an array of an open index
-                    // range as a bound.
-                    (
-                        Err(stop),
-                        HirExpr::Range {
-                            left,
-                            direction,
-                            right,
-                        },
-                    ) if self.class(arena, left) == StaticClass::None
-                        || self.class(arena, right) == StaticClass::None
-                        || (self.running
-                            && matches!(
-                                stop,
-                                Stop::NotStatic(Why::Attribute | Why::Unsupported)
-                            )) =>
-                    {
-                        let direction = match direction {
-                            hir::Direction::To => Direction::To,
-                            hir::Direction::Downto => Direction::Downto,
-                        };
-                        t.todo.push(Task::Sliced(f, direction));
+                let moving = match written {
+                    HirExpr::Range { left, right, .. } => {
+                        !self.can_know(arena, left)? || !self.can_know(arena, right)?
+                    }
+                    _ => false,
+                };
+                // Also with the attribute of an array of an open index range
+                // as a bound or as the range.
+                let runs = match bounds {
+                    Ok(()) => false,
+                    Err(Stop::NotStatic(Why::Attribute | Why::Unsupported | Why::Subprogram)) => {
+                        self.running
+                    }
+                    Err(Stop::NotStatic(Why::Typing)) => self.is_inside(),
+                    Err(stop) => self.no_value(stop).is_some(),
+                };
+                let range = match moving || runs {
+                    true => self.loop_range(arena, *x)?.ok(),
+                    false => None,
+                };
+                match range {
+                    Some(Repeated::Bounds(left, direction, right)) => {
+                        t.todo.push(Task::Sliced(f, Pick::Range(direction)));
                         t.todo.push(inner(arena, right, None, tries));
                         t.todo.push(inner(arena, left, None, tries));
+                        Ok(())
+                    }
+                    Some(Repeated::Attribute {
+                        prefix,
+                        dimension,
+                        reverse,
+                    }) => {
+                        let pick = Pick::Attribute(dimension, reverse);
+                        t.todo.push(Task::Sliced(f, pick));
+                        t.todo.push(inner(arena, prefix, None, tries));
                         Ok(())
                     }
                     _ => self.fixed(t, f, arena, l),
@@ -1157,7 +1241,7 @@ impl<'a> Build<'a> {
                 _ => break,
             };
             let ev = self.replay()?.ev(arena);
-            let via = ev.fact_via(l);
+            let via = ev.seen_via(l);
             let args = match ev.expr_of(l) {
                 HirExpr::Apply { args, .. } => args,
                 _ => Vec::new(),
@@ -1186,10 +1270,9 @@ impl<'a> Build<'a> {
         let ev = self.replay()?.ev(arena);
         Ok(match (ev.is_typed(x), ev.expr_of(x)) {
             (_, HirExpr::Range { left, right, .. }) => {
-                self.class(arena, left) != StaticClass::None
-                    && self.class(arena, right) != StaticClass::None
+                self.can_know(arena, left)? && self.can_know(arena, right)?
             }
-            (true, _) => self.class(arena, x) != StaticClass::None,
+            (true, _) => self.can_know(arena, x)?,
             (false, _) => true,
         })
     }
@@ -1228,7 +1311,7 @@ impl<'a> Build<'a> {
         let HirExpr::Selected { prefix, .. } = ev.expr_of(x) else {
             return Ok(None);
         };
-        let ty = ev.type_of(prefix);
+        let ty = ev.seen_type(prefix);
         Ok(ty
             .and_then(|t| self.definition(&t))
             .filter(|d| matches!(d, ty::TypeKind::Protected))
@@ -1333,7 +1416,7 @@ impl<'a> Build<'a> {
         let (db, project) = (self.db, self.project);
         let mut key = k.clone();
         let profile = loop {
-            match ty::decl_type(db, project, &key) {
+            match self.decl_type(&key) {
                 DeclTy::Subprogram(p) => break p,
                 // An alias stands after what it names.
                 DeclTy::Alias(AliasTy::Subprogram { target, .. }) => match target {
@@ -1492,7 +1575,7 @@ impl<'a> Build<'a> {
             Some(r) => Some(self.result(&c, r, &operands, t.what, f.span)?),
             None => None,
         };
-        let callee = self.callee(&c.callee, f.span)?;
+        let callee = self.callee(&c, &operands, f.span)?;
         let call = Call {
             callee,
             object,
@@ -1529,8 +1612,8 @@ impl<'a> Build<'a> {
             let mut both = operands.iter().zip(&c.params);
             let of = both.find(|(n, p)| **p == result.base && self.array_type(&n.ty).is_some());
             if let Some((_, Known::Known(o))) = of.map(|(n, p)| (p, n.ty)) {
-                let same = self.types[o.index()].clone();
-                return Ok(Known::Known(self.intern(Type { mark: None, ..same })));
+                let same = self.opened(o);
+                return Ok(Known::Known(self.intern(same)));
             }
         }
         let before = self.mark();
@@ -1567,8 +1650,8 @@ impl<'a> Build<'a> {
     }
 
     /// What a call of `s` calls (DS-11).
-    fn callee(&mut self, s: &SubActual, span: SpanId) -> R<Callee> {
-        let k = match s {
+    fn callee(&mut self, c: &Called, operands: &[Named], span: SpanId) -> R<Callee> {
+        let k = match &c.callee {
             SubActual::Predefined { name, params, .. } => {
                 return Ok(Callee::Operation(operation(name, *params)));
             }
@@ -1585,21 +1668,13 @@ impl<'a> Build<'a> {
             }
             None => {}
         }
-        // One reason for each subprogram.
-        if let Some(&u) = self.callees.get(k) {
-            return Ok(Callee::Unknown(u));
-        }
-        let gap = Gap::Unsupported("is not lowered");
-        let u = self.unknown(gap, format!("subprogram {}", k.name), span);
-        self.callees.insert(k.clone(), u);
-        self.log.push(Logged::Callee(k.clone()));
-        Ok(Callee::Unknown(u))
+        self.declared_callee(k, &c.given, operands, span)
     }
 
     /// `ieee` for a declaration of a bundled package of that library, also
     /// one of an instance made there, and `std.standard` for one of that
     /// package.
-    fn library_of(&self, k: &DeclKey) -> Option<&'static str> {
+    pub(super) fn library_of(&self, k: &DeclKey) -> Option<&'static str> {
         let mut k = k;
         loop {
             let unit = k.arena.unit();
@@ -1682,6 +1757,7 @@ impl<'a> Build<'a> {
         let related = of(a).base == of(b).base || (integers(a) && integers(b));
         let range = match a.range {
             IndexRange::Static(r) if !related => self.counted(&d.base, None, length(&r))?,
+            IndexRange::Dynamic(_) => IndexRange::Open,
             r => r,
         };
         Ok(Known::Known(self.replaced(&before, to, range)))
@@ -1704,7 +1780,7 @@ impl<'a> Build<'a> {
         };
         let word = name.as_str();
         let object = ev.is_typed(prefix);
-        let user = ev.denotes(x).is_some();
+        let user = ev.seen_decl(x).is_some();
         let known = !user
             && object
             && (SIGNAL_ATTRIBUTES.contains(&word) || ARRAY_ATTRIBUTES.contains(&word));
@@ -1842,7 +1918,8 @@ impl<'a> Build<'a> {
                 }
             }
             let ev = self.replay()?.ev(arena);
-            let several = matches!(sub, Sub::Array(_)) && ev.type_of(a.value).as_ref() == Some(&ty);
+            let several =
+                matches!(sub, Sub::Array(_)) && ev.seen_type(a.value).as_ref() == Some(&ty);
             let hint = match &sub {
                 Sub::Array(s) => (!several).then(|| s.element.clone()),
                 Sub::Record(r) => r.fields.get(field as usize).map(|(_, s)| s.clone()),
@@ -1872,49 +1949,41 @@ impl<'a> Build<'a> {
         tries: u8,
         tasks: &mut Vec<Task>,
     ) -> R<Result<Pick, Stop>> {
-        let ev = self.replay()?.ev(arena);
-        let found = ev.generate_choice(x);
-        let written = ev.expr_of(x);
-        ev.take_issues();
-        let stop = match found {
-            Ok(eval::GenChoice::Value(v)) => match value(&v) {
-                Some(v) => return Ok(Ok(Pick::Known(Choice::Value(v)))),
-                None => Stop::NotStatic(Why::Unsupported),
-            },
-            Ok(eval::GenChoice::Range(r)) => match r.bounds() {
-                Some(b) => return Ok(Ok(Pick::Known(Choice::Range(range(&b))))),
-                None => Stop::NotStatic(Why::Typing),
-            },
+        let stop = match self.case_choice(arena, x)? {
+            Ok(c) => return Ok(Ok(Pick::Known(c))),
             Err(stop) => stop,
         };
-        if stop != Stop::NotStatic(Why::Object) {
+        if !self.runs(arena, x, stop)? {
             return Ok(Err(stop));
         }
-        Ok(Ok(match written {
-            HirExpr::Range {
-                left,
-                direction,
-                right,
-            } => {
+        Ok(match self.loop_range(arena, x)? {
+            Ok(Repeated::Static(r, _)) => Ok(Pick::Known(Choice::Range(r))),
+            Ok(Repeated::Bounds(left, direction, right)) => {
                 tasks.push(inner(arena, left, None, tries));
                 tasks.push(inner(arena, right, None, tries));
-                Pick::Range(match direction {
-                    hir::Direction::To => Direction::To,
-                    hir::Direction::Downto => Direction::Downto,
-                })
+                Ok(Pick::Range(direction))
             }
-            _ => {
+            Ok(Repeated::Attribute {
+                prefix,
+                dimension,
+                reverse,
+            }) => {
+                tasks.push(inner(arena, prefix, None, tries));
+                Ok(Pick::Attribute(dimension, reverse))
+            }
+            Err(_) if self.replay()?.ev(arena).is_typed(x) => {
                 tasks.push(inner(arena, x, None, tries));
-                Pick::Expr
+                Ok(Pick::Expr)
             }
-        }))
+            Err(stop) => Err(stop),
+        })
     }
 
     /// The aggregate whose choices and values are the last expressions.
     fn listed(&mut self, t: &mut Tree<'_>, f: Frame, l: Listed) -> R<()> {
         let of = |c: &Pick| match c {
             Pick::Known(_) => 0,
-            Pick::Expr => 1,
+            Pick::Expr | Pick::Attribute(..) => 1,
             Pick::Range(_) => 2,
         };
         let choices: usize = l.parts.iter().flat_map(|p| &p.choices).map(of).sum();
@@ -1938,6 +2007,13 @@ impl<'a> Build<'a> {
                 let c = match c {
                     Pick::Known(c) => c,
                     Pick::Expr => Choice::Expr(next()?.expr),
+                    Pick::Attribute(dimension, reverse) => {
+                        Choice::Dynamic(DynamicRange::Attribute {
+                            prefix: next()?.expr,
+                            dimension,
+                            reverse,
+                        })
+                    }
                     Pick::Range(direction) => Choice::Dynamic(DynamicRange::Bounds {
                         left: next()?.expr,
                         direction,
