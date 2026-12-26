@@ -412,12 +412,19 @@ impl Env {
 /// interface object takes the ranges its declaration leaves undefined
 /// from its actual (LRM 5.3.2.2 e 1 and e 3), and how an alias with a
 /// subtype indication views its object (6.6.2 c 2).
-pub(crate) fn fill(view: &Sub, object: &Sub) -> Sub {
-    filled(view, object, &mut FastMap::default())
+pub(crate) fn fill(db: &dyn Db, view: &Sub, object: &Sub) -> Sub {
+    let mut known = FastMap::default();
+    let out = filled(view, object, &mut known);
+    db.note_steps("filled subtype", 1 + known.len());
+    out
 }
 
 /// [`fill`], with the result for each pair of subtypes met.
 fn filled(view: &Sub, object: &Sub, known: &mut FastMap<(usize, usize), Sub>) -> Sub {
+    // The object leaves open what the view does.
+    if view.address() == object.address() {
+        return view.clone();
+    }
     let pair = Pairs::key(view, object);
     if let Some(s) = pair.and_then(|p| known.get(&p)) {
         return s.clone();
@@ -639,7 +646,7 @@ impl<'a> Ev<'a> {
         }
         Ok(Some(match view {
             Sub::Scalar(_) => view,
-            _ => fill(&view, &object),
+            _ => fill(self.db, &view, &object),
         }))
     }
 
@@ -721,7 +728,7 @@ impl<'a> Ev<'a> {
         let view = self.indication(subtype)?;
         Ok(match view {
             Sub::Scalar(_) => view,
-            _ => fill(&view, object),
+            _ => fill(self.db, &view, object),
         })
     }
 

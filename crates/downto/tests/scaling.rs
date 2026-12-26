@@ -1901,7 +1901,7 @@ fn configuration_specifications_find_their_labels_in_linear_work() {
         };
         for step in ["label search", "listed item"] {
             assert_linear(&format!("{what}, {step}"), 50, |n| {
-                run(n).get(step).copied().unwrap_or(0)
+                run(n).get(step).copied().expect("a counted step")
             });
         }
     }
@@ -1947,6 +1947,25 @@ fn records_of_a_generic_type_are_shared_by_nested_instances() {
         "{:?}",
         report.diagnostics
     );
+}
+
+/// A port of a generic type and its actual have the same subtype, which the
+/// checks of the association do not walk: not for the index ranges the port
+/// takes from the actual (LRM 5.3.2.2), nor for their matching elements
+/// (14.3.5).
+#[test]
+fn ports_of_a_generic_type_are_associated_in_linear_work() {
+    for step in ["filled subtype", "matched subtype"] {
+        assert_linear(step, 25, |n| {
+            let s = session(&[("t.vhd", "work", &records_of_a_generic_type(n, ""))]);
+            let report = s
+                .elab(&downto::api::ElabRequest::new("work", "top"))
+                .expect("root");
+            assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+            assert_eq!(report.metrics.instances, n + 2);
+            s.take_steps().get(step).copied().expect("a counted step")
+        });
+    }
 }
 
 /// The types dump finds the object of the alias of a slice from the name

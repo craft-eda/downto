@@ -20,6 +20,10 @@ impl<'a> Show<'a> {
         }
     }
 
+    pub(super) fn db(&self) -> &'a dyn Db {
+        self.printer.db
+    }
+
     pub(super) fn ty_name(ty: &Ty) -> String {
         match ty {
             Ty::Decl(k) => k.name.to_string(),

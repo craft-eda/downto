@@ -165,6 +165,11 @@ impl Pairs {
         (a.nests() && b.nests()).then(|| (a.address(), b.address()))
     }
 
+    /// How many pairs have been met.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
     /// Whether `a` and `b` have not been met together before.
     pub fn first(&mut self, a: &Sub, b: &Sub) -> bool {
         Self::key(a, b).is_none_or(|k| self.0.insert(k))
