@@ -23,8 +23,8 @@ Alternatives:
 Decision: the last.
 
 - `word` is an optional stage after `design`. It turns each process, and each concurrent statement by its equivalent process, into items: combinational assignments, edge-triggered registers with asynchronous sets and resets, level-sensitive latches and tri-state drivers. Instances and black boxes keep the form the design gives them, with their generic values.
-- **RTL is the baseline.** Each shape of RTL 6 is lowered, or its refusal is listed below as a departure. Each refusal says how RTL classifies the construct.
-- **Equality decides.** An item is defined by a process of fixed form, its *defining process* (WS-4). A source process may be replaced by items only if each signal has the same value in every simulation cycle, for all values of its type (WS-2). This also covers what RTL does not: the constructs of LRM listed in WS-5, and sources that have the effect of a supported shape in another form.
+- **RTL is the baseline.** Each shape of RTL 6 is lowered, or its refusal is a row of the table below or of the list of departures after it. Each refusal says how RTL classifies the construct.
+- **Equality decides.** An item is defined by a process of fixed form, its *defining process* (WS-4). A source process may be replaced by items only if each signal has the same value and the same events in every simulation cycle, for all values of its type (WS-2). Transactions that change no value are not compared, and where a design reads them, the drivers of that signal get no items. This also covers what RTL does not: the constructs of LRM listed in WS-5, and sources that have the effect of a supported shape in another form.
 - **Every cycle, not every time step.** A signal that is right only once all delta cycles are over can still be one cycle late against a clock that passes through an assignment, and the register behind it then stores another value. Equality at the end of a time step does not carry over from the parts to the whole; equality in every cycle does (LRM 14.7.5.3).
 - **What a process does decides, not how it is written.** The stage executes the statement list symbolically, once for a resumption without a clock edge and once for each edge. A reset tested before the edge or after it gives the same item.
 - **All nine values.** Expressions stay the typed expressions of the design, with the identity of each operation (DS-11), so metalogical values pass through an item as they do through the source.
@@ -41,17 +41,32 @@ Decision: the last.
 | `after` | Ignored (RTL 8.8.4.1, 8.9.5) | Delays the value (LRM 10.5.2.2) | Kept on the item | 3 |
 | Initial values of signals and variables | Ignored (RTL 8.4.3.1) | The value until the first assignment (LRM 6.4.2.3, 6.4.2.4) | Given on the item | 4 |
 | Assertions and reports | Ignored (RTL 8.8.2, 8.8.3, 8.9.4) | Assign no signal (LRM 10.3, 10.4) | No item, places listed | 5 |
-| A metalogical or `'Z'` choice in a case statement | Treated as absent (RTL 8.8.8), as in LRM 16.8.2.4.5 | Chosen when the selector has that value (LRM 10.9) | Kept | 6 |
+| A metalogical or `'Z'` choice in a case statement | Treated as absent (RTL 8.8.8), as in LRM 16.8.2.4.5 for metalogical values and, by way of LRM 16.8.2.4.10, for `'Z'` | Chosen when the selector has that value (LRM 10.9) | Kept | 6 |
 | `c'event and c = '1'` beside `rising_edge(c)` | The same rising edge (RTL 6.1.2.1) | Differ when the clock comes from or goes to a value other than `'0'` and `'1'` (LRM 16.2.4, 16.7) | Both are edges, and the item keeps the difference | 7 |
 | Several wait statements on one edge | Supported (RTL 6.1.3.4) | An exact form exists, with a stored position in the process | Refused in the first version | 8 |
-| The first run of a process whose wait statement comes last | Rewritten as if it waited first (RTL 6.1.3.2) | The statements run once at the start, without an edge (LRM 14.7.5.2) | Refused if that run has an effect no item has | 8 |
+| The first run of a process whose wait statement comes last | Treated as if the process waited first (RTL 6.1.3.2) | The statements run once at the start, without an edge (LRM 14.7.5.2) | Refused if that run has an effect no item has | 8 |
 | Timeout of a wait statement | Ignored (RTL 8.8.1) | Resumes the process (LRM 10.2) | Refused | 8 |
-| `'Z'` assigned under a clock edge | A note allows sequential elements on the inputs of the three-state driver (RTL 6.3.1) | One item with both, or a cycle too late | Refused in the first version | 9 |
+| `'Z'` assigned under a clock edge or in a latch | Models three-state logic; a note allows sequential elements on its inputs (RTL 6.3.1) | One item with both, or a cycle too late | Refused in the first version | 9 |
+| Two edges in one cycle, for one target | Excluded: the edges shall be mutually exclusive (RTL 6.1.3.3) | The text decides (LRM 10.5.2.2, 10.8) | Clock branches in the order that gives the same, and refused if none does | 15 |
+| An assignment of a signal to itself | As though absent (RTL 6.2.1.1) | Stores what the signal has, which other drivers can decide (LRM 14.7.3.3) | Kept as a store only where the value is that of the own driver | none |
 | Text between the comments that switch synthesis off and on | Ignored (RTL 7.2) | Part of the source: comments have no influence on execution (LRM 15.9) | Part of the source | 11 |
 | Resolution functions other than `resolved` | Ignored (RTL 8.2.4) | Give the value of the signal (LRM 14.7.3.2) | The signal is refused | none |
 | Guarded assignment to a signal that is not of kind `bus` or `register` | An error (RTL 6.3.2) | Legal, the driver keeps its value (LRM 11.6) | A latch or register | none |
 
-RTL is not of one mind about an assignment that reads its own target. RTL 8.9.5.1 and 8.9.5.2 do not support it in a concurrent assignment, while an example in RTL 6.2.1.2 uses it. The stage takes it as a value that is kept, which is exact and agrees with RTL 6.2.1.1.
+Further shapes of RTL 6 that are refused, each because no item is equal:
+
+- An asynchronous condition on a variable that the same process changes at the edge, so that it acts at whichever event on the clock comes next. The rules of RTL 6.1.3.1 do not exclude it. Reason `unsettled`.
+- A value assigned outside the edge branch from a stored variable together with a signal. RTL 6.1.3.1, example 7, allows statements there. Reason `state_mix`.
+- Separate if statements for two clocks where the later one does not always assign, so that both edges at once give what no order of branches does. RTL 6.1.3.3 supports them on the ground that this does not happen. Reason `clock`. Its example 1 is refused too while the text between the comments counts, as that text gives a third value for both edges.
+- A guard with an edge for a signal of kind `register` with several sources (RTL 6.1.3.6 does not limit them), or of kind `bus`, for which RTL 6.3.2 names no form of the guard. The driver is on for one cycle only. Reason `clock`.
+- A wait statement in a procedure that is called concurrently, which then waits twice (RTL 6.1.3.7, note 1). Reason `wait`.
+
+RTL contradicts itself in four places. The stage follows equality in each:
+
+- **A concurrent assignment that reads its own target.** RTL 8.9.5.1 and 8.9.5.2 do not support it, while example 2 of RTL 6.2.1.2 uses it.
+- **What that example models.** It is called combinational there, while RTL 6.2.1.1 treats an identity assignment as absent unless an attribute says otherwise, which gives a latch. The stage gives a latch.
+- **The value of an asynchronous load.** RTL 6.1.3.1 d asks for the signals that control such an assignment in the sensitivity list, RTL 8.9.2 for all signals read outside a clock edge, the value among them. Equality needs the second.
+- **Example 3 of RTL 6.1.3.1.** A signal that selects an asynchronous assignment is missing from its list, against rule d of the same clause. The stage refuses it with `sensitivity`.
 
 ## Consequences
 
@@ -74,8 +89,7 @@ These are readings, not rulings of a text. Each is applied as stated until the o
 - **`'Z'` through a variable.** LRM 16.8.2.4.10 gives a meaning to `'Z'` in a signal assignment and expressly none in a variable assignment, while RTL 6.3.1 speaks of any object. The equality rule covers both: a `'Z'` that reaches a driver by way of a variable is one in the driver.
 - **`'EVENT` during initialization.** LRM 16.2.4 defines it for a simulation cycle, and the initialization phase (LRM 14.7.5.2) is not called one. The stage takes it as FALSE there, since the text assumes the initial value to have been present all along.
 - **Sensitivity to an index of a constant**, as in `rom(addr)`. The literal rule of LRM 10.2 adds nothing for it. The stage uses the sets of the design, which add `addr` ([0061](0061-sensitivity-by-form-of-name-and-nested-signal-attributes.md)). By the literal text such an assignment would be refused.
-- **The value of an asynchronous load.** RTL 6.1.3.1 asks for the signals that control such an assignment in the sensitivity list, RTL 8.9.2 for all signals read outside a clock edge, the value among them. Equality needs the second.
-- **Two edges at once.** RTL 6.1.3.3 requires the edges of several clocks to be mutually exclusive and leaves the check to the user. The item gives them an order, which is that of the source.
+- **Two edges at once.** RTL 6.1.3.3 leaves the check that they exclude each other to the user and does not say what a tool does if they do not (question 15).
 - **Ports of the root.** How they are connected is left to the implementation (LRM 14.2). The stage takes an input as a signal that something outside updates in simulation cycles.
 - **After a violated assertion** of severity FAILURE the text does not say whether the model goes on (LRM 10.3). The rule compares executions that do.
 
@@ -111,14 +125,14 @@ These are readings, not rulings of a text. Each is applied as stated until the o
    - (a) An edge with the values it goes from and to, exact for each form.
    - (b) One rising and one falling edge as in RTL 6.1.2, exact only while the clock is `'0'` or `'1'`.
    - Recommendation: (a). A consumer that follows RTL reads the direction alone.
-8. **Wait statements** beyond one at the start or end. RTL 6.1.3.4 supports several on the same edge.
+8. **Several wait statements.** One at the start or end is lowered. RTL 6.1.3.4 supports several on the same edge.
    - (a) Refuse them in the first version, and add them as a slice of their own once the census shows how many there are. The position in the process becomes a stored state, which is exact.
-   - (b) Add them now, to W5.
+   - (b) Add them now, to W5a.
    - (c) Never.
    - Recommendation: (a). A timeout stays refused in each case. So does a process that assigns a value at the start of the simulation that no item gives.
-9. **A register that stores `'Z'`**, as in `if rising_edge(c) then if oe = '1' then b <= d; else b <= 'Z'; end if; end if;`.
+9. **A register or latch that stores `'Z'`**, as in `if rising_edge(c) then if oe = '1' then b <= d; else b <= 'Z'; end if; end if;`.
    - (a) Refuse.
-   - (b) A tri-state driver whose enable and data are both registered, as one item. This is what the note in RTL 6.3.1 describes.
+   - (b) A tri-state driver whose enable and data are both registered, as one item. This is what the note in RTL 6.3.1 describes. The same form would serve a driver that is switched off by `null` at an edge.
    - (c) Two registers and a tri-state driver, one delta cycle late and so against question 1 (a).
    - Recommendation: (a) in the first version, and (b) if the census shows a need.
 10. **Memories.** RTL 6.5 describes ROM and RAM as arrays read or stored like any other, and leaves the choice of a cell to attributes.
@@ -138,3 +152,12 @@ These are readings, not rulings of a text. Each is applied as stated until the o
     - (a) Leave it to the consumer.
     - (b) Mark each register whose clock an item of the same design drives.
     - Recommendation: (b), as a mark and not as a diagnostic, since the source is right.
+14. **A design that reads whether a signal is active**, by `'TRANSACTION`, `'ACTIVE`, `'QUIET`, `'LAST_ACTIVE` or a guard that depends on it. An item runs less often than its source, so such a reader can see the difference.
+    - (a) Refuse the processes that drive such a signal, wherever in the hierarchy it is read, with a reason of its own.
+    - (b) Give the items, and warn at the reader that its results can differ.
+    - (c) Let every item run as often as its source, by listing all signals the source waits for.
+    - (b) gives up equality for the whole design. (c) puts signals on every item that have no effect on its value. Recommendation: (a). Such attributes are rare outside testbenches, and RTL 8.6.6 does not support them.
+15. **Two clock edges in one cycle** for one target, where no order of the clock branches gives what the source does.
+    - (a) Refuse.
+    - (b) Lower, and note on the item that it assumes the edges to exclude each other, as RTL 6.1.3.3 requires of the source.
+    - Recommendation: (a), so that no item is equal only under an assumption. The source is easily written with `elsif`.

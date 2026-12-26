@@ -646,7 +646,8 @@ Each item has a *defining process* (WS-4), a VHDL process of fixed form. The mea
 **Rule.** Take a unit and replace each process that is not refused by the defining processes of its items. In every execution, each signal the source declares, ports and implicit signals GUARD included, then has the same current value and the same driving value as in the source, in the initialization phase and in every simulation cycle, delta cycles included (LRM 14.7.3, 14.7.5). It follows that the same events occur in the same cycles.
 
 - **Values.** Equal means equal by the predefined `=` of the type (LRM 9.2.3), for all values of the type. For a logic type these are all nine, so the rule has no condition on the inputs. RTL 5 compares only ports, settled values and inputs without metalogical values; what satisfies this rule satisfies that comparison.
-- **Not observed.** Whether a signal is active in a cycle without an event (LRM 14.7.3.1) can differ, as an item runs only for the signals it reads. The attributes that read activity, `'ACTIVE`, `'QUIET`, `'TRANSACTION` and `'LAST_ACTIVE` (LRM 16.2.4), are therefore refused in the processes that become items. Variables are not observed: no other process can read them. Neither are messages.
+- **Activity.** Values and events are compared, transactions are not. A signal can be active in a cycle without an event (LRM 14.7.3.1), and an item runs only for the signals it reads, so it makes its target active less often than the source does. Where the design can turn activity into a value, the rule would fail, so there no item is given. The activity of a signal is *observed* if any process of the design, refused ones included, reads `'ACTIVE`, `'QUIET`, `'TRANSACTION` or `'LAST_ACTIVE` of it (LRM 16.2.4), or if it is named in a guard condition whose value can change without an event on a signal in it, as one with `'EVENT`, `'LAST_VALUE`, an edge function or `now` can: GUARD is evaluated again whenever such a signal is active (LRM 14.7.4). Activity passes through port associations, so a signal is observed with every signal of its net (LRM 14.7.3.1, 14.7.3.4), and in a unit if it is in one instance of it. A process that drives an observed signal is refused with `activity`. It stays as it is, runs for the same events as before and makes the signal active in the same cycles.
+- **Not observed.** Variables are not compared: no other process can read them. Neither are messages. What reads a port of the root from outside the design is taken to see values and events only.
 - **Executions left out.** The rule says nothing of an execution from the point at which the source has an error, such as an index outside its range (LRM 8.4) or a value outside its subtype (LRM 10.5.2.2, 14.7.3.4), nor of a source that depends on an order the language leaves open (LRM 4.2.2.2, 11.1), nor of values forced or deposited from outside the model. An item carries no checks.
 - **Composition.** In each cycle all signals are updated before any process runs, and a process runs only for an event of that cycle (LRM 14.7.5.3). If all signals agree up to a cycle, they agree in the next, so replacing one process does not change what another needs. An equality once all has settled would not carry over in this way: a register whose clock passes through an assignment sees the delta cycles between.
 
@@ -662,20 +663,28 @@ An expression that is left once static values are known has a discrete type or a
 
 ## WS-4 • Items and their defining processes
 
-An item belongs to one process of the source and drives one *target*: a signal, or a part of it with static bounds, that the process has drivers for (LRM 14.7.2), or a *state*, a store the stage introduces for a variable. A signal whose parts are assigned independently has an item for each part. In the forms below `inputs` are all signals the item reads.
+An item belongs to one process of the source and drives one *target*: a signal, or a part of it with static bounds, that the process has drivers for (LRM 14.7.2), or a *state*, a store the stage introduces for a variable. A signal whose parts are assigned independently has an item for each part. The *inputs* of an item are the signals and states whose events make it run: all it reads, except those a `register` reads in the data of its clock branches alone.
 
-| Item | Members | Defining process |
+| Item | Members | Statements of the defining process |
 |---|---|---|
-| `assign` | target, data, delay | `process (inputs) begin t <= data; end process;` |
-| `register` | target, asynchronous branches in order, each with condition and value, clock branches in order, each with edge and data, initial value, start, delay | `process (clocks, inputs of the asynchronous branches) variable s : st := initial; begin if c1 then s := v1; elsif EDGE1 then s := data1; end if; t <= s; end process;` |
-| `latch` | target, enable, data, initial value, delay | `process (inputs) variable s : st := initial; begin if enable then s := data; end if; t <= s; end process;` |
-| `tristate` | target, enable, data, the off value `'Z'` or `null`, delay | `process (inputs) begin if enable then t <= data; else t <= off; end if; end process;` |
+| `assign` | target, data, start, delay | `t <= data;` |
+| `register` | target, asynchronous branches in order, each with condition and value, clock branches in order, each with edge and data, initial value, start, delay | `if c1 then s := v1; elsif EDGE1 then s := data1; end if; t <= s;` |
+| `latch` | target, enable, data, initial value, start, delay | `if enable then s := data; end if; t <= s;` |
+| `tristate` | target, enable, data, the off value `'Z'` or `null`, start, delay | `if enable then t <= data; else t <= off; end if;` |
+
+The variable `s` has the subtype of the target and the initial value of the item. The process around the statements has one of three forms:
+
+| Item | Form |
+|---|---|
+| With inputs, start `run` | `process (inputs) begin STATEMENTS end process;` |
+| Without inputs, such as `y <= '0';` | `process begin STATEMENTS wait; end process;`, which runs once and is then suspended for good (LRM 10.2, 11.3, 11.6, note 1) |
+| Start `wait` | `process begin wait on SET; STATEMENTS end process;`, where SET are the signals the source waits for |
 
 - **Edge.** An edge has its clock, a static name of a scalar signal, a direction, and two sets of values: `from` before the event and `to` after it. EDGE is the condition that an event occurred on the clock in this cycle, that `'LAST_VALUE` is in `from` and that the present value is in `to` (LRM 16.2.4).
 - **Hold.** In the data of a register or latch, `hold` stands for `s`, the value stored last. It is not a read of the target signal, whose value can also come from other drivers (LRM 14.7.3.2). A read of the signal is an ordinary reference.
-- **Start.** `start` is `run`, or `wait` for a register whose source waits before its first run (LRM 10.2, 14.7.5.2). The defining process then begins with `wait on` the same signals in place of the sensitivity list, so an asynchronous condition that is TRUE from the beginning acts only after an event.
+- **Start.** `start` is `wait` where the source waits before its first run (LRM 10.2, 14.7.5.2) and the values would otherwise differ, and `run` in every other case. With `wait`, an asynchronous condition that is TRUE from the beginning acts only after an event. SET is that of the source and not the inputs of the item, since the first event on any signal of it causes the first run.
 - **Selection.** Besides the expressions of DS-9, an expression can be `select`, conditions in order with a value for each and one for the rest, `case`, a selector with evaluated choices, ordinary or matching, and `update`, a composite value with one part replaced. Of `select` and `case` only the chosen value is evaluated, so an index outside its range in another one is no error. Expressions are shared: one entry can have several users.
-- **State.** A read of a state in another item is a read of a signal that its item drives. It is exact because a process that reads the variable again does so in a later cycle, and signals are updated before processes run (LRM 14.7.5.3).
+- **State.** A read of a state in another item is a read of a signal that its item drives, one cycle after the source updates the variable. A run of the source in a later cycle finds it up to date, since signals are updated before processes run (LRM 14.7.5.3). The event on the state can itself run an item that has it as an input, where the source does not run. That run changes nothing if the process is settled (WS-5), which every process with items is.
 - **Delay.** `delay` is absent or a static time with its mechanism and pulse rejection limit (LRM 10.5.2.1), as `after` in the last assignment of the defining process. An assignment repeated with the same value and delay changes no later value of the driver, by the rules for marking transactions (LRM 10.5.2.2), so an item may run less often than its source. RTL 8.8.4.1 and 8.9.5 ignore delays, and a consumer that follows them drops the member.
 
 A process without items, such as one that only checks assertions, is listed as such. Assertion and report statements assign no signal (LRM 10.3, 10.4), are ignored by RTL (RTL 8.8.2, 8.8.3, 8.9.4) and give no item; the process lists their places. So do the passive statements of an entity (RTL 8.1.1.3).
@@ -686,14 +695,23 @@ A process is executed once in the initialization phase, and then each time an ev
 
 - a sensitivity list, or `all`, which is an implicit wait statement at the end (LRM 11.3);
 - one explicit wait statement at the end without condition and timeout, which is the same;
-- one wait statement with a condition, first or last (RTL 6.1.3.2), as WS-7 has it;
+- one wait statement as the first statement, with or without a condition (RTL 6.1.3.2). It is read as a wait for its signals followed by an if statement on its condition around the rest, which is the same (LRM 10.2; RTL 6.1.3.2, T2 and T3). The start is `wait`;
+- one wait statement with a condition as the last statement (RTL 6.1.3.2). The statements before it run once more, at the beginning and without the condition (LRM 14.7.5.2). The process is read as if it waited first, and refused with `wait` if that run gives a signal or variable a value that the items do not;
 - a wait statement at the end that names nothing, for a process that runs once. Its sensitivity is empty, and it is complete where the process reads no signal.
 
 It executes the statements from one wait to the next symbolically. The last assignment to a driver counts, because it removes an earlier one for the same time (LRM 10.5.2.2); a signal read in the process has its value from before the assignments (LRM 14.7.1); a variable changes at once (LRM 10.6.2.1). An `if` or `case` statement joins what its branches assign in a `select` or `case`. The result is one expression for each driver and each variable, over the signals and the values stored before.
 
-Recognition uses this result and not the form of the source: two processes with the same effect give the same items. Each shape of RTL 6 is recognised by its effect, and so is a source RTL excludes for its form alone, such as an assignment behind `rising_edge(c) or r = '1'` with a branch for `r` inside (RTL 6.1.3.1, example 6).
+Recognition uses this result and not the form of the source: two processes with the same effect give the same items. A shape of RTL 6 is recognised by its effect, and so is a source RTL excludes for its form alone, such as an assignment behind `rising_edge(c) or r = '1'` with a branch for `r` inside (RTL 6.1.3.1, example 6).
 
 **Complete sensitivity.** A result that does not depend on an edge is that of an item only if the process waits for every signal the result reads. Otherwise the source keeps an old value after an event on the missing signal, where an item would not. The process is refused with `sensitivity` and the names. RTL requires the same of a model (RTL 6.2.1.1, 6.4, 8.9.2). This holds for the conditions and values of asynchronous branches too, and for signals read in the body of a function called, which the rule for `all` and for concurrent statements can miss (LRM 10.2, 11.3). The sets are those of the design, with the [three forms beyond the literal text](#sensitivity-sets-beyond-the-text). A longer list than needed changes nothing.
+
+**Settled processes.** After any run, a second run for the same values of the signals and without an edge has to leave every driver and every variable as they are. The stage shows it by putting the results of a run, with and without each edge, into the result of a run without an edge. What it cannot show is refused with `unsettled`. The condition is needed because such a second run happens in the source at some later event, such as the other edge of the clock, and in the items one cycle after a state changes. It fails in these cases, among others:
+
+- **A variable read before the edge changes it.** In `process (c)`, `q <= v; if rising_edge(c) then v := d; end if;` gives `q` the new value at the falling edge. With the assignment to `q` last, the process is settled.
+- **An asynchronous condition on such a variable.** `if v = '1' then r <= '0'; elsif rising_edge(c) then r <= d; v := e; end if;` clears `r` at whichever event on `c` comes next.
+- **A variable that counts runs.** `v := v + 1;` under a level condition depends on how many events occur and in how many cycles.
+
+A run that can only come from an edge, as after `wait until rising_edge(c);`, needs no such check: there `q <= v; v := d;` gives two registers.
 
 **Beyond the baseline.** RTL is written against the 2002 edition of the language. These constructs of the LRM are lowered by the rule of WS-2 alone:
 
@@ -724,9 +742,15 @@ Refused in every shape: more than one wait statement, or one in another place or
 | Selected assignment, `?` included | `assign` with a `case` | RTL 8.9.5.2; `?` LRM alone | Equivalent case statement (LRM 10.5.4, 10.9) | as above |
 | Target that is an aggregate | One item for each signal named | RTL 8.8.4 | Each gets its part of the value (LRM 10.5.2.1) | |
 | Process with complete sensitivity that assigns a target on every path | `assign` for each target | RTL 6.4 | Each run gives a value that depends on present signals only, and every event on one of them causes a run (LRM 11.3, 14.7.5.3) | `sensitivity` |
-| Actual of a port that is an expression and not static | `assign` to an anonymous signal | LRM alone | The text defines the association by this assignment (LRM 6.5.6.3) | |
+| Actual of a port that is an expression and not static, or any with `inertial` | `assign` to an anonymous signal | LRM alone | The text defines the association by this assignment (LRM 6.5.6.3) | |
 
-An assignment that reads its own target is exact and stays as it is, unless the value read is only the one kept: `y <= a when en = '1' else y;` is a `latch`, where the item is the only source of `y` and there is no delay. RTL 6.2.1.1 takes such an identity assignment as absent, too. Combinational loops are not reported.
+An assignment that reads its own target is exact as it stands. It becomes a `latch` where the value it reads is certain to be that of its own driver, so that `y <= a when en = '1' else y;` keeps what it has. That is so if all of these hold:
+
+- the target is declared by a signal declaration, or is a port of mode `out` or `buffer`, whose effective value is its driving value (LRM 14.7.3.3);
+- the driver of this process is its only source, those by external names and instances counted, and it is not resolved or resolved by `resolved` of the logic package, which returns a single value unchanged (LRM 14.7.3.2, 16.7);
+- the assignment has no delay.
+
+In any other case, such as a port of mode `inout`, which other drivers outside can decide, or a resolution function of the user, the item reads the signal like any other. RTL 6.2.1.1 takes an identity assignment as absent without such a condition. The same condition decides in WS-7 and WS-8 whether a read of the target is `hold`. A target that is only ever assigned what it has is a `latch` with the enable FALSE (RTL 6.2.1.1, example 5). Combinational loops are not reported.
 
 ## WS-7 • Registers
 
@@ -747,32 +771,41 @@ A clock is of type BIT or STD_ULOGIC (RTL 6.1.1) or BOOLEAN, a signal or a scala
 | `process (c)` with an if statement on an edge | `register` | RTL 6.1.3.1 | Without an event on `c` the condition is FALSE and no driver is changed (LRM 10.8, 16.2.4). Reads take the values of the cycle of the edge (LRM 14.7.5.3) | `sensitivity`: the process does not wait for `c` |
 | Set and reset by level, before the edge branch, after it, or around it | `register` with asynchronous branches | RTL 6.1.3.1 | The run without an edge gives condition and value, and a run with one gives the same value where the condition holds | `sensitivity`: a signal of a condition or value is missing from the list. `clock`: an edge overrides the asynchronous value (RTL 6.1.3.1 b) |
 | A target the reset branch does not assign | `register` without that branch, whose data holds under the reset | RTL 6.1.3.1 | The path assigns nothing | |
-| Several clocks or edges for one target | `register` with a clock branch for each, in the order of the source | RTL 6.1.3.3 | If two edges occur in one cycle, the first in order decides in the item, and must in the source | `clock`: it does not |
-| `wait until EDGE;`, first or last | `register` | RTL 6.1.3.2 | The process goes on only after an event on a signal of the condition, when that is TRUE (LRM 10.2) | `wait`: the run before the first wait has an effect of its own (LRM 14.7.5.2) |
-| `wait until c = '1';`, also with `on c` and further conditions | `register`, edge from every other value to `'1'` | RTL 6.1.3.2 b | It waits for an event on `c` (LRM 10.2, note 1) | `wait`: the condition can also hold after an event on another signal, as in `wait until c = '1' and en = '1';`, which waits for `en` too |
+| Several clocks or edges for one target, in one if statement or in separate ones | `register` with a clock branch for each | RTL 6.1.3.3 | The branches are in the order in which they decide when two edges occur in one cycle: that of the text for `elsif`, the reverse for separate if statements, where the last assignment counts (LRM 10.5.2.2). The edge that comes first in the text, the functional clock of RTL 6.1.3.3, is marked | `clock`: no order gives the result of both edges at once, as when a later if statement has an enable of its own |
+| `wait until EDGE;`, first or last | `register` | RTL 6.1.3.2 a | The process goes on only after an event on a signal of the condition, when that is TRUE (LRM 10.2) | `wait`: last, and the first run has an effect of its own (LRM 14.7.5.2) |
+| `wait on c;`, or a wait statement with a condition that is no edge, followed by an if statement on an edge | `register` | RTL 6.1.3.2 c | The condition becomes a condition around the if statement (WS-5) | `sensitivity`: the clock is not among the signals waited for |
+| `wait until c = '1';`, also with `on c` and further conditions | `register`, edge from every other value to `'1'` | RTL 6.1.3.2 b | It waits for `c` alone, so each run comes from an event on `c` (LRM 10.2, note 1) | `sensitivity`: it waits for another signal too, as `wait until c = '1' and en = '1';` does for `en`. An event on `en` alone then causes a run, and `q <= d;` after it needs `d` in the list |
 | `wait until r = '1' or EDGE;` with a branch for `r` after it | `register` with an asynchronous branch and start `wait` | RTL 6.1.3.2 a | The process waits for `r` and `c`, and a run is one of the first shape under the condition | `sensitivity`: as above |
 | Conditional assignment with an edge as the last condition | `register` | RTL 6.1.3.5 | Equivalent process (LRM 11.6), which waits for `c` and all signals read | |
 | Concurrent procedure call with such a body | `register` | RTL 6.1.3.7 | Equivalent process (LRM 11.4), and WS-9 | |
-| An assignment outside the edge branch of a value computed from stored variables alone | `register` with the value after the edge as data | LRM alone | The value changes only with the variables. The run at the start assigns the initial one | `state_mix`: it also reads a signal, so it changes at an edge and between edges, in the same cycle as its inputs, which no item does |
+| An assignment outside the edge branch and after it, of a value computed from stored variables alone | `register` with the value after the edge as data | LRM alone | The process is settled, so the value changes only with the variables. The run at the start assigns the initial one | `unsettled`: the assignment comes before the edge branch. `state_mix`: the value also depends on a signal outside the edge, so it changes at an edge and between edges in the same cycle as its inputs, which no item does |
+| An asynchronous condition that reads a stored variable | `register` | RTL 6.1.3.1 | The process is settled (WS-5) | `unsettled`: the edge changes the variable so that the condition acts at the next run |
 | An assignment at a dynamic index | `register` of the whole object, with `update` of `hold` | RTL 6.5.2 | The drivers are those of the longest static prefix (LRM 14.7.2) | |
-| `'Z'` in the stored value | | RTL 6.3.1, note | | `stored_z` |
+| `'Z'` or `null` in the stored value | | RTL 6.3.1, note | | `stored_off`, except as WS-10 has it for `null` |
 | Several wait statements on one edge | | RTL 6.1.3.4 | | `wait` |
 
 Any other use of an edge, such as one in a value (RTL 6.1.3.1 e), is refused with `clock`.
 
 ## WS-8 • Latches and variables
 
-A target that keeps its value on some path without an edge is a `latch` (RTL 6.2.1.1 to 6.2.1.3): its enable is the condition under which a path assigns it, its data the value then. The process must wait for every signal of both.
+A target that keeps its value on some path without an edge is a `latch` (RTL 6.2.1.1 to 6.2.1.3): its enable is the condition under which a path assigns it, its data the value then. The process must wait for every signal of both, and be settled (WS-5), as a latch runs again on every event of its inputs.
 
 A variable of a process keeps its value from run to run (LRM 6.4.2.4, note 2, 11.3). One that is assigned before it is read on every path is replaced by its value and leaves no trace (RTL 6.4 a). One that is read first is a state: a `register` where an edge assigns it (RTL 6.1.3.1 f), a `latch` where a level does. A process can have both (RTL 6.2.1.1, example 3).
 
-A latch runs again on every event of its inputs, so its data must be the same when it is computed twice. `v := v + 1;` under a level condition counts the runs of the process, which depends on how many events occur and in how many cycles. It is refused with `event_count`. So is a variable that is read first and never kept behind an edge or level. RTL 6.4 b leaves open what such a variable models.
+A target can be computed from a latched variable `v`, which has the enable `en` and the data `d`:
+
+| Value of the target, assigned after `v` | Item | Equal because |
+|---|---|---|
+| From `v` alone, `q <= f(v);` (RTL 6.2.1.1, example 4) | `latch` with the enable `en`, the data `f(d)` and the initial value `f` of that of `v` | Each run gives `f(d)` while `en` is TRUE, and otherwise the value of `f` it gave before |
+| From `v` and signals, `q <= f(v, x);` | `assign` of `f(select en: d, else state v, x)` | While `en` is TRUE the state is not read, so its delay of one cycle is not seen. While it is FALSE the state has been up to date since a cycle before |
+
+Neither is `state_mix`: that reason is for variables stored by an edge. A variable that is read first and never kept behind an edge or level is refused with `unsettled`, unless it keeps its value. RTL 6.4 b leaves open what such a variable models.
 
 ## WS-9 • Loops, case statements and calls
 
 - **For loops** with a range the design knows (RTL 8.8.9) are unrolled from left to right, with the parameter as a constant (LRM 10.10). `next`, `exit` and `return` guard the statements that they skip (LRM 10.11 to 10.13). A loop whose range is not known is refused (`loop`). So is a `while` loop, which RTL 8.8.9 does not support, and a loop without an iteration scheme, unless static values show that it ends.
 - **Case statements** keep selector and choices (RTL 8.8.8). Exactly one alternative is chosen (LRM 10.9, note 1), so a target that every alternative assigns is assigned on every path. A matching case statement compares by `?=`, and an execution in which its selector contains `'-'` is one with an error (LRM 10.9).
-- **Calls** of the subprograms of DS-10 are inlined: values are copied in and out (LRM 4.2.2.2), a signal parameter is its actual, reads and drivers alike (LRM 4.2.2.3), and local objects begin anew at each call (LRM 14.6), so none is a store (RTL 6.2.1.1, note 1). A source whose effect depends on whether composites are passed by copy or by reference is erroneous (LRM 4.2.2.2). A recursion is followed while static values decide it (RTL 8.2.2). A wait statement in a procedure is refused (`wait`), as are a subprogram with the attribute FOREIGN (`foreign`) and an impure function whose effect is more than its result (`side_effect`).
+- **Calls** of the subprograms of DS-10 are inlined: values are copied in and out (LRM 4.2.2.2), a signal parameter is its actual, reads and drivers alike (LRM 4.2.2.3), and local objects begin anew at each call (LRM 14.6), so none is a store (RTL 6.2.1.1, note 1). A source whose effect depends on whether composites are passed by copy or by reference is erroneous (LRM 4.2.2.2). A recursion is followed while static values decide it (RTL 8.2.2). A wait statement in a procedure counts as one of the process that calls it (RTL 6.1.3.1, note 3, 6.1.3.4), so a concurrent call of such a procedure has two places to wait. Refused are a subprogram with the attribute FOREIGN (`foreign`) and an impure function whose effect is more than its result (`side_effect`).
 - **Operations** that are predefined or belong to a bundled package (DS-11) stay calls by their identity and are not inlined, except the edge functions.
 
 ## WS-10 • Drivers, guards and resolution
@@ -781,17 +814,19 @@ An item gives the value of one driver. The value of a signal with several source
 
 | Shape | Item | Baseline | Equal because | Refused |
 |---|---|---|---|---|
-| A driver that is `'Z'`, in all its elements, on some paths and not on others | `tristate` | RTL 6.3.1 | The driver has the value `'Z'` while the enable is FALSE. LRM 16.8.2.4.10 gives the same reading | `stored_z`: behind an edge or in a latch |
+| A driver that is `'Z'`, in all its elements, on some paths and not on others | `tristate` | RTL 6.3.1 | The driver has the value `'Z'` while the enable is FALSE. LRM 16.8.2.4.10 gives the same reading | `stored_off`: behind an edge or in a latch |
 | A value with `'Z'` in some elements at static positions | One item for each run of elements | RTL 6.3.1 | The scalar elements have drivers of their own (LRM 10.5.2.2, 14.7.2) | |
 | A `'Z'` that comes by way of a variable or function | as above | RTL 6.3.1 | The execution of the process carries it to the driver | |
 | A guarded assignment to a signal of kind `bus` | `tristate` with the off value `null` | RTL 6.3.2 | The other branch disconnects the driver (LRM 11.6), whose value then takes no part in the resolution (LRM 14.7.3.2) | `disconnection`: a disconnection time above 0 (LRM 7.4; RTL 8.5.3, not supported) |
 | The same, of kind `register`, with one source | `latch` | RTL 6.2.1.4 | With its driver off, the signal keeps its last value (LRM 14.7.3.2) | as above |
 | The same, of kind `register`, with several sources | `tristate` with the off value `null` | LRM alone | As for `bus`; the kind of the signal says what happens when all are off | as above |
 | The same, of kind `register`, with one source and the guard `not c'stable and c = '1'`, alone or after a level condition and `or` | `register` | RTL 6.1.3.6 | GUARD is TRUE through the edge for one cycle only (LRM 14.7.4), and the signal then keeps its value | `clock`: such a guard for kind `bus` or several sources |
+| `b <= null;` written in a process, on a level (LRM 10.5.2.2) | `tristate` with the off value `null`; `latch` for kind `register` with one source | LRM alone; RTL 8.8.4.1, not supported | The driver takes no part in the resolution, or the signal keeps its last value (LRM 14.7.3.2) | `delay`: a time that differs from that of the data |
+| The same, behind an edge or in a latch | `register` or `latch` that holds, for kind `register` with one source | LRM alone; RTL 8.8.4.1, not supported | as above | `stored_off`: for kind `bus` or several sources |
 | A guarded assignment to a signal that is not guarded | `latch` or `register` | LRM alone; an error in RTL 6.3.2 | An if statement on GUARD without other branch (LRM 11.6) | |
-| A guard with `'EVENT` or an edge function | | not in the forms of RTL 6.1.3.6 | | `clock`: they cause no run, and GUARD stays TRUE after the edge (LRM 14.7.4, 16.2.4, note 1) |
+| A guard with `'EVENT` or an edge function | | not in the forms of RTL 6.1.3.6 | | `clock`: they cause no run, and GUARD keeps the value of the edge until a signal of its condition is next active (LRM 14.7.4, 16.2.4, note 1) |
 
-RTL 6.3.1 also asks that every driver of a signal with one three-state driver can be `'Z'`. No item depends on that, and the stage does not check it.
+A driver that is `null` on one path and `'Z'` on another has the off value `null`, and `'Z'` is part of its data. RTL 6.3.1 also asks that every driver of a signal with one three-state driver can be `'Z'`. No item depends on that, and the stage does not check it.
 
 The implicit signal GUARD is replaced by its condition, since it is updated in the same cycle as the signals in it and not by a process a cycle later (LRM 11.2, 14.7.4). A signal GUARD that the source declares is an ordinary one. A guarded signal keeps its kind: with all drivers off, one of kind `register` keeps its last value, and for one of kind `bus` the resolution function has no inputs (LRM 14.7.3.2). The off values `'Z'` and `null` are distinct, as the logic package resolves a single `'-'` to itself and `'-'` with `'Z'` to `'X'` (LRM 16.7).
 
@@ -799,32 +834,33 @@ The implicit signal GUARD is replaced by its condition, since it is updated in t
 
 An instance has its unit, and a black box its component, with ports, connections and conversions as in DS-7 (RTL 8.9.6). A black box has the value of every generic constant, in the order of the component, and what its other generics denote. A conversion in a port map applies as values pass, within the same cycle (LRM 14.7.3.2, 14.7.3.3), so it stays part of the connection and is no item. A connection that DS-12 leaves unknown makes the instance refused with `unknown`.
 
-An external name (LRM 8.7) that an item reads or drives refers to an object by its path from the root, as the design gives it (DS-5). A driver made through one is a source of that object in the unit that declares it, and is listed there.
+An external name (LRM 8.7) that an item reads or drives refers to an object by its path from the root, as the design gives it (DS-5). A driver made through one is a source of that object. As instances share units (DS-2) and the driver can exist for one of them only, the list of sources gives it with the path of the instance.
 
 ## WS-12 • Refusals
 
-A process is lowered as a whole or refused as a whole. A refusal has the process or signal, the place of the construct that causes it, a reason of the list, a message that names the signals or variables concerned, and the drivers that are left without an item. It is reported as a warning, as the source is legal; one with the reason `unknown` cites the diagnostic of the design where there is one. If several reasons apply, the first in the order of the source is given.
+A process is lowered as a whole or refused as a whole. A refusal has the process or signal, the place of the construct that causes it, a reason of the list, a message that names the signals or variables concerned, and the drivers that are left without an item. It is reported as a warning, as the source is legal; one with the reason `unknown` cites the diagnostic of the design where there is one. If several reasons apply, the one that stands first in the table is given, and for that reason the first place in the order of the source. Execution ends where a limit is passed, and the reasons found until then are compared.
 
 | Reason | Meaning | In RTL |
 |---|---|---|
 | `unknown` | The design does not know a part of the process (DS-12), or a later slice of the stage lowers the construct | none |
-| `sensitivity` | The process does not wait for a signal its result depends on | not compliant (6.2.1.1, 6.4, 8.9.2) |
-| `wait` | The process waits in more than one place, for a time or for a condition that is no edge, or has an effect of its own before it first waits | several on one edge: supported (6.1.3.4). Timeout: ignored (8.8.1). Others: not in the forms of 6.1.3.2 |
-| `clock` | An edge is used in a way that is no register, or overrides an asynchronous value, or the clock has another type | not in the forms of 6.1.1 to 6.1.3 |
-| `state_mix` | A value depends on stored values and on present signals outside an edge | not addressed |
-| `event_count` | A stored value depends on how often the process runs | left open (6.4 b) |
-| `stored_z` | A register or latch would store `'Z'` | permitted by a note (6.3.1) |
-| `delay` | Several waveform elements, a delay that is not static, or different delays on different paths | several elements: not supported. Delays: ignored (8.8.4, 8.8.4.1) |
 | `postponed` | The process is postponed | not supported (8.9.2 to 8.9.5) |
-| `attribute` | An attribute or function that reads activity, time or an earlier value outside an edge | only `'EVENT` and `'STABLE` are supported (8.6.6) |
-| `force` | A force or release | not addressed |
-| `disconnection` | A disconnection with a delay | not supported (8.5.3) |
-| `resolution` | A signal with a resolution function of the user | ignored (8.2.4) |
-| `loop` | A loop whose number of iterations is not static | `while` and bounds that are not static: not supported (8.8.9) |
 | `foreign` | A subprogram without a body in VHDL | not addressed |
 | `side_effect` | Files, access values, protected objects, shared variables or impure effects | not supported, declarations of files ignored (8.4.3.1, 8.9.2) |
+| `force` | A force or release | not addressed |
+| `attribute` | An attribute or function that reads activity, time or an earlier value outside an edge | only `'EVENT` and `'STABLE` are supported (8.6.6) |
 | `type` | A physical or floating-point value that is not static | not supported or ignored (8.3.1.3, 8.3.1.4) |
+| `wait` | The process waits in more than one place, between other statements or for a time, or waits last and has an effect of its own before | several on one edge: supported (6.1.3.4). Last: supported (6.1.3.2). Timeout: ignored (8.8.1). Between other statements: not supported |
+| `loop` | A loop whose number of iterations is not static | `while` and bounds that are not static: not supported (8.8.9) |
 | `limit` | A limit of WS-15 | none |
+| `delay` | Several waveform elements, a delay that is not static, or different delays on different paths | several elements and the time of `reject`: not supported (8.8.4). `after`: ignored (8.8.4.1) |
+| `disconnection` | A disconnection with a delay | not supported (8.5.3) |
+| `clock` | An edge is used in a way that is no register, overrides an asynchronous value, has no order against another edge, or has a clock of another type; or a guard with an edge drives a signal of kind `bus` or with several sources | clocks and forms of edges outside 6.1.1 and 6.1.2, and an overridden value (6.1.3.1 b): not supported. Several edges: supported if they exclude each other (6.1.3.3). The guard: supported for kind `register` (6.1.3.6) |
+| `sensitivity` | The process does not wait for a signal its result depends on | not compliant (6.2.1.1, 6.4, 8.9.2) |
+| `unsettled` | A second run without an edge can change a driver or variable (WS-5) | a condition on a variable: not excluded (6.1.3.1). A variable read first: left open (6.4 b) |
+| `state_mix` | A value outside an edge depends on a variable an edge stores and on present signals | statements outside the edge branch are allowed (6.1.3.1, example 7), this case is not addressed |
+| `stored_off` | A register or latch would store `'Z'` or a driver that is off | `'Z'`: permitted by a note (6.3.1). `null`: not supported (8.8.4.1) |
+| `activity` | The process drives a signal whose activity the design observes (WS-2) | the attributes are not supported (8.6.6) |
+| `resolution` | A signal with a resolution function of the user | ignored (8.2.4) |
 
 The diagnostic codes are assigned by the slice that first reports them. A refusal is the same in both modes: no reason is a row of the strict mode table, whose rows are sources the LRM excludes. `cargo xtask` records for the corpus how many processes are lowered and how many refused, by reason.
 
