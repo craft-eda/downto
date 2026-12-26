@@ -1081,7 +1081,7 @@ impl Ev<'_> {
     pub(crate) fn seen_via(&self, e: ExprId) -> Option<Via> {
         let mut v = self.fact_via(e)?;
         if let (Some(s), Via::Overload(o)) = (&self.seen, &mut v) {
-            s.overload(o);
+            s.operation(o)?;
         }
         Some(v)
     }

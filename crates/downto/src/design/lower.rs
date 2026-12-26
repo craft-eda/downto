@@ -279,6 +279,7 @@ fn unit(
     b.entity = Some(h.entity);
     b.begin(Scope::Region(RegionId(0)), None);
     let generics = b.generics(&h.generics)?;
+    b.note_outside();
     let open: FastMap<&DeclKey, &Sub> = open.iter().map(|(k, s)| (k, s)).collect();
     let ports = h
         .ports
@@ -582,6 +583,9 @@ struct Build<'a> {
     /// The subtypes declared in callees whose bounds are known only when they
     /// are called.
     dynamics: FastMap<DeclKey, TypeId>,
+    /// What the generic subprograms of the unit and its blocks denote.
+    denotes: FastMap<DeclKey, SubActual>,
+    outside: subprogram::Outside,
     /// The subtypes with an element whose index range or range can have
     /// expressions as its bounds. One that was taken out may remain.
     moving: FastSet<TypeId>,
@@ -685,6 +689,8 @@ impl<'a> Build<'a> {
             shaping: shaping::Shaping::default(),
             substs: std::cell::RefCell::default(),
             dynamics: FastMap::default(),
+            denotes: FastMap::default(),
+            outside: Default::default(),
             moving: FastSet::default(),
             known_here: FastMap::default(),
             dead: 0,
@@ -934,6 +940,9 @@ impl<'a> Build<'a> {
     fn generic(&mut self, key: &DeclKey, g: &elab::Generic) -> R<Generic> {
         let (source, d) = self.declaration_of(key)?;
         let kind = source.tree().decl(d).kind.clone();
+        if let elab::Generic::Subprogram(s) = g {
+            self.denotes.insert(key.clone(), s.clone());
+        }
         let actual = self.actual_of(key, g)?;
         self.generic_as(key, &kind, actual)
     }

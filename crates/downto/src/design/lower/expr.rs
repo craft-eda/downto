@@ -4,6 +4,7 @@
 //! stack does not grow with the expression.
 use super::actual::Named;
 use super::stmt::Repeated;
+use super::subprogram::ELSEWHERE;
 use super::*;
 use crate::hir::{Actual as HirActual, Assoc, Choice as HirChoice, Expr as HirExpr, ExprId as Hir};
 use crate::infer::{Classes, StaticClass, Via};
@@ -106,6 +107,8 @@ enum Task {
 /// A call whose arguments are being lowered.
 struct Called {
     callee: SubActual,
+    /// Whether it is that of another elaboration of the design entity.
+    outside: bool,
     /// Whether it is a method, called with the protected object before the
     /// arguments (LRM 5.6.2).
     method: bool,
@@ -1330,13 +1333,14 @@ impl<'a> Build<'a> {
         tries: u8,
     ) -> R<()> {
         let (db, project) = (self.db, self.project);
-        let callee = elab::denoted(db, project, o, self.scope.as_ref(), &FastMap::default());
+        let callee = elab::denoted(db, project, o, self.scope.as_ref(), &self.denotes);
         let signature = match o {
             Overload::Implicit(t, i) => ty::implicit_ops(db, project, t)
                 .get(*i as usize)
                 .map(predefined),
             Overload::Decl(k) => self.declared_signature(k)?,
         };
+        let outside = self.is_outside(o, callee.as_ref());
         let (Some(callee), Some((formals, result))) = (callee, signature) else {
             let gap = match o {
                 Overload::Decl(k)
@@ -1399,6 +1403,7 @@ impl<'a> Build<'a> {
             f,
             Box::new(Called {
                 callee,
+                outside,
                 method: object.is_some(),
                 given,
                 result,
@@ -1667,6 +1672,9 @@ impl<'a> Build<'a> {
                 }
             }
             None => {}
+        }
+        if c.outside {
+            return Ok(self.not_lowered(k, ELSEWHERE, span));
         }
         self.declared_callee(k, &c.given, operands, span)
     }

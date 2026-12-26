@@ -631,6 +631,7 @@ impl<'a> Replay<'a> {
                 ev
             }
         };
+        ev.views = true;
         ev.forget_all();
         super::block::process_part(db, project, arena, &mut ev);
         let env = ev.env_rc().unwrap_or_else(|| self.env.clone());

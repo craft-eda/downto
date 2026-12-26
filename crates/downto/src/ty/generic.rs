@@ -1045,7 +1045,33 @@ impl<'a> Subst<'a> {
         }
     }
 
-    pub(crate) fn overload(&self, o: &mut Overload) {
+    /// The subprogram or predefined operation that `o`, written in the
+    /// package, is in the instance: a type can have more operations there,
+    /// as an array of a discrete type has. None for an operation the type
+    /// has not.
+    pub(crate) fn operation(&self, o: &mut Overload) -> Option<()> {
+        let Overload::Implicit(t, i) = o else {
+            self.overload(o);
+            return Some(());
+        };
+        let before = t.clone();
+        self.ty(t);
+        if *t == before {
+            return Some(());
+        }
+        let ops = super::implicit_ops(self.db, self.project, &before);
+        let op = ops.get(*i as usize)?;
+        let mut like = op.signature();
+        for t in like.params.iter_mut().chain(&mut like.result) {
+            self.ty(t);
+        }
+        let ops = super::implicit_ops(self.db, self.project, t);
+        let is = |o: &ImplicitOp| o.name == op.name && o.signature() == like;
+        *i = ops.iter().position(is)? as u32;
+        Some(())
+    }
+
+    fn overload(&self, o: &mut Overload) {
         match o {
             Overload::Decl(k) => self.key(k),
             // The predefined `=` and `/=` of a generic type are those of

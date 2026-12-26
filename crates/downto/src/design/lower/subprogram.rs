@@ -7,7 +7,7 @@ use super::*;
 use crate::eval::value::{ArrayVal, Bounds as Dims};
 use crate::hir::{BodyId, Expr as HirExpr, ExprId as Hir, SubprogramForm};
 use crate::infer::Via;
-use crate::ty::Subst;
+use crate::ty::{Overload, Subst};
 use std::collections::VecDeque;
 
 /// The callees that the bodies of callees can have of one declaration, each
@@ -17,6 +17,17 @@ use std::collections::VecDeque;
 const SHAPES: u32 = 256;
 
 const NO_VALUE: &str = "has no value for a call of this shape";
+
+pub(super) const ELSEWHERE: &str = "is declared around an instance of the design entity, which is not followed";
+
+/// What the generics of the unit denote in an elaboration of the design
+/// entity around it. An entity that instantiates itself declares it too, and
+/// has another one of its own.
+#[derive(Default)]
+pub(super) struct Outside {
+    subprograms: FastSet<DeclKey>,
+    packages: FastSet<Container>,
+}
 
 /// What a callee is lowered for: a declaration in one of the places that
 /// elaborate it, with what it takes from the call (DS-10).
@@ -265,17 +276,7 @@ impl<'a> Build<'a> {
     ) -> R<Callee> {
         let callable = match self.callable(k)? {
             Ok(c) => c,
-            Err(why) => {
-                // One reason for each subprogram.
-                if let Some(&u) = self.callees.get(k) {
-                    return Ok(Callee::Unknown(u));
-                }
-                let gap = Gap::Unsupported(why);
-                let u = self.unknown(gap, format!("subprogram {}", k.name), span);
-                self.callees.insert(k.clone(), u);
-                self.log.push(Logged::Callee(k.clone()));
-                return Ok(Callee::Unknown(u));
-            }
+            Err(why) => return Ok(self.not_lowered(k, why, span)),
         };
         let of = (callable.key.clone(), callable.within);
         let count = self.subprograms.count.get(&of).copied().unwrap_or(0);
@@ -342,6 +343,59 @@ impl<'a> Build<'a> {
             shape,
         });
         Ok(Callee::Subprogram(id))
+    }
+
+    /// The callee of a call of the subprogram `k`, which is not lowered: one
+    /// reason for each subprogram.
+    pub(super) fn not_lowered(&mut self, k: &DeclKey, why: &'static str, span: SpanId) -> Callee {
+        if let Some(&u) = self.callees.get(k) {
+            return Callee::Unknown(u);
+        }
+        let gap = Gap::Unsupported(why);
+        let u = self.unknown(gap, format!("subprogram {}", k.name), span);
+        self.callees.insert(k.clone(), u);
+        self.log.push(Logged::Callee(k.clone()));
+        Callee::Unknown(u)
+    }
+
+    /// Note what the generics of the unit denote that the unit would take for
+    /// what it declares itself.
+    pub(super) fn note_outside(&mut self) {
+        let own = |mut k: &DeclKey| {
+            while let Some(i) = &k.instance {
+                match &i.container {
+                    Container::Decl(c) => k = c,
+                    Container::Unit(_) => return false,
+                }
+            }
+            let unit = k.arena.unit();
+            unit == self.arch || Some(unit) == self.entity
+        };
+        let scoped = self.scope.iter().flat_map(|s| s.subprograms());
+        let subprograms = self.denotes.values().chain(scoped);
+        self.outside = Outside {
+            subprograms: subprograms
+                .filter_map(|s| match s {
+                    SubActual::Declared(k) if own(k) => Some(k.clone()),
+                    _ => None,
+                })
+                .collect(),
+            packages: (self.packages.values())
+                .filter(|c| matches!(c, Container::Decl(k) if own(k)))
+                .cloned()
+                .collect(),
+        };
+    }
+
+    /// Whether `o` is the subprogram `callee` of another elaboration of the
+    /// design entity, through a generic.
+    pub(super) fn is_outside(&self, o: &Overload, callee: Option<&SubActual>) -> bool {
+        match (o, callee) {
+            (Overload::Decl(k), Some(SubActual::Declared(c))) => {
+                k != c && self.outside.subprograms.contains(c)
+            }
+            _ => false,
+        }
     }
 
     /// Take out the callee that came last, which waits at `level`.
@@ -422,14 +476,14 @@ impl<'a> Build<'a> {
 
     /// The subprogram `k`, or why no call of it is lowered.
     fn callable(&mut self, k: &DeclKey) -> R<Result<Rc<Callable>, &'static str>> {
-        let k = self.canonical(k);
+        let Some(k) = self.canonical(k) else {
+            return Ok(Err(ELSEWHERE));
+        };
         let (level, within) = match self.declared_at(&k) {
             Declared::Library => (0, None),
             Declared::At(i) => (i, Some(self.contexts[i].scope)),
             Declared::Elsewhere => {
-                return Ok(Err(
-                    "is declared in another design entity, which is not followed",
-                ));
+                return Ok(Err(ELSEWHERE));
             }
         };
         let of = (k, within);
@@ -536,13 +590,17 @@ impl<'a> Build<'a> {
     }
 
     /// The one key of the subprogram `k`: its first declaration, as the
-    /// package instance has it that a generic package denotes.
-    fn canonical(&mut self, k: &DeclKey) -> DeclKey {
+    /// package instance has it that a generic package denotes. None for one
+    /// of another elaboration of the design entity.
+    fn canonical(&mut self, k: &DeclKey) -> Option<DeclKey> {
         let mut k = k.clone();
         if let Some(i) = &k.instance
             && let Container::Decl(c) = &i.container
             && let Some(site) = self.packages.get(c)
         {
+            if self.outside.packages.contains(site) {
+                return None;
+            }
             k.instance = Some(Arc::new(Instance::new(site.clone(), i.depth)));
         }
         let table = table(self.db, k.arena);
@@ -556,7 +614,7 @@ impl<'a> Build<'a> {
                 ..first
             };
         }
-        k
+        Some(k)
     }
 
     /// The declaration of the body `b` in the arena around it.

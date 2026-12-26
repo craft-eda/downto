@@ -384,6 +384,9 @@ pub(crate) struct Ev<'a> {
     /// The instance of the subprogram body the evaluator is of, for the
     /// design stage, which names types and declarations as it has them.
     pub(crate) seen: Option<Rc<ty::Subst<'a>>>,
+    /// Whether an attribute of an object alias has the value that the subtype
+    /// of the alias gives, as in the body of a call the design stage lowers.
+    pub(crate) views: bool,
 }
 
 fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
@@ -437,6 +440,7 @@ impl<'a> Ev<'a> {
             given: Vec::new(),
             open: None,
             seen: None,
+            views: false,
         }
     }
 
@@ -3182,6 +3186,12 @@ impl<'a> Ev<'a> {
                     }),
                     DeclVal::Object(s) => s,
                     DeclVal::Deferred(w) => Err(Stop::NotStatic(w)),
+                    DeclVal::None if self.views => {
+                        match self.env.as_ref().and_then(|env| env.alias(&k)) {
+                            Some(s) => Ok(s.clone()),
+                            None => self.mark(p),
+                        }
+                    }
                     _ => self.mark(p),
                 }
             }
