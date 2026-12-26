@@ -1762,11 +1762,7 @@ pub(crate) fn is_package_instance(db: &dyn Db, u: crate::index::UnitSource) -> b
 /// Whether `sub` is fully constrained (LRM 5.1).
 pub(super) fn closed(sub: &super::subtype::Sub) -> bool {
     use super::subtype::Sub;
-    match sub {
-        Sub::Array(a) => a.bounds.is_some() && closed(&a.element),
-        Sub::Record(r) => r.fields.iter().all(|(_, s)| closed(s)),
-        _ => true,
-    }
+    !sub.any(|s| matches!(s, Sub::Array(a) if a.bounds.is_none()))
 }
 
 /// Whether two types are the same declaration, seen through the same

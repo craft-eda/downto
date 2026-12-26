@@ -10,7 +10,7 @@
 //! they are neither evaluated nor reported again, so an error that static
 //! evaluation found is reported once, by the eval stage.
 use super::direct::{Cx, Ev, Own, Slot};
-use super::subtype::Sub;
+use super::subtype::{Pairs, Sub};
 use super::value::Value;
 use super::{DeclVal, Issue, Stop, Why, arena_values};
 use crate::db::{Db, Project};
@@ -412,44 +412,66 @@ impl Env {
 /// interface object takes the ranges its declaration leaves undefined
 /// from its actual (LRM 5.3.2.2 e 1 and e 3), and how an alias with a
 /// subtype indication views its object (6.6.2 c 2).
-pub(crate) fn fill(view: &Sub, object: &Sub) -> Sub {
-    match (view, object) {
+pub(crate) fn fill(db: &dyn Db, view: &Sub, object: &Sub) -> Sub {
+    let mut known = FastMap::default();
+    let out = filled(view, object, &mut known);
+    db.note_steps("filled subtype", 1 + known.len());
+    out
+}
+
+/// [`fill`], with the result for each pair of subtypes met.
+fn filled(view: &Sub, object: &Sub, known: &mut FastMap<(usize, usize), Sub>) -> Sub {
+    // The object leaves open what the view does.
+    if view.address() == object.address() {
+        return view.clone();
+    }
+    let pair = Pairs::key(view, object);
+    if let Some(s) = pair.and_then(|p| known.get(&p)) {
+        return s.clone();
+    }
+    let out = match (view, object) {
         (Sub::Array(v), Sub::Array(o)) => {
             let bounds = match (&v.bounds, &o.bounds) {
                 (Some(b), _) => Some(b.clone()),
                 (None, Some(b)) if b.len() == v.index.len() => Some(b.clone()),
                 (None, _) => None,
             };
-            let element = fill(&v.element, &o.element);
+            let element = filled(&v.element, &o.element, known);
             if bounds == v.bounds && element == v.element {
-                return view.clone();
+                view.clone()
+            } else {
+                Sub::Array(std::sync::Arc::new(super::subtype::ArraySub {
+                    name: None,
+                    ty: v.ty.clone(),
+                    index: v.index.clone(),
+                    bounds,
+                    element,
+                }))
             }
-            Sub::Array(std::sync::Arc::new(super::subtype::ArraySub {
-                name: None,
-                ty: v.ty.clone(),
-                index: v.index.clone(),
-                bounds,
-                element,
-            }))
         }
         (Sub::Record(v), Sub::Record(o)) if v.fields.len() == o.fields.len() => {
             let fields: Vec<_> = v
                 .fields
                 .iter()
                 .zip(&o.fields)
-                .map(|((n, x), (_, y))| (n.clone(), fill(x, y)))
+                .map(|((n, x), (_, y))| (n.clone(), filled(x, y, known)))
                 .collect();
             if fields == v.fields {
-                return view.clone();
+                view.clone()
+            } else {
+                Sub::Record(std::sync::Arc::new(super::subtype::RecordSub {
+                    name: None,
+                    ty: v.ty.clone(),
+                    fields,
+                }))
             }
-            Sub::Record(std::sync::Arc::new(super::subtype::RecordSub {
-                name: None,
-                ty: v.ty.clone(),
-                fields,
-            }))
         }
         _ => view.clone(),
+    };
+    if let Some(p) = pair {
+        known.insert(p, out.clone());
     }
+    out
 }
 
 /// Whether a static value stopped at an object or an alias, which may be
@@ -624,7 +646,7 @@ impl<'a> Ev<'a> {
         }
         Ok(Some(match view {
             Sub::Scalar(_) => view,
-            _ => fill(&view, &object),
+            _ => fill(self.db, &view, &object),
         }))
     }
 
@@ -706,7 +728,7 @@ impl<'a> Ev<'a> {
         let view = self.indication(subtype)?;
         Ok(match view {
             Sub::Scalar(_) => view,
-            _ => fill(&view, object),
+            _ => fill(self.db, &view, object),
         })
     }
 

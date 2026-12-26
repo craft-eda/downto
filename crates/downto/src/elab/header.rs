@@ -41,6 +41,7 @@ use super::show::Show;
 use super::typed::{Names, Scope, SubActual, TypeActual, TypeScope};
 use super::{ElabIssue, code};
 use crate::db::{Db, Project};
+use crate::eval::subtype::Pairs;
 use crate::eval::{Const, DeclVal, Ev, PackageActual, Severity, Stop, Sub, Why, fill};
 use crate::hir::{
     self, Actual, Assoc, DeclData, DeclId, DeclKind, Expr, ExprId, ItemTree, ListKind, Mode,
@@ -327,9 +328,55 @@ pub(super) fn associate(
 /// dimension, at every level of arrays and records. With `short`, the first
 /// place where the actual has fewer elements than the port; without, the
 /// first where it has more, naming the index values of the actual left
-/// without a match. `of` names the level below the whole port and actual
-/// that is compared, such as `each element of ` in an array of arrays.
-fn mismatch(show: &Show<'_>, formal: &Sub, actual: &Sub, short: bool, of: &str) -> Option<String> {
+/// without a match.
+fn mismatch(show: &Show<'_>, formal: &Sub, actual: &Sub, short: bool) -> Option<String> {
+    let mut met = Pairs::default();
+    let found = mismatch_of(show, formal, actual, short, &Level::Whole, &mut met);
+    show.db().note_steps("matched subtype", 1 + met.len());
+    found
+}
+
+/// The level of a port and its actual that is compared, written as what it
+/// is of the whole, such as `each element of ` in an array of arrays. It
+/// becomes text only in the report of a mismatch, as its length grows with
+/// the depth.
+enum Level<'a> {
+    Whole,
+    Elements(&'a Level<'a>),
+    Element(&'a crate::base::Name, &'a Level<'a>),
+}
+
+impl std::fmt::Display for Level<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut level = self;
+        loop {
+            level = match level {
+                Level::Whole => return Ok(()),
+                Level::Elements(of) => {
+                    f.write_str("each element of ")?;
+                    of
+                }
+                Level::Element(n, of) => {
+                    write!(f, "element {n} of ")?;
+                    of
+                }
+            };
+        }
+    }
+}
+
+fn mismatch_of(
+    show: &Show<'_>,
+    formal: &Sub,
+    actual: &Sub,
+    short: bool,
+    of: &Level<'_>,
+    met: &mut Pairs,
+) -> Option<String> {
+    // A subtype matches itself.
+    if formal.address() == actual.address() || !met.first(formal, actual) {
+        return None;
+    }
     match (formal, actual) {
         (Sub::Array(f), Sub::Array(a)) => {
             if let (Some(fb), Some(ab)) = (&f.bounds, &a.bounds) {
@@ -370,12 +417,18 @@ fn mismatch(show: &Show<'_>, formal: &Sub, actual: &Sub, short: bool, of: &str) 
                     return Some(text);
                 }
             }
-            let of = format!("each element of {of}");
-            mismatch(show, &f.element, &a.element, short, &of)
+            mismatch_of(
+                show,
+                &f.element,
+                &a.element,
+                short,
+                &Level::Elements(of),
+                met,
+            )
         }
         (Sub::Record(f), Sub::Record(a)) => {
             f.fields.iter().zip(&a.fields).find_map(|((n, x), (_, y))| {
-                mismatch(show, x, y, short, &format!("element {n} of {of}"))
+                mismatch_of(show, x, y, short, &Level::Element(n, of), met)
             })
         }
         _ => None,
@@ -384,11 +437,7 @@ fn mismatch(show: &Show<'_>, formal: &Sub, actual: &Sub, short: bool, of: &str) 
 
 /// Whether an array subtype leaves an index range open, at any level.
 fn open(s: &Sub) -> bool {
-    match s {
-        Sub::Array(a) => a.bounds.is_none() || open(&a.element),
-        Sub::Record(r) => r.fields.iter().any(|(_, f)| open(f)),
-        _ => false,
-    }
+    s.any(|s| matches!(s, Sub::Array(a) if a.bounds.is_none()))
 }
 
 /// The value of a generic constant as it may be kept: one that is or holds
@@ -753,7 +802,7 @@ pub(super) fn elaborate(
                         Err(e) => Err(e),
                     };
                     actual.and_then(|a| {
-                        let s = fill(&f, &a);
+                        let s = fill(db, &f, &a);
                         if open(&s) {
                             Err(Stop::NotStatic(Why::Unsupported))
                         } else {
@@ -966,13 +1015,13 @@ fn signal_actual(
 ) -> R<Sub> {
     // Each index range the port leaves open is that of the object the
     // actual denotes, at every level (LRM 5.3.2.2 e 1, e 3).
-    let formal = &fill(formal, actual);
+    let formal = &fill(show.db(), formal, actual);
     if open(formal) {
         return Err(Stop::NotStatic(Why::Unsupported));
     }
     // LRM 14.3.5 requires a matching element of the actual for each element
     // of the formal.
-    if let Some(m) = mismatch(show, formal, actual, true, "") {
+    if let Some(m) = mismatch(show, formal, actual, true) {
         report(
             format!("the actual of port {name} lacks elements of the port: {m} (LRM 14.3.5)"),
             code::PORT_SHAPE,
@@ -982,7 +1031,7 @@ fn signal_actual(
     // More elements in the actual are legal: each element of the port is
     // associated with its match (LRM 6.5.7.1), and the rest of the actual
     // is not connected to the port.
-    if let Some(m) = mismatch(show, formal, actual, false, "") {
+    if let Some(m) = mismatch(show, formal, actual, false) {
         report(
             format!(
                 "port {name} has fewer elements than its actual: {m} {} not connected to the port (LRM 14.3.5, 6.5.7.1)",

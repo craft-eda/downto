@@ -19,6 +19,7 @@ use super::block::Block;
 use super::{ElabIssue, code};
 use crate::base::Name;
 use crate::db::{Db, Project};
+use crate::eval::subtype::Pairs;
 use crate::eval::{Const, ExtBind, ExtMap, ExtWhat, Severity, Stop, Sub};
 use crate::hir::{self, BodyId, DeclKind, Expr, ExprId, ExternalClass, Owner, PathKind, RegionId};
 use crate::index::UnitSource;
@@ -2060,7 +2061,7 @@ impl Index {
             ExtWhat::Object { sub, .. } => sub,
             ExtWhat::None(_) | ExtWhat::Decl(_) => return None,
         };
-        let (v, o) = first_length_difference(view, sub)?;
+        let (v, o) = first_length_difference(view, sub, &mut Pairs::default())?;
         (v > o).then(|| {
             format!(
                 "the external name views {} with {v} elements where the object has {o}: the elements beyond those of the object match none (LRM 8.7, 9.2.3)",
@@ -2152,7 +2153,10 @@ fn written(path: &hir::ExternalPath, index: &[Option<Result<IndexValue, Stop>>])
 
 /// The lengths of the first dimension where a view and its object differ:
 /// the view's and the object's.
-fn first_length_difference(view: &Sub, object: &Sub) -> Option<(u128, u128)> {
+fn first_length_difference(view: &Sub, object: &Sub, met: &mut Pairs) -> Option<(u128, u128)> {
+    if !met.first(view, object) {
+        return None;
+    }
     match (view, object) {
         (Sub::Array(v), Sub::Array(o)) => {
             if let (Some(vb), Some(ob)) = (&v.bounds, &o.bounds) {
@@ -2162,13 +2166,13 @@ fn first_length_difference(view: &Sub, object: &Sub) -> Option<(u128, u128)> {
                     }
                 }
             }
-            first_length_difference(&v.element, &o.element)
+            first_length_difference(&v.element, &o.element, met)
         }
         (Sub::Record(v), Sub::Record(o)) => v
             .fields
             .iter()
             .zip(&o.fields)
-            .find_map(|((_, a), (_, b))| first_length_difference(a, b)),
+            .find_map(|((_, a), (_, b))| first_length_difference(a, b, met)),
         _ => None,
     }
 }
@@ -2187,7 +2191,7 @@ fn view_mismatch(db: &dyn Db, project: Project, view: &Sub, object: &Sub) -> Opt
             )
         });
     }
-    let (v, o) = first_length_difference(view, object)?;
+    let (v, o) = first_length_difference(view, object, &mut Pairs::default())?;
     (v < o).then(|| {
         format!(
             "{v} elements where it has {o}: some of its elements have no matching element in the view"

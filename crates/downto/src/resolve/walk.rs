@@ -1,6 +1,6 @@
 //! Resolution of every name use of a unit's declarations and of each body.
 use super::data::{Exprs, Held, Items, exprs, items, name_path, stub, unit_kind};
-use super::imports::{conflict_message, region_imports, uninstantiated_decl, uninstantiated_unit};
+use super::imports::{region_imports, undenoted, uninstantiated_decl, uninstantiated_unit};
 use super::scope::{
     Frame, alternatives_of, chain, configured, extended_unit, label_decl, label_region,
 };
@@ -141,6 +141,10 @@ enum Want {
     Component,
     /// An entity, configuration or package unit name the index reports.
     Unit,
+    /// The uninstantiated package of a package instantiation or interface
+    /// package in a declarative part or interface list (LRM 4.9, 6.5.5),
+    /// which the index does not see.
+    Package,
     Label,
     /// A resolution function.
     Function,
@@ -1314,7 +1318,7 @@ impl<'a> Walker<'a> {
                 uninstantiated,
                 generic_map,
             } => {
-                let target = uninstantiated.map(|u| self.name(u, f, Want::Unit));
+                let target = uninstantiated.map(|u| self.name(u, f, Want::Package));
                 if let (
                     Some(u),
                     Some(den),
@@ -2707,49 +2711,33 @@ impl<'a> Walker<'a> {
     }
 
     fn simple(&mut self, site: Site, n: &Name, v: &Visible, want: Want) -> Den {
-        if v.conflict {
-            self.record(site.clone(), n, Res::Unresolved);
-            let message = conflict_message(self.db, n, &v.conflicting);
-            self.issue(code::CONFLICT, site, message);
-            return Den::Silent;
-        }
-        let defs = v.candidates();
+        let defs = if v.conflict {
+            Vec::new()
+        } else {
+            v.candidates()
+        };
         match defs.as_slice() {
             [] => {
                 self.record(site.clone(), n, Res::Unresolved);
-                if v.cycle {
-                    self.issue(
-                        crate::index::code::DEPENDENCY_CYCLE,
-                        site,
-                        format!("{n} cannot be resolved: what it denotes depends on itself"),
-                    );
+                let Some((code, message)) = undenoted(self.db, n, v) else {
                     return Den::Silent;
-                }
-                // A use clause that failed has been diagnosed already.
-                if v.unknown && !v.later {
-                    return Den::Silent;
-                }
-                let (code, message) = if v.later {
-                    (
-                        code::BEFORE_DECLARATION,
-                        format!("{n} is used before its declaration"),
-                    )
-                } else if want == Want::Component {
-                    (
+                };
+                let (code, message) = match want {
+                    Want::Component if code == code::UNDECLARED => (
                         code::MISSING_COMPONENT,
                         format!("no component {n} is visible"),
-                    )
-                } else if want == Want::Label {
-                    (
-                        code::UNDECLARED,
+                    ),
+                    Want::Label if code == code::UNDECLARED => (
+                        code,
                         format!("no loop labelled {n} encloses this statement"),
-                    )
-                } else {
-                    (code::UNDECLARED, format!("{n} is not declared"))
+                    ),
+                    // The index reports the name.
+                    Want::Unit if matches!(code, code::UNDECLARED | code::BEFORE_DECLARATION) => {
+                        return Den::Silent;
+                    }
+                    _ => (code, message),
                 };
-                if want != Want::Unit {
-                    self.issue(code, site, message);
-                }
+                self.issue(code, site, message);
                 Den::Silent
             }
             [one] => {
@@ -2758,7 +2746,7 @@ impl<'a> Walker<'a> {
                 Den::Defs(defs)
             }
             _ => {
-                if !matches!(want, Want::Value | Want::Unit)
+                if !matches!(want, Want::Value | Want::Unit | Want::Package)
                     && defs.iter().all(|d| !self.fits(d, want))
                 {
                     self.check(&site, n, &defs[0], want);
@@ -2830,7 +2818,7 @@ impl<'a> Walker<'a> {
                         )
                     )
             }
-            Want::Unit => {
+            Want::Unit | Want::Package => {
                 matches!(def, Def::Unit(_) | Def::Library(_))
                     || matches!(
                         kind,
@@ -2913,7 +2901,7 @@ impl<'a> Walker<'a> {
             let expected = match want {
                 Want::Type => "a type or subtype",
                 Want::Component => "a component",
-                Want::Unit => "a design unit",
+                Want::Unit | Want::Package => "a design unit",
                 Want::Function => "a resolution function",
                 Want::Procedure => "a procedure",
                 Want::ComponentOrProcedure => "a component or a procedure",
@@ -2959,7 +2947,7 @@ impl<'a> Walker<'a> {
                             self.check(&site, s, &found[0], want);
                             self.record(site, s, Res::Def(found[0].clone()));
                         } else {
-                            if !matches!(want, Want::Value | Want::Unit)
+                            if !matches!(want, Want::Value | Want::Unit | Want::Package)
                                 && found.iter().all(|d| !self.fits(d, want))
                             {
                                 self.check(&site, s, &found[0], want);

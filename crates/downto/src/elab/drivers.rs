@@ -15,13 +15,15 @@
 use super::ElabIssue;
 use super::code;
 use super::show::Show;
-use crate::base::Name;
+use crate::base::{FastSet, Name};
 use crate::db::{Db, Project};
-use crate::eval::{Severity, Sub, scalars};
+use crate::eval::subtype::Sizes;
+use crate::eval::{Severity, Sub};
 use crate::hir::{Expr, ExprId, Resolution};
 use crate::ir::FastMap;
 use crate::resolve::{self, Arena, DeclKey, Def};
 use crate::ty::{self, DeclTy, ResolutionInd, Subtype, TypeKind};
+use std::sync::Arc;
 
 /// One elaborated signal or port of the block.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -61,7 +63,7 @@ pub struct Drive {
 
 /// The signal of another instance an alias of an external name denotes:
 /// its path, the first scalar of the part, and the subtype of the view.
-type Remote = (std::sync::Arc<str>, u64, Option<Sub>);
+type Remote = (Arc<str>, u64, Option<Sub>);
 
 /// One source of a root.
 #[derive(Debug, Clone)]
@@ -142,7 +144,7 @@ impl Signals {
     pub(super) fn remote_alias(
         &mut self,
         key: DeclKey,
-        target: std::sync::Arc<str>,
+        target: Arc<str>,
         lo: u64,
         sub: Option<Sub>,
     ) {
@@ -385,19 +387,54 @@ fn sweep(sources: impl Iterator<Item = (u64, u64, u32)>, mut f: impl FnMut(u64, 
     }
 }
 
-/// Where the subtype of a signal resolves its scalars (LRM 6.4.2.3).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// Where the subtype of a signal resolves its scalars (LRM 6.4.2.3). The
+/// resolutions of elements are shared as the subtypes of elements are.
+#[derive(Debug, Clone)]
 pub enum Res {
     /// Resolved here and below.
     Yes,
     /// A scalar that is not resolved.
     No,
     /// An array whose elements resolve as this.
-    Elements(Box<Res>),
+    Elements(Arc<Res>),
     /// A record whose elements resolve as these, in order.
-    Fields(Vec<Res>),
+    Fields(Arc<[Res]>),
     /// Not known, as after an error: never an error itself.
     Unknown,
+}
+
+impl PartialEq for Res {
+    fn eq(&self, o: &Self) -> bool {
+        fn same(a: &Res, b: &Res, met: &mut FastSet<(usize, usize)>) -> bool {
+            match (a, b) {
+                (Res::Yes, Res::Yes) | (Res::No, Res::No) | (Res::Unknown, Res::Unknown) => true,
+                (Res::Elements(x), Res::Elements(y)) => {
+                    Arc::ptr_eq(x, y)
+                        || !met.insert((Arc::as_ptr(x) as usize, Arc::as_ptr(y) as usize))
+                        || same(x, y, met)
+                }
+                (Res::Fields(x), Res::Fields(y)) => {
+                    let at = |r: &Arc<[Res]>| r.as_ptr() as usize;
+                    x.len() == y.len()
+                        && (Arc::ptr_eq(x, y)
+                            || !met.insert((at(x), at(y)))
+                            || x.iter().zip(y.iter()).all(|(x, y)| same(x, y, met)))
+                }
+                _ => false,
+            }
+        }
+        same(self, o, &mut FastSet::default())
+    }
+}
+
+impl Eq for Res {}
+
+/// The outermost level alone: the subtype beside it in a header tells types
+/// apart.
+impl std::hash::Hash for Res {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+    }
 }
 
 fn resolution_of(
@@ -502,7 +539,7 @@ fn of_type(cx: &Cx<'_>, t: &ty::Ty, depth: u32) -> Res {
         | TypeKind::Floating
         | TypeKind::Physical { .. } => Res::No,
         TypeKind::Array { element, .. } => {
-            Res::Elements(Box::new(of_subtype(cx, element, depth + 1)))
+            Res::Elements(Arc::new(of_subtype(cx, element, depth + 1)))
         }
         TypeKind::Record { fields } => Res::Fields(
             fields
@@ -527,7 +564,7 @@ fn of_indication(cx: &Cx<'_>, r: &ResolutionInd, base: &ty::Ty, depth: u32) -> R
             else {
                 return Res::Unknown;
             };
-            Res::Elements(Box::new(of_indication(cx, inner, &element.base, depth + 1)))
+            Res::Elements(Arc::new(of_indication(cx, inner, &element.base, depth + 1)))
         }
         ResolutionInd::Record(list) => {
             let Some(TypeKind::Record { fields }) =
@@ -567,7 +604,7 @@ fn of_written(
             _ => Res::Unknown,
         },
         Resolution::Element(inner) => match ty::type_def(cx.db, cx.project, base).map(|d| d.kind) {
-            Some(TypeKind::Array { element, .. }) => Res::Elements(Box::new(of_written(
+            Some(TypeKind::Array { element, .. }) => Res::Elements(Arc::new(of_written(
                 cx,
                 inner,
                 res,
@@ -601,7 +638,14 @@ fn of_written(
 /// The first of the scalars `lo..hi` of an object of subtype `sub` that
 /// is not resolved, when `unresolved`; otherwise the first that is
 /// resolved or whose resolution is not known.
-fn first(res: &Res, sub: &Sub, lo: u64, hi: u64, unresolved: bool, depth: u32) -> Option<u64> {
+fn first(
+    res: &Res,
+    sub: &Sub,
+    (lo, hi): (u64, u64),
+    unresolved: bool,
+    depth: u32,
+    met: &mut Met,
+) -> Option<u64> {
     if lo >= hi {
         return None;
     }
@@ -615,13 +659,20 @@ fn first(res: &Res, sub: &Sub, lo: u64, hi: u64, unresolved: bool, depth: u32) -
         Res::Yes | Res::Unknown => unknown,
         Res::Elements(r) => {
             let Sub::Array(a) = sub else { return unknown };
-            let Some(es) = scalars(&a.element).filter(|&n| n > 0) else {
+            let Some(es) = met.sizes.of(&a.element).filter(|&n| n > 0) else {
                 return unknown;
             };
             let el = &a.element;
             let (head, last) = (lo / es, (hi - 1) / es);
             let off = head * es;
-            if let Some(x) = first(r, el, lo - off, (hi - off).min(es), unresolved, depth + 1) {
+            if let Some(x) = whole_or_part(
+                r,
+                el,
+                (lo - off, (hi - off).min(es)),
+                unresolved,
+                depth + 1,
+                met,
+            ) {
                 return Some(off + x);
             }
             if head == last {
@@ -629,26 +680,27 @@ fn first(res: &Res, sub: &Sub, lo: u64, hi: u64, unresolved: bool, depth: u32) -
             }
             // Every whole element between resolves alike.
             if head + 1 < last
-                && let Some(x) = first(r, el, 0, es, unresolved, depth + 1)
+                && let Some(x) = whole_or_part(r, el, (0, es), unresolved, depth + 1, met)
             {
                 return Some((head + 1) * es + x);
             }
             let off = last * es;
-            first(r, el, 0, hi - off, unresolved, depth + 1).map(|x| off + x)
+            whole_or_part(r, el, (0, hi - off), unresolved, depth + 1, met).map(|x| off + x)
         }
         Res::Fields(rs) => {
             let Sub::Record(rec) = sub else {
                 return unknown;
             };
             let mut at = 0u64;
-            for ((_, f), r) in rec.fields.iter().zip(rs) {
-                let Some(n) = scalars(f) else {
+            for ((_, f), r) in rec.fields.iter().zip(rs.iter()) {
+                let Some(n) = met.sizes.of(f) else {
                     return if unresolved { None } else { Some(lo.max(at)) };
                 };
                 let end = at.saturating_add(n);
                 let (a, b) = (lo.max(at), hi.min(end));
                 if a < b
-                    && let Some(x) = first(r, f, a - at, b - at, unresolved, depth + 1)
+                    && let Some(x) =
+                        whole_or_part(r, f, (a - at, b - at), unresolved, depth + 1, met)
                 {
                     return Some(at + x);
                 }
@@ -659,11 +711,47 @@ fn first(res: &Res, sub: &Sub, lo: u64, hi: u64, unresolved: bool, depth: u32) -
     }
 }
 
+/// [`first`], which looks at each whole subtype once: an interval cuts at most
+/// two of the parts at each level.
+fn whole_or_part(
+    res: &Res,
+    sub: &Sub,
+    (lo, hi): (u64, u64),
+    unresolved: bool,
+    depth: u32,
+    met: &mut Met,
+) -> Option<u64> {
+    let at = match res {
+        Res::Elements(r) => Arc::as_ptr(r) as usize,
+        Res::Fields(rs) => rs.as_ptr() as usize,
+        Res::Yes | Res::No | Res::Unknown => 0,
+    };
+    let whole = at != 0 && lo == 0 && met.sizes.of(sub) == Some(hi);
+    let key = (at, sub.address(), unresolved);
+    if whole && let Some(x) = met.whole.get(&key) {
+        return *x;
+    }
+    let x = first(res, sub, (lo, hi), unresolved, depth, met);
+    if whole {
+        met.whole.insert(key, x);
+    }
+    x
+}
+
+/// What a search for unresolved scalars has found.
+#[derive(Default)]
+struct Met {
+    sizes: Sizes,
+    /// The result for each whole subtype and its resolution.
+    whole: FastMap<(usize, usize, bool), Option<u64>>,
+}
+
 /// The first run of the scalars `lo..hi` of an object of subtype `sub`
 /// that are not resolved.
 fn unresolved_run(res: &Res, sub: &Sub, lo: u64, hi: u64) -> Option<(u64, u64)> {
-    let a = first(res, sub, lo, hi, true, 0)?;
-    let b = first(res, sub, a, hi, false, 0).unwrap_or(hi);
+    let mut met = Met::default();
+    let a = first(res, sub, (lo, hi), true, 0, &mut met)?;
+    let b = first(res, sub, (a, hi), false, 0, &mut met).unwrap_or(hi);
     Some((a, b))
 }
 
@@ -672,10 +760,20 @@ fn unresolved_run(res: &Res, sub: &Sub, lo: u64, hi: u64) -> Option<(u64, u64)> 
 /// otherwise `(3)`, `(7 downto 4)`, `.f`, `(1).f` and so on, one per part.
 pub(super) fn parts(show: &Show<'_>, sub: &Sub, lo: u64, hi: u64) -> Vec<String> {
     let mut out = Vec::new();
-    part(show, sub, lo, hi, String::new(), &mut out, 0);
+    part(
+        show,
+        sub,
+        lo,
+        hi,
+        String::new(),
+        &mut out,
+        0,
+        &mut Sizes::default(),
+    );
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn part(
     show: &Show<'_>,
     sub: &Sub,
@@ -684,13 +782,14 @@ fn part(
     prefix: String,
     out: &mut Vec<String>,
     depth: u32,
+    sizes: &mut Sizes,
 ) {
     // The output is bounded by the parts a driver's interval can cross:
     // a name gives one interval, and so does each association.
     if out.len() >= 64 || depth > 64 {
         return;
     }
-    let Some(total) = scalars(sub) else {
+    let Some(total) = sizes.of(sub) else {
         out.push(format!("{prefix}(?)"));
         return;
     };
@@ -708,7 +807,7 @@ fn part(
         Sub::Record(r) => {
             let mut at = 0u64;
             for (n, f) in &r.fields {
-                let Some(size) = scalars(f) else { return };
+                let Some(size) = sizes.of(f) else { return };
                 let end = at.saturating_add(size);
                 let (a, b) = (lo.max(at), hi.min(end));
                 if a < b {
@@ -720,13 +819,14 @@ fn part(
                         format!("{prefix}.{n}"),
                         out,
                         depth + 1,
+                        sizes,
                     );
                 }
                 at = end;
             }
         }
         Sub::Array(a) => {
-            let (Some(dims), Some(es)) = (a.bounds.as_ref(), scalars(&a.element)) else {
+            let (Some(dims), Some(es)) = (a.bounds.as_ref(), sizes.of(&a.element)) else {
                 out.push(format!("{prefix}(?)"));
                 return;
             };
@@ -772,6 +872,7 @@ fn part(
                     format!("{prefix}({})", index(e)),
                     out,
                     depth + 1,
+                    sizes,
                 );
             }
             if whole_lo < whole_hi {
@@ -798,6 +899,7 @@ fn part(
                     format!("{prefix}({})", index(e)),
                     out,
                     depth + 1,
+                    sizes,
                 );
             }
         }
@@ -807,7 +909,20 @@ fn part(
 
 #[cfg(test)]
 mod tests {
-    use super::sweep;
+    use super::{Res, sweep};
+
+    /// Equal resolutions compare equal whatever they share, and a shared
+    /// part is compared once: 2 to the power of 100 scalars here.
+    #[test]
+    fn shared_resolutions_are_compared_once() {
+        let nested = |scalar: Res| {
+            (0..100).fold(scalar, |r, _| {
+                Res::Fields([Res::Elements(r.clone().into()), Res::Elements(r.into())].into())
+            })
+        };
+        assert_eq!(nested(Res::Yes), nested(Res::Yes));
+        assert_ne!(nested(Res::Yes), nested(Res::No));
+    }
 
     /// A small generator of pseudo-random numbers, so that the test needs
     /// no dependency and every run sees the same cases.
