@@ -1362,7 +1362,13 @@ impl Ev<'_> {
                 {
                     return self.early_part(sc, arena, d);
                 }
-                values
+                if values.decls.get(d.0 as usize).is_some_and(lacking)
+                    && let Some(site) = self.passed_as(&sc.site)
+                {
+                    instance_values(self.db, self.project, site, arena)
+                } else {
+                    values
+                }
             }
         };
         if values.global_subtypes.get(d.0 as usize) == Some(&true) {

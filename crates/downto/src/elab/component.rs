@@ -708,6 +708,8 @@ impl<'a> Elab<'a> {
             };
             let (generic, names) = match self.binding_package(unit, x) {
                 Some((p, site)) => {
+                    let fits = super::typed::instance_for(self.db, self.project, k, &site);
+                    let p = p.filter(|_| fits);
                     let names = super::typed::package_names(
                         self.db,
                         self.project,
@@ -716,7 +718,9 @@ impl<'a> Elab<'a> {
                         self.typing.types.as_ref(),
                         &self.typing.subs,
                     );
-                    (super::block::Generic::Package(p), Some(names))
+                    let other = super::block::Generic::Other;
+                    let g = p.map_or(other, super::block::Generic::Package);
+                    (g, fits.then_some(names))
                 }
                 None => {
                     let v = self.binding_actual(unit, x, issues);
@@ -738,12 +742,12 @@ impl<'a> Elab<'a> {
     }
 
     /// The package the actual `x` of a binding indication of `unit` names,
-    /// if it names one, and that name.
+    /// if it names one, where it is known, and that name.
     fn binding_package(
         &mut self,
         unit: UnitSource,
         x: ExprId,
-    ) -> Option<(crate::eval::PackageActual, resolve::Container)> {
+    ) -> Option<(Option<crate::eval::PackageActual>, resolve::Container)> {
         let def = if unit == self.arch {
             self.unit_res.get(&x).cloned()
         } else {
@@ -760,7 +764,7 @@ impl<'a> Elab<'a> {
         } else {
             self.conf_ev(unit)
         };
-        Some((ev.package_actual(&c), c))
+        Some((ev.passed_package(&c), c))
     }
 
     /// The value of the actual `x` of a binding indication of `unit`.
@@ -1298,7 +1302,7 @@ impl<'a> Elab<'a> {
                 },
                 (Slot::Whole(x), Some((unit, _))) => self
                     .binding_package(unit, x)
-                    .and_then(|(p, _)| p.container()),
+                    .and_then(|(p, c)| p.map_or(Some(c), |p| p.container())),
                 _ => None,
             };
             out.extend(package.map(|c| (k, c)));

@@ -649,7 +649,7 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn set_words(&self, s: &Set) -> String {
+    pub(super) fn set_words(&self, s: &Set) -> String {
         let parts = s.parts();
         let names = |n: usize| -> Vec<String> {
             let types = s.tys.iter().map(|t| self.ty_name(t));

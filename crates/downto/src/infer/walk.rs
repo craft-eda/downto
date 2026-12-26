@@ -88,11 +88,15 @@ impl Engine<'_> {
                 HirTypeDef::Array { indices, element } => {
                     for (n, i) in indices.iter().enumerate() {
                         if let Index::Constrained(e) = i {
-                            let found = self.range(*e, None);
-                            if let (Some(found), DeclTy::Type(def)) = (found, t)
-                                && let ty::TypeKind::Array { indices, .. } = &def.kind
-                                && indices.get(n).is_some_and(|i| i.subtype.is_none())
-                            {
+                            let given = match t {
+                                DeclTy::Type(ty::TypeDef {
+                                    kind: ty::TypeKind::Array { indices, .. },
+                                    ..
+                                }) => indices.get(n).map(|i| i.subtype.as_ref()),
+                                _ => None,
+                            };
+                            let found = self.idx_discrete(*e, given.flatten());
+                            if let (Some(found), Some(None)) = (found, given) {
                                 self.idx_found(d, n as u32, found);
                             }
                         }
@@ -159,7 +163,8 @@ impl Engine<'_> {
                     DeclTy::Object(s) if !self.unknown(&s.base) => {
                         self.range(*e, Some(s.base.clone()))
                     }
-                    _ => self.range(*e, None),
+                    DeclTy::Object(s) => self.idx_discrete(*e, Some(s)),
+                    _ => self.idx_discrete(*e, None),
                 };
                 if !matches!(t, DeclTy::Object(_))
                     && let Some(found) = found

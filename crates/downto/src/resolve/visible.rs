@@ -96,7 +96,7 @@ pub fn resolve_name_query(
 /// else: each later frame is entered at the same position, and the frames
 /// a lookup groups by completion keep their grouping. In the region
 /// reached, the position becomes the first of its run ([`canonical_pos`]).
-fn canonical_frame(db: &dyn Db, start: Frame, name: &Name, own: Option<&Held>) -> Frame {
+pub(crate) fn canonical_frame(db: &dyn Db, start: Frame, name: &Name, own: Option<&Held>) -> Frame {
     use crate::hir::TypeKind;
     let mut f = start;
     let mut slot: Option<Held> = None;
