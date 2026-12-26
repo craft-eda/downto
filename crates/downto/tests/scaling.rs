@@ -1861,6 +1861,113 @@ fn configuration_specifications_are_collected_once_for_a_region() {
     }
 }
 
+/// `n` instances of a component bound by one configuration specification
+/// that lists all their labels.
+fn listed_instances(n: usize) -> String {
+    let labels: Vec<String> = (0..n).map(|i| format!("u{i}")).collect();
+    let instances: String = labels.iter().map(|u| format!("  {u} : leaf;\n")).collect();
+    format!(
+        "entity leaf is end entity;\narchitecture a of leaf is begin end architecture;\n\
+         entity top is end entity;\narchitecture rtl of top is\n  component leaf is end component;\n  \
+         for {} : leaf use entity work.leaf(a);\nbegin\n{instances}end architecture;\n",
+        labels.join(", ")
+    )
+}
+
+/// Configuration specifications (LRM 7.3) find the statements their labels
+/// name, and where those and the specifications are written, from one search
+/// of the region, and not from one for each label.
+#[test]
+fn configuration_specifications_find_their_labels_in_linear_work() {
+    for (what, src) in [
+        (
+            "a specification for each instance",
+            bound_instances as fn(usize) -> String,
+        ),
+        ("a specification for all instances", listed_instances),
+    ] {
+        let run = |n: usize| {
+            let s = session(&[("t.vhd", "work", &src(n))]);
+            let report = s
+                .elab(&downto::api::ElabRequest::new("work", "top"))
+                .expect("root");
+            assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+            assert_eq!(
+                s.take_executions().get("instantiations").copied(),
+                Some(1),
+                "{what}: the statements of the unit are read once"
+            );
+            s.take_steps()
+        };
+        for step in ["label search", "listed item"] {
+            assert_linear(&format!("{what}, {step}"), 50, |n| {
+                run(n).get(step).copied().expect("a counted step")
+            });
+        }
+    }
+}
+
+/// An entity that instantiates itself `n` times with a record type of its
+/// generic type as the actual, the statements `more` beside the instance: the
+/// type of the innermost instance has 2 to the power of `n` elements, but
+/// only `n` different records.
+fn records_of_a_generic_type(n: usize, more: &str) -> String {
+    format!(
+        "entity e is\n  generic (type t; n : natural);\n  port (p : inout t);\nend entity;\n\
+         architecture a of e is\n  type r is record\n    a : t;\n    b : t;\n  end record;\n  \
+         type ar is array (0 to 0) of r;\n  signal s : r;\n  signal w : ar;\nbegin\n{more}  \
+         g : if n > 0 generate\n    u : entity work.e generic map (t => r, n => n - 1) port map (p => s);\n  \
+         end generate;\nend architecture;\n\
+         entity top is end entity;\narchitecture a of top is\n  signal b : bit;\nbegin\n  \
+         u : entity work.e generic map (t => bit, n => {n}) port map (p => b);\nend architecture;\n"
+    )
+}
+
+/// The subtypes and resolutions of nested instances are shared, and every
+/// walk over one visits what it is made of once: a walk or a copy that did
+/// not would not end for the 2 to the power of 100 elements here.
+#[test]
+fn records_of_a_generic_type_are_shared_by_nested_instances() {
+    let elab = |n: usize, more: &str| {
+        let s = session(&[("t.vhd", "work", &records_of_a_generic_type(n, more))]);
+        s.elab(&downto::api::ElabRequest::new("work", "top"))
+            .expect("root")
+    };
+    let copies = "  p <= s.a;\n  process\n    variable v : r;\n  begin\n    v.a := w(0).b;\n    \
+                  w(0) <= v;\n    wait;\n  end process;\n";
+    for more in ["", copies] {
+        let report = elab(100, more);
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(report.metrics.instances, 102);
+    }
+    // Two sources of an unresolved port (LRM 6.4.2.3).
+    let report = elab(100, "  p <= s.a;\n  p <= s.b;\n");
+    assert!(
+        report.diagnostics.iter().any(|(_, d)| d.code == "DT0458"),
+        "{:?}",
+        report.diagnostics
+    );
+}
+
+/// A port of a generic type and its actual have the same subtype, which the
+/// checks of the association do not walk: not for the index ranges the port
+/// takes from the actual (LRM 5.3.2.2), nor for their matching elements
+/// (14.3.5).
+#[test]
+fn ports_of_a_generic_type_are_associated_in_linear_work() {
+    for step in ["filled subtype", "matched subtype"] {
+        assert_linear(step, 25, |n| {
+            let s = session(&[("t.vhd", "work", &records_of_a_generic_type(n, ""))]);
+            let report = s
+                .elab(&downto::api::ElabRequest::new("work", "top"))
+                .expect("root");
+            assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+            assert_eq!(report.metrics.instances, n + 2);
+            s.take_steps().get(step).copied().expect("a counted step")
+        });
+    }
+}
+
 /// The types dump finds the object of the alias of a slice from the name
 /// itself, not by reading every name of the unit.
 #[test]

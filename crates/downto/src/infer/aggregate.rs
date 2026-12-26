@@ -512,8 +512,20 @@ impl Engine<'_> {
             return;
         }
         let (scope, pos) = self.place;
-        let defs = crate::resolve::resolve_name_query(self.db, self.project, scope, pos, n.clone())
-            .candidates();
+        let visible =
+            crate::resolve::resolve_name_query(self.db, self.project, scope, pos, n.clone());
+        // The choice of an array aggregate is an expression or a discrete
+        // range (LRM 9.3.3.1), so its name is reported as any other is.
+        if let Some((code, message)) = crate::resolve::undenoted(self.db, &n, &visible) {
+            self.out.issues.push(Issue {
+                related: Vec::new(),
+                code,
+                expr: x,
+                message,
+            });
+            return;
+        }
+        let defs = visible.candidates();
         let overloadable = |d: &Def, e: &mut Self| match d {
             Def::Implicit(_) => true,
             Def::Decl(k) => matches!(
@@ -537,8 +549,8 @@ impl Engine<'_> {
             ([d], true) => Res::Def(d.clone()),
             ([], false) if over.len() == 1 => Res::Def(over.remove(0)),
             ([], false) => Res::Overloaded(Arc::from(over)),
-            // Not declared, or not one meaning: name resolution reports
-            // neither in a choice; typing leaves it.
+            // Only a use clause that failed might declare it, or a region
+            // declares it twice: both are reported where they are.
             _ => return,
         };
         if let Res::Def(Def::Decl(k)) = &res {

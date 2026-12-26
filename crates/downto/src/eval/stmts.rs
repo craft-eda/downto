@@ -26,6 +26,7 @@
 use super::choices::{ChoiceValues, Selection};
 use super::direct::{Ev, Own, Slot};
 use super::ops::{self, Fault, code};
+use super::subtype::Pairs;
 use super::value::{Bounds, Dir, Value};
 use super::{ArenaValues, DeclVal, GenChoice, Issue, Loc, Severity, Stop, Sub, Why, arena_values};
 use crate::base::{FastMap, FastSet};
@@ -1558,13 +1559,13 @@ impl Shape {
                 },
                 _ => None,
             },
-            Shape::Sub(have) => misses(have, want, 0),
+            Shape::Sub(have) => misses(have, want, 0, &mut Pairs::default()),
         }
     }
 }
 
-fn misses(have: &Sub, want: &Sub, depth: u32) -> Option<(u128, u128)> {
-    if depth > DEPTH {
+fn misses(have: &Sub, want: &Sub, depth: u32, met: &mut Pairs) -> Option<(u128, u128)> {
+    if depth > DEPTH || !met.first(have, want) {
         return None;
     }
     match (have, want) {
@@ -1579,13 +1580,13 @@ fn misses(have: &Sub, want: &Sub, depth: u32) -> Option<(u128, u128)> {
             if a.iter().any(|b| b.len() == 0) {
                 return None;
             }
-            misses(&h.element, &w.element, depth + 1)
+            misses(&h.element, &w.element, depth + 1, met)
         }
         (Sub::Record(h), Sub::Record(w)) if h.fields.len() == w.fields.len() => h
             .fields
             .iter()
             .zip(&w.fields)
-            .find_map(|((_, a), (_, b))| misses(a, b, depth + 1)),
+            .find_map(|((_, a), (_, b))| misses(a, b, depth + 1, met)),
         _ => None,
     }
 }
