@@ -236,14 +236,30 @@ impl<'a> Build<'a> {
         self.through(arena).map(|t| &t.0)
     }
 
+    /// What stands for the body that holds the declaration `k`, itself or
+    /// the package instance it is seen through, where a callee of a package
+    /// instance has that body: 0 for none.
+    pub(super) fn held_by(&self, k: &DeclKey) -> usize {
+        (self.through(outermost(k).arena)).map_or(0, |t| place_of(&t.1))
+    }
+
     /// What the declarations of the uninstantiated package are in the
-    /// instance `site`.
+    /// instance `site`. One in a callee of an instance has what is around it
+    /// from that one, at any depth (LRM 4.9).
     fn subst(&self, site: &Container) -> Option<Rc<Subst<'a>>> {
-        if let Some(s) = self.substs.borrow().get(site) {
+        let around = match site {
+            Container::Decl(k) => self.through(outermost(k).arena),
+            Container::Unit(_) => None,
+        };
+        let key = (site.clone(), around.map_or(0, |a| place_of(&a.1)));
+        if let Some(s) = self.substs.borrow().get(&key) {
             return s.clone();
         }
-        let s = Subst::of_instance(self.db, self.project, site).map(Rc::new);
-        self.substs.borrow_mut().insert(site.clone(), s.clone());
+        let s = Subst::of_instance(self.db, self.project, site).map(|s| match around {
+            Some((_, outer)) => Rc::new(s.within(outer)),
+            None => Rc::new(s),
+        });
+        self.substs.borrow_mut().insert(key, s.clone());
         s
     }
 
@@ -252,7 +268,12 @@ impl<'a> Build<'a> {
     pub(super) fn decl_type(&self, k: &DeclKey) -> DeclTy {
         // Typing sees no declaration of a package body through an instance.
         let s = match &k.instance {
-            Some(i) if self.in_body(k, i.depth as usize) => self.subst(&i.container),
+            Some(i)
+                if self.in_body(k, i.depth as usize)
+                    || self.through(outermost(k).arena).is_some() =>
+            {
+                self.subst(&i.container)
+            }
             Some(_) => None,
             None => self.through(k.arena).map(|t| t.1.clone()),
         };
@@ -520,7 +541,13 @@ impl<'a> Build<'a> {
 
     /// The subprogram `k`, or why no call of it is lowered.
     fn callable(&mut self, k: &DeclKey) -> R<Result<Rc<Callable>, &'static str>> {
-        let Some(k) = self.canonical(k) else {
+        // What a generic denotes that a callee of an instance gives to an
+        // instance of its own is seen from there.
+        let mut k = k.clone();
+        if let Some((_, s)) = self.through(self.statement_arena()) {
+            s.key(&mut k);
+        }
+        let Some(k) = self.canonical(&k) else {
             return Ok(Err(ELSEWHERE));
         };
         let (level, within) = match self.declared_at(&k) {
@@ -1709,6 +1736,19 @@ fn unbound(ty: &mut Type) {
             }
         }
     }
+}
+
+/// The declaration `k`, or the outermost instance it is seen through.
+pub(super) fn outermost(mut k: &DeclKey) -> &DeclKey {
+    while let Some(Container::Decl(c)) = k.instance.as_ref().map(|i| &i.container) {
+        k = c;
+    }
+    k
+}
+
+/// A number for a substitution, which is kept as long as the unit is lowered.
+fn place_of(s: &Rc<Subst<'_>>) -> usize {
+    Rc::as_ptr(s) as usize
 }
 
 /// Whether `v` has at most [`ELEMENTS`] elements, those of its elements

@@ -31,7 +31,7 @@ Each slice delivers the requirements below for the constructs it names, and remo
 | D3b | DS-5, DS-8, DS-9 | Process statements with their objects, concurrent procedure calls and assertions as their equivalent processes, and sequential statements |
 | D3c | DS-5 | The user-defined attributes of what the design lists, whose values can be any expression |
 | D4 | DS-10 | Subprograms, one per call shape, but for methods and the instances of generic subprograms |
-| D4b | DS-10 | The callees D4 leaves unknown: methods of protected types with their private variables, instances of generic subprograms, and what a generic denotes that a design entity around the unit declares |
+| D4b | DS-10 | The callees D4 leaves unknown: methods of protected types with their private variables, instances of generic subprograms, what a generic denotes that a design entity around the unit declares, and the values that an instance in a subprogram makes of the generics of a package instance around it |
 | D5 | DS-11 | Identity of predefined operations and of the functions of the IEEE packages |
 | D6 | DS-14 | Limits of the stage and cancellation from another thread |
 | D7 | DS-7 | Formals associated by part or through a conversion (#119, #120, #121, #122) |

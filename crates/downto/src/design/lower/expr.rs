@@ -845,7 +845,10 @@ impl<'a> Build<'a> {
         let scope = self.scope.as_ref().map_or(0, |s| Arc::as_ptr(s) as usize);
         let key = (scope, d.clone());
         let library = match (&d.mark, &d.base) {
-            (Some(k), _) | (None, Ty::Decl(k)) => eval::library_key(self.db, k),
+            // What a callee of an instance declares is another type in each.
+            (Some(k), _) | (None, Ty::Decl(k)) => {
+                self.held_by(k) == 0 && eval::library_key(self.db, k)
+            }
             _ => true,
         };
         let marks = match library {

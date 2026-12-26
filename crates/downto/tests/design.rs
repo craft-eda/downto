@@ -747,6 +747,7 @@ fn check_unit(d: &DesignUnit) {
     }
     check_calls(u);
     check_taken(u, &local);
+    check_instances(u);
     for (i, s) in u.stmts.iter().enumerate() {
         at(s.span);
         let mut within = |list: &[StmtId]| {
@@ -843,6 +844,21 @@ fn check_unit(d: &DesignUnit) {
     }
     let lost = placed.iter().position(|p| !p).map(|i| d.span(SpanId(i as u32)));
     assert!(lost.is_none(), "a place is of nothing: {lost:?}");
+}
+
+/// What a unit refers to is of an instance and never of the package that is
+/// not instantiated, whose declarations stand beside those of the instance.
+fn check_instances(u: &Unit) {
+    let of: HashSet<_> = u.declarations.iter().filter_map(|d| d.uninstantiated).collect();
+    let globals = u.globals.iter().filter_map(|g| match g.origin {
+        GlobalOrigin::Package(d) => Some(d),
+        GlobalOrigin::External(_) => None,
+    });
+    let packages = u.objects.iter().filter_map(|o| o.package);
+    for d in globals.chain(packages).chain(u.subprograms.iter().map(|s| s.declaration)) {
+        let name = u.expanded_name(d);
+        assert!(!of.contains(&d), "{name} is of a package that is not instantiated");
+    }
 }
 
 /// What the subtypes read cannot change after their declarations: constants,

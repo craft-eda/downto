@@ -58,6 +58,10 @@ The subtype of a parameter is elaborated at each call (LRM 14.6), so its bounds 
 
 Where the argument has an index range only when the design runs, so has the parameter, and what the body makes of its range has bounds that are expressions. This extends the exception 0065 made for constants to parameters and results. The alternative, an unknown subtype, would take the types of most bodies away.
 
+## Instances in subprograms of instances
+
+A subprogram of a package instance can declare a generic package, or an instance of one that stands beside it (LRM 4.3). The body of the inner instance reads what is declared around its uninstantiated package, and that is of the outer instance (LRM 4.9). Alternatives: an unknown callee, or the substitutions of all instances around the callee, the inner one first. Decision: the second. It gives each name its declaration and each type its base. Evaluation knows only one instance at a time there, so a value or subtype that the inner instance makes of outer generics is unknown (DS-12). As a safeguard, the name of an object of an uninstantiated package is an unknown, never a reference to it.
+
 ## What a generic denotes
 
 A call of a generic subprogram names the callee or operation of what the generic denotes, with the names and defaults of the generic (LRM 6.5.4, 9.3.4, note 2). Where a design entity around the unit declares that, the body reads objects of another unit. Alternatives: give the unit entries for the objects of the other one, which is a form the format does not have; or an unknown callee. Decision: the unknown, until a slice adds the form. An entity that instantiates itself declares the same subprogram as the one around it, with other constants. The two are told apart, so the inner one is never taken for the outer.

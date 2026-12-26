@@ -525,7 +525,7 @@ enum Logged {
     Mark(Box<MarkKey>),
     Callee(DeclKey),
     /// An entry of `Build::local`.
-    Local(Box<(Container, DeclKey)>),
+    Local(Box<(usize, DeclKey)>),
     /// A callee that waits at this entry of `Build::contexts`.
     Subprogram(usize),
     /// The object that came last, a bound of a subtype.
@@ -536,6 +536,10 @@ enum Logged {
 type MarkKey = (usize, Subtype);
 
 type Marks = FastMap<MarkKey, (Option<Arc<TypeScope>>, TypeId)>;
+
+/// Substitutions by the instance and, where a callee of an instance has it,
+/// that one's: [`Build::held_by`].
+type Substs<'a> = FastMap<(Container, usize), Option<Rc<ty::Subst<'a>>>>;
 
 /// The tables of a unit while it is lowered.
 struct Build<'a> {
@@ -549,11 +553,12 @@ struct Build<'a> {
     sources: FastMap<Arena, Rc<Source>>,
     declared: FastMap<Container, DeclarationId>,
     /// The same for what the callees of package instances declare.
-    local: FastMap<(Container, DeclKey), DeclarationId>,
+    local: FastMap<(usize, DeclKey), DeclarationId>,
     /// The statements without a label of the units looked at.
     unlabelled: FastMap<UnitSource, Rc<Unlabelled>>,
     /// The entries of the bodies of package instances with objects.
-    bodies: FastMap<DeclKey, DeclarationId>,
+    /// Where a callee of an instance declares one: [`Build::held_by`].
+    bodies: FastMap<(usize, DeclKey), DeclarationId>,
     declarations: Vec<Declaration>,
     interned: FastMap<Type, TypeId>,
     types: Vec<Type>,
@@ -581,7 +586,7 @@ struct Build<'a> {
     contexts: Vec<subprogram::Context<'a>>,
     shaping: shaping::Shaping,
     /// What the declarations of generic packages are in their instances.
-    substs: std::cell::RefCell<FastMap<Container, Option<Rc<ty::Subst<'a>>>>>,
+    substs: std::cell::RefCell<Substs<'a>>,
     /// The subtypes declared in callees whose bounds are known only when they
     /// are called.
     dynamics: FastMap<DeclKey, TypeId>,
@@ -1620,25 +1625,25 @@ impl<'a> Build<'a> {
 
     /// The entry of a declaration outside the unit's own tables.
     fn declaration(&mut self, k: &DeclKey) -> R<DeclarationId> {
-        let site = match k.instance {
-            None => self.instance_of(k.arena).cloned(),
-            Some(_) => None,
-        };
-        match site {
-            Some(i) => self.local_declaration(k, i),
-            None => self.container(&Container::Decl(k.clone())),
+        match self.held_by(k) {
+            0 => self.container(&Container::Decl(k.clone())),
+            by => self.local_declaration(k, by),
         }
     }
 
-    /// The entry of the declaration `k` of the body of a subprogram as the
-    /// package instance `i` has it.
-    fn local_declaration(&mut self, k: &DeclKey, i: Arc<Instance>) -> R<DeclarationId> {
-        let of = (i.container.clone(), k.clone());
+    /// The entry of the declaration `k` of the body of a subprogram, or of a
+    /// package instance declared there, as the package instance has it that
+    /// the subprogram is of.
+    fn local_declaration(&mut self, k: &DeclKey, by: usize) -> R<DeclarationId> {
+        let of = (by, k.clone());
         if let Some(&id) = self.local.get(&of) {
             return Ok(id);
         }
-        let uninstantiated = Some(self.container(&Container::Decl(k.clone()))?);
-        let (library, path) = self.local_path(k, &i)?;
+        let uninstantiated = Some(match k.instance {
+            Some(_) => self.declaration(&k.uninstantiated())?,
+            None => self.container(&Container::Decl(k.clone()))?,
+        });
+        let (library, path) = self.local_path(k)?;
         let span = self.span(k);
         let id = DeclarationId(self.declarations.len() as u32);
         self.declarations.push(Declaration {
@@ -1652,18 +1657,35 @@ impl<'a> Build<'a> {
         Ok(id)
     }
 
-    /// The way to that declaration, through the instance.
-    fn local_path(&mut self, k: &DeclKey, i: &Arc<Instance>) -> R<(Name, Vec<Segment>)> {
-        let Arena::Body(b) = k.arena else {
+    /// The way to the declaration `k`, through the instances that the callees
+    /// around it are of.
+    fn local_path(&mut self, k: &DeclKey) -> R<(Name, Vec<Segment>)> {
+        if self.held_by(k) == 0 {
+            return self.path(k);
+        }
+        if let Some(i) = &k.instance {
+            let Container::Decl(c) = &i.container else {
+                return self.path(k);
+            };
+            let (library, mut path) = self.local_path(c)?;
+            let from = i.depth as usize;
+            if self.in_body(k, from) {
+                path.push(Segment::Body);
+            }
+            self.path_from(k, from, &mut path)?;
+            return Ok((library, path));
+        }
+        let (Arena::Body(b), Some(i)) = (k.arena, self.instance_of(k.arena).cloned()) else {
             return broken(format!("{} is local to no body", k.name));
         };
         let own = self.specification(b)?;
         let (library, mut path) = match own.arena {
-            Arena::Body(_) => self.local_path(&own, i)?,
-            Arena::Unit(_) => {
+            // Declared in a callee of the instance, and not by it.
+            Arena::Body(_) if self.held_by(&own) == self.held_by(k) => self.local_path(&own)?,
+            _ => {
                 let own = self.declared_first(&own);
-                self.path(&DeclKey {
-                    instance: Some(i.clone()),
+                self.local_path(&DeclKey {
+                    instance: Some(i),
                     ..own
                 })?
             }
@@ -1713,10 +1735,11 @@ impl<'a> Build<'a> {
     /// The entry of the body of the package instance `k`, that of its
     /// uninstantiated package being `body`. It is where the instance is.
     fn instance_body(&mut self, k: &DeclKey, body: &Container) -> R<DeclarationId> {
-        if let Some(&id) = self.bodies.get(k) {
+        let of = (self.held_by(k), k.clone());
+        if let Some(&id) = self.bodies.get(&of) {
             return Ok(id);
         }
-        let (library, mut path) = self.path(k)?;
+        let (library, mut path) = self.local_path(k)?;
         path.push(Segment::Body);
         let uninstantiated = Some(self.container(body)?);
         let span = self.span(k);
@@ -1727,7 +1750,7 @@ impl<'a> Build<'a> {
             uninstantiated,
             span,
         });
-        self.bodies.insert(k.clone(), id);
+        self.bodies.insert(of, id);
         Ok(id)
     }
 

@@ -2940,6 +2940,25 @@ fn design_subprograms() -> Vec<Growing> {
             );
             top(&(SIGNALS.to_owned() + &declared), &process)
         }),
+        ("package instances in a subprogram of one", |n| {
+            let instances = joined(n, "", |k| {
+                format!("      package l{k} is new lp generic map (y => {k});\n")
+            });
+            let calls = joined(n, "", |k| format!("      r := l{k}.lf(r);\n"));
+            let declared = format!(
+                "  package gp is\n    generic (w : natural);\n    \
+                 function outer(n : integer) return integer;\n  end package;\n  \
+                 package body gp is\n    function outer(n : integer) return integer is\n      \
+                 package lp is\n        generic (y : integer);\n        \
+                 function lf(a : integer) return integer;\n      end package;\n      \
+                 package body lp is\n        function lf(a : integer) return integer is\n        \
+                 begin\n          return a + y + w;\n        end function;\n      \
+                 end package body;\n{instances}      variable r : integer := n;\n    begin\n\
+                 {calls}      return r;\n    end function;\n  end package body;\n  \
+                 package pi is new gp generic map (w => 3);\n"
+            );
+            top(&(SIGNALS.to_owned() + &declared), "  m <= pi.outer(i);\n")
+        }),
         ("aliases of the one before", |n| aliases(n, |_| "bit_vector(7 downto 0)".into())),
         ("aliases with the length of the one before", |n| {
             aliases(n, |k| format!("bit_vector(a{k}'length - 1 downto 0)"))

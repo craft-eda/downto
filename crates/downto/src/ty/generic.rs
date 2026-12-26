@@ -31,6 +31,7 @@ use crate::hir::{self, Actual as HirActual, DeclData, DeclId, DeclKind, ExprId, 
 use crate::hir::{EntryKind, ListKind, Owner, RegionData, RegionId};
 use crate::index::UnitKind;
 use crate::resolve::{Arena, Container, DeclKey, Def, Instance, RegionSeg, Res};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// What a generic map gives a generic type or a generic package.
@@ -807,7 +808,7 @@ pub(crate) struct Subst<'a> {
     /// an instance, as `new i.y` or one written in the generic package
     /// around both, the substitution of that one: the declarations of the
     /// package around the uninstantiated one are seen through it (LRM 4.9).
-    around: Option<Box<Subst<'a>>>,
+    around: Option<Rc<Subst<'a>>>,
 }
 
 impl<'a> Subst<'a> {
@@ -824,7 +825,7 @@ impl<'a> Subst<'a> {
                     .as_ref()
                     .is_some_and(|i| i.depth < instance.depth) =>
             {
-                Self::through(db, project, p).map(Box::new)
+                Self::through(db, project, p).map(Rc::new)
             }
             _ => None,
         };
@@ -861,9 +862,21 @@ impl<'a> Subst<'a> {
             && let Some(i) = &p.instance
             && let Some(around) = Self::of_instance(db, project, &i.container)
         {
-            s.around = Some(Box::new(around));
+            s.around = Some(Rc::new(around));
         }
         Some(s)
+    }
+
+    /// The same for an instance that stands in the body of a subprogram of
+    /// the instance `outer`: what its generic map names, and what is declared
+    /// around its uninstantiated package, is that of `outer` (LRM 4.9).
+    pub(crate) fn within(mut self, outer: &Rc<Self>) -> Self {
+        outer.instance_types(Arc::make_mut(&mut self.actuals));
+        self.around = Some(match self.around.take().map(Rc::try_unwrap) {
+            Some(Ok(s)) => Rc::new(s.within(outer)),
+            _ => outer.clone(),
+        });
+        self
     }
 
     fn mapped(db: &'a dyn Db, project: Project, actuals: Arc<InstanceTypes>) -> Self {
