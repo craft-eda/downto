@@ -15,7 +15,7 @@ use crate::hir::{DeclKind, ExprId, RegionId};
 use crate::index::UnitSource;
 use crate::ir::FastMap;
 use crate::resolve::{Arena, Container, DeclKey, Instance};
-use crate::ty::{self, AliasTy, DeclTy, Overload, Subtype, Ty};
+use crate::ty::{self, AliasTy, DeclTy, Overload, Subtype, Ty, Uninstantiated};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -267,6 +267,30 @@ pub(super) fn package_names(
         }
     }
     out
+}
+
+/// Whether the package `site` can be the actual of the generic package
+/// `formal`: not when both are known to be instances of different packages
+/// (LRM 6.5.7.2), which typing reports. A design entity can pass such an
+/// actual on to an instance of itself, each time as the generic of another
+/// instance, so nothing would bound how deep the packages nest.
+pub(super) fn instance_for(
+    db: &dyn Db,
+    project: Project,
+    formal: &DeclKey,
+    site: &Container,
+) -> bool {
+    let of = |c: &Container| match &ty::instance_types(db, project, c.clone()).of {
+        Some(Uninstantiated::Package(Container::Decl(k))) => {
+            Some(Container::Decl(k.uninstantiated()))
+        }
+        Some(Uninstantiated::Package(c)) => Some(c.clone()),
+        _ => None,
+    };
+    match (of(&Container::Decl(formal.clone())), of(site)) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    }
 }
 
 /// The base type `t` denotes where `scope` is visible: of a generic type,

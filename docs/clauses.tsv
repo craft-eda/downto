@@ -26,7 +26,7 @@
 5.2.5	covered	-	lit/eval/floating_declared_range.vhd lit/eval/diag_floating_base_range.vhd	-
 5.2.6	covered	-	lit/eval/to_string.vhd lit/types/type_integer_implicit_operations.vhd	-
 5.3	partial	#236 #247	lit/types/diag_index_constraint_on_scalar.vhd lit/types/diag_too_many_index_ranges.vhd lit/types/diag_record_field_of_file.vhd	see 5.3.2
-5.3.2	partial	#236 #247	lit/types/diag_index_constraint_on_constrained_array.vhd lit/types/diag_index_range_of_two_types.vhd	a value as an index constraint is unreported; some index ranges taken from a default or alias stay unknown
+5.3.2	partial	#236 #247	lit/types/diag_index_constraint_on_constrained_array.vhd lit/types/diag_index_range_of_two_types.vhd lit/types/diag_discrete_range_bounds_of_different_types.vhd	a value as an index constraint is unreported; some index ranges taken from a default or alias stay unknown
 5.3.3	covered	-	lit/types/diag_record_field_of_file.vhd lit/bind/scope_diag_duplicate_record_element.vhd lit/types/subtype_record_constraint.vhd	-
 5.4	covered	-	lit/types/diag_access_to_file.vhd lit/types/diag_incomplete_type_as_object.vhd lit/eval/diag_access.vhd	-
 5.5	partial	#274	lit/types/diag_file_of_access.vhd lit/eval/files.vhd lit/eval/diag_files.vhd lit/types/diag_file_of_unconstrained_elements.vhd lit/types/file_of_constrained_elements.vhd	a file of a type taken from a formal generic package is accepted
@@ -49,7 +49,7 @@
 6.5.6.2	partial	#253	lit/elab/diag_root_generic.vhd lit/elab/diag_component_generic_unassociated.vhd	an impure actual of a pure generic function is accepted
 6.5.6.3	partial	#119	lit/types/concurrent/diag_port_mode.vhd lit/types/concurrent/diag_port_actual_form.vhd lit/types/concurrent/diag_missing_port.vhd	an array port connected only in part is accepted
 6.5.7.1	partial	#119 #120 #122	lit/types/concurrent/diag_association_form.vhd lit/types/concurrent/diag_nested_element_twice.vhd	coverage and overlap of array parts, static formals and others for a part are unchecked
-6.5.7.2	partial	#104 #241	lit/types/concurrent/diag_generic_map.vhd lit/exprs/generic_package_actual_map_matches.vhd	maps of package actuals are compared only in part
+6.5.7.2	partial	#104 #241	lit/types/concurrent/diag_generic_map.vhd lit/exprs/generic_package_actual_map_matches.vhd lit/types/statements/diag_binding_generic_package_actual.vhd	maps of package actuals are compared only in part
 6.5.7.3	covered	-	lit/types/concurrent/port_actuals.vhd lit/types/concurrent/diag_inertial.vhd lit/elab/diag_port_subtype.vhd	-
 6.6	covered	-	lit/types/diag_alias_name_not_static.vhd lit/exprs/attributes/diag_alias_of_label.vhd lit/exprs/attributes/alias_designators.vhd lit/eval/diag_alias_bounds.vhd lit/elab/diag_alias_bounds_of_generic.vhd	-
 6.7	partial	#253	lit/bind/name_attribute_user_defined.vhd lit/bind/name_diag_attribute_not_visible.vhd	attributes of an access or file type are accepted
@@ -88,14 +88,14 @@
 10.3	covered	-	lit/eval/diag_calls.vhd lit/tree/seq_assertion_report_severity.vhd	-
 10.4	covered	-	lit/eval/quiet_severities.vhd lit/tree/seq_report_statement.vhd	-
 10.5	partial	#250 #253	lit/types/statements/stmt_assignment_targets.vhd lit/types/statements/diag_driver_outside_process.vhd lit/types/statements/diag_null_waveform_unguarded.vhd	see 10.5.2
-10.5.2	partial	#250 #253	lit/eval/diag_assignment_in_statements.vhd lit/types/statements/diag_driver_outside_process.vhd lit/types/statements/stmt_force_modes.vhd	static delays are unchecked; lengths and values out of range are unreported where a generic decides them
+10.5.2	partial	#250 #253	lit/eval/diag_assignment_in_statements.vhd lit/types/statements/diag_driver_outside_process.vhd lit/types/statements/stmt_force_modes.vhd lit/types/statements/diag_aggregate_target_scalar_value.vhd	static delays are unchecked; lengths and values out of range are unreported where a generic decides them
 10.5.3	covered	-	lit/hir/body_conditional_assignments.vhd	-
 10.5.4	covered	-	lit/eval/diag_selected_choices.vhd reject/duplicate-choice/selected_dup.vhd	-
-10.6	partial	#250	lit/eval/diag_assignment_in_statements.vhd lit/eval/diag_selected_choices.vhd lit/types/statements/diag_variable_assignment_to_signal.vhd lit/types/statements/diag_variable_assignment_of_protected.vhd	lengths and values out of range are unreported where a generic decides them
+10.6	partial	#250	lit/eval/diag_assignment_in_statements.vhd lit/eval/diag_selected_choices.vhd lit/types/statements/diag_variable_assignment_to_signal.vhd lit/types/statements/diag_variable_assignment_of_protected.vhd lit/types/statements/diag_aggregate_target_scalar_value.vhd	lengths and values out of range are unreported where a generic decides them
 10.7	covered	-	lit/types/statements/stmt_procedure_actuals.vhd lit/types/statements/diag_actual_of_wrong_class.vhd	-
 10.8	covered	-	lit/hir/body_if.vhd reject/type-mismatch/integer_condition.vhd	-
 10.9	partial	#259	lit/eval/diag_case_choices.vhd lit/eval/diag_case_array_choices.vhd lit/eval/diag_matching_case_choices.vhd lit/types/statements/diag_case_selector_type.vhd reject/duplicate-choice/fsm_twice.vhd	a range of array values is accepted as a choice
-10.10	covered	-	lit/types/object_loop_parameter_typed_by_range.vhd reject/out-of-scope/loop_parameter.vhd	-
+10.10	covered	-	lit/types/object_loop_parameter_typed_by_range.vhd reject/out-of-scope/loop_parameter.vhd lit/types/object_loop_parameter_typed_by_record_element.vhd	-
 10.11	covered	-	lit/bind/rule_exit_and_next_need_an_enclosing_loop.vhd reject/loop-label-misuse/next_if_label.vhd	-
 10.12	covered	-	lit/bind/rule_exit_names_a_loop_that_does_not_enclose_it.vhd reject/loop-label-misuse/exit_outside_loop.vhd	-
 10.13	covered	-	lit/types/statements/diag_return_misplaced.vhd reject/return-misuse/value_in_procedure.vhd	-

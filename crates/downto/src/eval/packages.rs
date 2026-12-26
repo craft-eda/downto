@@ -583,6 +583,66 @@ impl Ev<'_> {
         }
     }
 
+    /// [`Self::package_actual`] of `c` as another design entity or block has
+    /// it. None where `c` depends on a generic package of this block whose
+    /// actual is not known, as in the root: the name of `c` would denote
+    /// another package there, also the one being passed, which would then be
+    /// a part of itself without end.
+    pub(crate) fn passed_package(&self, c: &Container) -> Option<PackageActual> {
+        match self.package_actual(c) {
+            PackageActual::Named(c) if self.open_package(&c) => None,
+            p => Some(p),
+        }
+    }
+
+    /// Whether the package `c`, as [`Self::denoted`] gives it, depends on a
+    /// generic package of a block that has no known actual. An instance
+    /// declared in a block, one of whose generic packages denotes such a
+    /// package, is bound with its parts ([`Self::package_waits`]), so one that
+    /// is not bound does not depend on it.
+    fn open_package(&self, c: &Container) -> bool {
+        let (db, project) = (self.db, self.project);
+        let mut todo = vec![c.clone()];
+        let mut met = crate::base::FastSet::default();
+        while let Some(c) = todo.pop() {
+            let Container::Decl(k) = &c else { continue };
+            let bound = self.env.as_ref().and_then(|e| e.package(&c));
+            if library_level(db, &c)
+                || matches!(bound, Some(PackageActual::Elaborated(_)))
+                || !met.insert(c.clone())
+            {
+                continue;
+            }
+            let generic = matches!(
+                ty::decl_kind(db, k),
+                Some(DeclKind::InterfacePackage { .. })
+            );
+            match (&k.instance, generic) {
+                (None, true) => return true,
+                (None, false) => {}
+                // A generic package of an instance is its actual there.
+                (Some(j), true) => {
+                    let info = instance_info(db, project, j.container.clone());
+                    let formal = k.uninstantiated();
+                    match info.packages.iter().find(|(f, _)| *f == formal) {
+                        Some((_, actual)) => todo.push(self.denoted(actual)),
+                        None => return true,
+                    }
+                }
+                // An instance declared in another has the values static
+                // evaluation gives it wherever it is named.
+                (Some(j), false) => {
+                    if super::held::instance_left(db, project, &c).values {
+                        todo.push(j.container.clone());
+                    }
+                    let info = instance_info(db, project, c.clone());
+                    todo.extend(info.packages.iter().map(|(_, a)| self.denoted(a)));
+                }
+            }
+        }
+        false
+    }
+
     /// `p` as it is passed out of this block, with the packages it uses;
     /// `outer` is the instance it is passed with, if any.
     fn carry(&self, p: &Arc<ElabPackage>, outer: Option<&Container>) -> Arc<ElabPackage> {
@@ -594,15 +654,18 @@ impl Ev<'_> {
             .iter()
             .map(|(k, e)| (k.clone(), self.carry(e, site.as_ref())))
             .collect();
+        let mut unknown = Vec::new();
         for (f, c) in &mut info.packages {
             if parts.iter().any(|(k, _)| k == f) {
                 continue;
             }
-            match self.package_actual(c) {
-                PackageActual::Named(n) => *c = n,
-                PackageActual::Elaborated(e) => parts.push((f.clone(), e)),
+            match self.passed_package(c) {
+                Some(PackageActual::Named(n)) => *c = n,
+                Some(PackageActual::Elaborated(e)) => parts.push((f.clone(), e)),
+                None => unknown.push(f.clone()),
             }
         }
+        info.packages.retain(|(f, _)| !unknown.contains(f));
         let local = |c: &Option<Container>| {
             c.as_ref()
                 .is_some_and(|c| Some(c) != outer && !library_level(db, c))
@@ -629,12 +692,13 @@ impl Ev<'_> {
 
     /// Whether elaboration gives the instance `site`, as the code being
     /// evaluated sees it, or an instance declared in it, values static
-    /// evaluation does not.
+    /// evaluation does not, or whether a generic package of the block without
+    /// a known actual belongs to it.
     fn package_waits(&self, info: &InstanceInfo, site: &Container) -> bool {
         let env = self.env.as_ref();
         if info.packages.iter().any(|(_, c)| {
             let d = self.denoted(c);
-            d != *c || env.is_some_and(|e| e.package(&d).is_some())
+            d != *c || env.is_some_and(|e| e.package(&d).is_some()) || self.open_package(&d)
         }) {
             return info.shape.is_some();
         }

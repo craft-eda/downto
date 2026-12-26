@@ -314,7 +314,8 @@ impl Engine<'_> {
     /// The generic map of a binding indication whose entity aspect names
     /// the entity or configuration `name` (LRM 7.3.2.1, 7.3.2.2): each
     /// actual associated as a whole with a generic constant has the type of
-    /// that formal. A formal left without an actual takes the default rules
+    /// that formal, and that of a generic package is an instance of its
+    /// package. A formal left without an actual takes the default rules
     /// of elaboration (7.3.3), so completeness is not judged here; any other
     /// actual is deferred.
     pub(super) fn conc_binding_generics(&mut self, name: ExprId, map: &[Assoc]) {
@@ -359,6 +360,19 @@ impl Engine<'_> {
                 if f.kind == DeclKind::InterfaceType {
                     self.conc_type_actual(f, *x, &mut actuals);
                     typed[s.assoc] = true;
+                    continue;
+                }
+                // That of a generic package is an instance of its package
+                // (LRM 6.5.7.2), whatever the generics before it are.
+                if matches!(f.kind, DeclKind::InterfacePackage { .. }) {
+                    let formal = ty::Formal {
+                        key: f.key.clone(),
+                        kind: f.kind.clone(),
+                    };
+                    let at = ty::Associating::Map(actuals.map.clone());
+                    let before = self.out.issues.len();
+                    self.package_actual(at, &formal, *x);
+                    typed[s.assoc] = self.out.issues.len() > before;
                     continue;
                 }
                 if !matches!(f.kind, DeclKind::InterfaceObject { .. }) {

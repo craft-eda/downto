@@ -3914,6 +3914,60 @@ fn static_instance_chains_take_linear_work_on_a_small_stack() {
     }
 }
 
+/// A design entity that instantiates itself with a package instance made of
+/// its own generic package (LRM 6.5.5, 6.5.7.2, 14.3.3.5) ends at the depth
+/// limit or by its generate statement, in work linear in the depth on a stack
+/// of 2 MiB: where the instance is of another package than the generic, an
+/// error, and where it is of the same, as the root, whose generic package has
+/// no actual, and below a design entity that gives it one.
+#[test]
+fn package_instances_of_own_generics_take_linear_work_on_a_small_stack() {
+    let packages = "package k is\n  generic (w : natural);\nend package;\npackage g is\n  generic (package q is new work.k generic map (<>));\nend package;\npackage h is\n  generic (package p is new work.g generic map (<>));\nend package;\n";
+    let source = |of: &str, actual: &str, n: usize| {
+        format!(
+            "{packages}entity mid is\n  generic (package p is new work.g generic map (<>); d : integer := {n});\nend entity;\narchitecture a of mid is\n  constant c : natural := p.q.w;\n  package hh is new work.{of} generic map ({actual});\nbegin\n  r : if d > 0 generate\n    rr : entity work.mid generic map (p => hh, d => d - 1);\n  end generate;\nend architecture;\nentity top is end entity;\narchitecture a of top is\n  package k1 is new work.k generic map (w => 1);\n  package g1 is new work.g generic map (q => k1);\nbegin\n  m : entity work.mid generic map (p => g1);\nend architecture;\n"
+        )
+    };
+    let sizes = if cfg!(debug_assertions) {
+        [32, 64, 128]
+    } else {
+        [250, 500, 1000]
+    };
+    for (of, actual, errors) in [("g", "q => p.q", 0), ("h", "p => p", 1)] {
+        for root in ["mid", "top"] {
+            let work = sizes.map(|n| {
+                let src = source(of, actual, n);
+                std::thread::Builder::new()
+                    .stack_size(2 << 20)
+                    .spawn(move || {
+                        let s = counting(&[("t.vhd", "work", &src)]);
+                        let mut request = ElabRequest::new("work", root);
+                        // The last instance is one level too deep.
+                        request.max_depth = n - usize::from(root == "mid");
+                        let report = s.elab(&request).expect("root");
+                        let found = diagnostics(&report);
+                        let of = |code| found.iter().filter(|d| d.contains(code)).count();
+                        assert_eq!(
+                            (of("DT0434"), of("DT0350"), found.len()),
+                            (1, errors, 1 + errors),
+                            "{root}: {found:?}"
+                        );
+                        let steps: usize = s.take_steps().values().sum();
+                        steps + s.take_executions().values().sum::<usize>()
+                    })
+                    .expect("thread")
+                    .join()
+                    .expect("an end on a small stack")
+            });
+            let [a, b, c] = work;
+            assert!(
+                c - b <= 2 * (b - a) + (b - a) / 4,
+                "{of} {root}: {work:?}"
+            );
+        }
+    }
+}
+
 /// The failure of an instance at the end of a chain of instances declared in
 /// each other is one error at the declaration that starts the elaboration of
 /// the chain (LRM 14.4.2.9), found in linear work on a stack of 2 MiB.

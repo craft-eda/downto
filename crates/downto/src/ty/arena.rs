@@ -1000,6 +1000,8 @@ impl<'a> Typer<'a> {
                 let defs: Vec<Def> = match res {
                     Res::Def(d) => vec![d],
                     Res::Overloaded(ds) => ds.to_vec(),
+                    // An element of a record object.
+                    Res::Deferred(_) => return self.object_subtype(e).map(|s| vec![s.base]),
                     _ => return None,
                 };
                 let mut out = Vec::new();
