@@ -5,6 +5,7 @@
 //! of two instances of a package apart (LRM 4.9, 6.2). Both are walked
 //! together. The blocks of the unit are walked as elaboration walked them,
 //! with what it kept of each (`crate::elab::Typed`).
+mod access;
 mod actual;
 mod attribute;
 mod block;
@@ -596,6 +597,7 @@ struct Build<'a> {
     /// The subtypes declared in callees whose bounds are known only when they
     /// are called.
     dynamics: FastMap<DeclKey, TypeId>,
+    accesses: access::Accesses,
     /// What the generic subprograms of the unit and its blocks denote.
     denotes: FastMap<DeclKey, SubActual>,
     outside: subprogram::Outside,
@@ -707,6 +709,7 @@ impl<'a> Build<'a> {
             shaping: shaping::Shaping::default(),
             substs: std::cell::RefCell::default(),
             dynamics: FastMap::default(),
+            accesses: access::Accesses::default(),
             denotes: FastMap::default(),
             outside: Default::default(),
             steady: FastSet::default(),
@@ -848,6 +851,8 @@ impl<'a> Build<'a> {
         if self.types.len() > m.types {
             self.differ.clear();
         }
+        self.accesses
+            .forget(m.types, self.types.get(m.types..).unwrap_or_default());
         for t in self.types.drain(m.types..) {
             self.interned.remove(&t);
         }
@@ -1153,7 +1158,9 @@ impl<'a> Build<'a> {
         // No generic constant is of an access type (LRM 6.5.2): its value is
         // that of a declaration with an error.
         let known = match v {
-            Ok(c) => value(&c.value).map(|v| (c, v)).ok_or(Stop::Failed),
+            Ok(c) => value_of_constant(&c.value)
+                .map(|v| (c, v))
+                .ok_or(Stop::Failed),
             Err(stop) => Err(*stop),
         };
         match known {
@@ -1303,6 +1310,14 @@ impl<'a> Build<'a> {
     /// The entry of the evaluated subtype `s` that `d` indicates, after
     /// those it is made of.
     fn subtype(&mut self, s: &Sub, d: &Subtype, holder: &mut Holder) -> R<Known<TypeId>> {
+        let t = self.any_subtype(s, d, holder)?;
+        if self.accesses.is_waiting() {
+            self.settle_accesses()?;
+        }
+        Ok(t)
+    }
+
+    fn any_subtype(&mut self, s: &Sub, d: &Subtype, holder: &mut Holder) -> R<Known<TypeId>> {
         let base = match &d.base {
             Ty::Decl(k) => Some(k),
             _ => None,
@@ -1335,7 +1350,10 @@ impl<'a> Build<'a> {
         }
         let known = self.unknowns.len();
         let (mark, open) = (self.mark(), holder.open);
-        let t = match self.new_subtype(s, d, holder)? {
+        self.accesses.depth += 1;
+        let t = self.new_subtype(s, d, holder)?;
+        self.accesses.depth -= 1;
+        let t = match t {
             // Its other parts are of no use.
             Known::Unknown(u) => {
                 holder.open = open;
@@ -1358,7 +1376,16 @@ impl<'a> Build<'a> {
         let kind = match s {
             Sub::Scalar(s) => {
                 let mark = d.mark.as_ref().filter(|_| d.constraint.is_none());
-                return Ok(Known::Known(self.scalar(s, &d.base, mark, holder)?));
+                if let Some(t) = self.scalar(s, &d.base, mark, holder)? {
+                    return Ok(Known::Known(t));
+                }
+                // Only an error gives a subtype of another type than its mark.
+                let gap = match self.places[holder.span.index()].clone() {
+                    Place::Decl(key) => self.stopped(&key, Stop::Failed, true),
+                    _ => Gap::Unsupported("is of another type than its mark"),
+                };
+                let what = format!("the subtype of {}", holder.what);
+                return Ok(Known::Unknown(self.unknown(gap, what, holder.span)));
             }
             Sub::Array(a) => match self.array(a, d, holder)? {
                 Ok(kind) => kind,
@@ -1384,24 +1411,13 @@ impl<'a> Build<'a> {
                 }
                 TypeKind::Record { fields }
             }
-            Sub::Other(_) => match self.definition(&d.base) {
+            Sub::Other(o) => match self.definition(&d.base) {
+                Some(ty::TypeKind::Access { .. }) => return self.access(o, d, holder),
                 Some(ty::TypeKind::File { of, .. }) => TypeKind::File {
                     of: self.file_values(&of, holder)?,
                 },
                 Some(ty::TypeKind::Protected) => TypeKind::Protected,
-                // An access type, which no signal, no constant and no
-                // shared variable has (LRM 6.4.2.2 to 6.4.2.4, 6.5.2): an
-                // error typing reports.
-                _ => {
-                    let gap = match self.places[holder.span.index()].clone() {
-                        Place::Decl(key) if !self.is_local_variable(&key) => {
-                            self.stopped(&key, Stop::Failed, true)
-                        }
-                        _ => Gap::Unsupported("is of an access type, which is not lowered"),
-                    };
-                    let what = format!("the subtype of {}", holder.what);
-                    return Ok(Known::Unknown(self.unknown(gap, what, holder.span)));
-                }
+                _ => return broken(format!("{} has a subtype of another type", holder.what)),
             },
         };
         // The mark names the subtype unless a constraint follows it, or a
@@ -1413,18 +1429,6 @@ impl<'a> Build<'a> {
             .as_ref()
             .filter(|_| d.constraint.is_none() && !filled);
         Ok(Known::Known(self.entry(&d.base, mark, kind)?))
-    }
-
-    /// Whether `k` is a variable of a process or subprogram, which can have a
-    /// value of an access type (LRM 4.2.2.1, 6.4.2.4).
-    fn is_local_variable(&self, k: &DeclKey) -> bool {
-        match ty::decl_kind(self.db, k) {
-            Some(DeclKind::Variable { shared }) => !shared,
-            Some(DeclKind::InterfaceObject { class, .. }) => {
-                class == hir::ObjectClass::Variable && !self.contexts.is_empty()
-            }
-            _ => false,
-        }
     }
 
     /// The subtype of the values of a file type (LRM 5.5.1).
@@ -1513,13 +1517,15 @@ impl<'a> Build<'a> {
         Ok(self.intern(Type { base, mark, kind }))
     }
 
+    /// The entry of the scalar subtype `s` of the type `base`; none where it is
+    /// of another type.
     fn scalar(
         &mut self,
         s: &Scalar,
         base: &Ty,
         mark: Option<&DeclKey>,
         holder: &Holder,
-    ) -> R<TypeId> {
+    ) -> R<Option<TypeId>> {
         let kind = match (s.kind, s.range.left, s.range.right) {
             (Kind::Real, Num::R(left), Num::R(right)) => TypeKind::Floating {
                 range: Bounds::Static(Range {
@@ -1546,12 +1552,12 @@ impl<'a> Build<'a> {
                         range,
                     },
                     (Kind::Int, _) => TypeKind::Integer { range },
-                    _ => return broken(format!("{} has a scalar of another type", holder.what)),
+                    _ => return Ok(None),
                 }
             }
             _ => return broken(format!("{} has a range of another type", holder.what)),
         };
-        self.entry(base, mark, kind)
+        self.entry(base, mark, kind).map(Some)
     }
 
     /// The units of a physical type with their positions, which are
@@ -1613,6 +1619,9 @@ impl<'a> Build<'a> {
                     self.scalar(s, &t.base, mark, holder)?
                 }
                 None => self.scalar(s, &beside(&s.ty, &d.base), None, holder)?,
+            };
+            let Some(ty) = ty else {
+                return broken(format!("{} has an index of another type", holder.what));
             };
             let range = match a.bounds.as_ref().and_then(|b| b.get(i)) {
                 Some(b) => IndexRange::Static(range(b)),
@@ -2452,8 +2461,33 @@ fn range(b: &eval::value::Bounds) -> Range {
     }
 }
 
-/// A value of evaluation; none for one that holds an access value, file or
-/// protected object, which belongs to the evaluation that made it.
+/// Whether the constraint of each access subtype in `s` is evaluated.
+fn is_evaluated(s: &Sub) -> bool {
+    !s.any(|s| matches!(s, Sub::Other(o) if matches!(o.designated, Some(Err(_)))))
+}
+
+/// The value of a constant, generic or attribute, none of which has an access
+/// type (LRM 6.4.2.2, 6.5.2, 6.7).
+fn value_of_constant(v: &eval::Value) -> Option<Value> {
+    let v = value(v)?;
+    let mut todo = vec![&v];
+    while let Some(v) = todo.pop() {
+        match v {
+            Value::Null => return None,
+            Value::Record(list) => todo.extend(list),
+            Value::Array(ArrayValue {
+                elements: Elements::Values(list),
+                ..
+            }) => todo.extend(list),
+            _ => {}
+        }
+    }
+    Some(v)
+}
+
+/// A value of evaluation; none for one that holds a file, a protected object
+/// or an access value other than null, which belongs to the evaluation that
+/// made it.
 fn value(v: &eval::Value) -> Option<Value> {
     Some(match v {
         eval::Value::Int(i) => Value::Integer(*i),
@@ -2472,6 +2506,9 @@ fn value(v: &eval::Value) -> Option<Value> {
             },
         }),
         eval::Value::Record(r) => Value::Record(r.iter().map(value).collect::<Option<_>>()?),
-        eval::Value::Access(_) | eval::Value::File(_) | eval::Value::Protected(_) => return None,
+        eval::Value::Access(None) => Value::Null,
+        eval::Value::Access(Some(_)) | eval::Value::File(_) | eval::Value::Protected(_) => {
+            return None;
+        }
     })
 }

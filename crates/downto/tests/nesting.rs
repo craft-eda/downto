@@ -68,6 +68,18 @@ const CHAINS: &[Chain] = &[
         "",
     ),
     (
+        "access types",
+        "type q0 is access integer;",
+        "type q$i is access q$j;",
+        "begin process variable v : work.p.q$l; begin v.all := null; wait; end process;",
+    ),
+    (
+        "records and access types of a process",
+        "type t0 is record e : integer; end record; type q0 is access t0;",
+        "type t$i is record e : q$j; end record; type q$i is access t$i;",
+        "begin process variable v : work.p.q$l; begin v.e := null; wait; end process;",
+    ),
+    (
         "subtypes",
         "subtype t0 is integer range 0 to 5;",
         "subtype t$i is t$j;",
@@ -94,8 +106,9 @@ fn chain((_, first, step, last): &Chain, n: usize) -> String {
         let _ = writeln!(out, "{}", step.replace("$j", &(i - 1).to_string()));
     }
     let last = last.replace("$l", &(n - 1).to_string());
+    let begin = if last.starts_with("begin") { "" } else { "begin" };
     out + &format!(
-        "end package;\nentity top is end entity;\narchitecture a of top is\n{last}\nbegin end architecture;\n"
+        "end package;\nentity top is end entity;\narchitecture a of top is\n{last}\n{begin} end architecture;\n"
     )
 }
 

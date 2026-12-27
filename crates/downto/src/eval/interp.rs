@@ -1876,10 +1876,10 @@ impl Ev<'_> {
                     // An object of a protected type is created by
                     // elaborating the declarations of the type's body
                     // (LRM 14.4.2.5).
-                    (None, Sub::Other(ty))
-                        if self.class_of(ty) == Some(crate::ty::Class::Protected) =>
+                    (None, Sub::Other(o))
+                        if self.class_of(&o.ty) == Some(crate::ty::Class::Protected) =>
                     {
-                        let ty = ty.clone();
+                        let ty = o.ty.clone();
                         (self.new_object(*subtype, &ty)?, sub)
                     }
                     (None, _) => (self.default_value(&sub)?, sub),
@@ -2044,7 +2044,7 @@ impl Ev<'_> {
                 }
                 Ok(Value::Record(Arc::new(fields)))
             }
-            Sub::Other(ty) => self.opaque_default(ty),
+            Sub::Other(o) => self.opaque_default(&o.ty),
         }
     }
 

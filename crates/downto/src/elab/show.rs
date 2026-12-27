@@ -103,7 +103,7 @@ impl<'a> Show<'a> {
                 .name
                 .as_ref()
                 .map_or_else(|| Self::ty_name(&r.ty), ToString::to_string),
-            Sub::Other(t) => Self::ty_name(t),
+            Sub::Other(o) => Self::ty_name(&o.ty),
         }
     }
 
