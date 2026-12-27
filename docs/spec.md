@@ -531,7 +531,7 @@ Each unit names its library, entity and architecture, and the places of both dec
 
 ## DS-3 • Types and values
 
-A unit has a table of the subtypes it uses, each after the subtypes it is made of, and equal subtypes are one entry. An entry gives:
+A unit has a table of the subtypes it uses, each after the subtypes it is made of but for the one an access type designates, which can come later (DS-16), and equal subtypes are one entry. An entry gives:
 
 - **Base type:** its declaration. Two types are the same type when their declarations are (LRM 6.2).
 - **Mark:** the declaration of the type or subtype, where a type mark alone denotes the subtype (LRM 6.3).
@@ -551,7 +551,7 @@ The types of a signature are entries of the table, before the one that has it. A
 
 Bounds keep the direction and values the source gives them. A null range stays as written. A bound that is not known before the design runs, as in a subprogram whose local range reads a variable, is an expression, and a range can be the attribute RANGE of a prefix (LRM 16.2). An index range is static, dynamic in this sense, unknown, or open. The subtypes that are open are those of no object, such as the one an access type designates (LRM 5.3.2.2, 5.4.1), and those of three kinds of object that take their index range from a value or an argument, where that has one only when the design runs: a constant of a process or subprogram, a parameter of a callee, and the result of a function. In a callee, what is declared with the range of such a parameter has expressions as bounds, also in the elements of an array or record.
 
-A subtype means the same wherever the unit names it. Its range is evaluated once, when the declaration that has it is elaborated (LRM 14.4.2.4, 14.4.2.6), and so is that of an alias (LRM 6.6.2), whatever the body assigns afterwards. The bounds of an entry therefore read only what cannot change after that: constants, parameters of class constant, index ranges of objects, and the *bounds* of a callee (DS-10). A bound is an object with the value that an expression has at the declaration, such as one that reads a variable or a signal or calls a function.
+A subtype means the same wherever the unit names it. Its range is evaluated once, when the declaration that has it is elaborated (LRM 14.4.2.4, 14.4.2.6), and so is that of an alias (LRM 6.6.2), whatever the body assigns afterwards. The bounds of an entry therefore read only what cannot change after that: constants, parameters of class constant, index ranges of objects, and the *bounds* of a callee (DS-10) or of a state (DS-15). A bound is an object with the value that an expression has at the declaration, such as one that reads a variable or a signal or calls a function.
 
 A value is an integer, the position number of an enumeration or physical value, a binary64 number, an array with its index ranges and its elements from the left bounds on, a record with the values of its elements in order, or the null access value (LRM 5.4.1). Integers have 64 bits. The JSON forms are those of DS-1.
 
@@ -629,7 +629,7 @@ Nothing is left out in silence. Where something is not known, the design has an 
 
 A part of the format that this version of the tool does not emit, or emits only in part, is listed by each unit as pending, with the requirement that describes it. It is listed whether or not the design entity has such a part, so an empty table never means "none" while its part is pending, and one with entries need not be complete. The text prints `not yet emitted: PART (DS-n)`; the JSON lists the part under `pending` and gives `null` for an empty table of a pending part. Pending are the `attributes`: a unit lists those that its own declarative parts and package instances give, and not yet those of declarations outside the unit that it names, nor those that the bodies of its subprograms give to their own declarations.
 
-These stay unknown with a DT0600: the callee of a call to an instance of a generic subprogram (LRM 4.4), to a method of a protected type (LRM 5.6.2), to a subprogram of an uninstantiated package, to one of an instance that a subprogram declares of a package it is of itself, directly or through another package (LRM 4.9; the cause is DT0218 where the package is instantiated inside itself), or to one that a generic denotes and that a design entity around the unit declares; an object or type of an uninstantiated package at any level, which a design without errors does not name; the subtype of a variable or alias of a process that depends on a signal or variable, also where a subprogram of the process uses it; a bound of a callee that is an attribute of a subtype known only when it is called, such as `s'high`, where `s` is no object; in a package instance that a subprogram declares, a value or subtype that an instance within it makes of a constant or subtype the subprogram declares; an alias that a package instance declares; an object of an access or protected type and what is done with it; a force or release without a mode whose target is an external name, a part of one or an alias of either, as the object it denotes can be a port (LRM 8.7, 10.5.2.1); a call that associates a parameter by its parts; an external name; a user-defined attribute that an expression reads; the value of an attribute specification that reads a signal or variable, or that is outside the subtype of the attribute, and an attribute of an access, file or protected type (LRM 6.7); a value read through an access value; an aggregate with more than one dimension that has no value; an actual that a binding indication gives as an expression; a port associated by its parts or through a conversion; and a guarded assignment to an alias, to an aggregate with a disconnection specification for one of its signals, or to a signal that has a disconnection specification for a part of it. A statement in which an expression has no type because of an error is unknown as a whole, such as an assignment with its target, values, conditions and selector. An if statement, a case statement or a loop is so with its own expressions only: its condition is unknown, or, where a choice or the range of the loop is, the statement with all it holds. A statement that stands where it may not, such as a return statement in a process, one without a value in a function or with one in a procedure (LRM 10.13), or an exit from a loop that is not around it, is unknown too. Any other error makes only the expression unknown that has it, such as an aggregate of a record with a choice that names no element, or with an element twice or not at all (LRM 9.3.3.2). A unit without pending parts is complete.
+These stay unknown with a DT0600: the callee of a call to an instance of a generic subprogram (LRM 4.4), to a method of a protected type (LRM 5.6.2), to a subprogram of an uninstantiated package, to one of an instance that a subprogram declares of a package it is of itself, directly or through another package (LRM 4.9; the cause is DT0218 where the package is instantiated inside itself), or to one that a generic denotes and that a design entity around the unit declares; an object or type of an uninstantiated package at any level, which a design without errors does not name; the subtype of a variable or alias of a process that depends on a signal or variable, also where a subprogram of the process uses it; a bound of a callee that is an attribute of a subtype known only when it is called, such as `s'high`, where `s` is no object; in a package instance that a subprogram declares, a value or subtype that an instance within it makes of a constant or subtype the subprogram declares; an alias that a package instance declares; an object of an access or protected type and what is done with it; a force or release without a mode whose target is an external name, a part of one or an alias of either, as the object it denotes can be a port (LRM 8.7, 10.5.2.1); a call that associates a parameter by its parts; an external name; a user-defined attribute that an expression reads; the value of an attribute specification that reads a signal or variable, or that is outside the subtype of the attribute, and an attribute of an access, file or protected type (LRM 6.7); a value read through an access value; an aggregate with more than one dimension that has no value; an actual that a binding indication gives as an expression; a port associated by its parts or through a conversion; and a guarded assignment to an alias, to an aggregate with a disconnection specification for one of its signals, or to a signal that has a disconnection specification for a part of it. DS-15 and DS-16 give the forms for methods, protected objects and access values. A statement in which an expression has no type because of an error is unknown as a whole, such as an assignment with its target, values, conditions and selector. An if statement, a case statement or a loop is so with its own expressions only: its condition is unknown, or, where a choice or the range of the loop is, the statement with all it holds. A statement that stands where it may not, such as a return statement in a process, one without a value in a function or with one in a procedure (LRM 10.13), or an exit from a loop that is not around it, is unknown too. Any other error makes only the expression unknown that has it, such as an aggregate of a record with a choice that names no element, or with an element twice or not at all (LRM 9.3.3.2). A unit without pending parts is complete.
 
 ## DS-13 • Determinism and reuse
 
@@ -640,6 +640,107 @@ A unit holds no byte offset. It names places by index, and the table of places s
 ## DS-14 • Limits and cancellation
 
 The limits of elaboration on depth and instances apply. So does the one on work: beyond it the design is empty, with DT0471 (`every_limit_gives_the_whole_result_or_nothing`). It counts elaboration only, not what this stage adds. A unit lists what 65,536 package instances declare, those that package instances hold counted: packages that hold two instances of the next one double their number at each step, so a short source can have more than any memory holds. The block of the first one beyond it has an unknown in their place, with a DT0600, and so has a name of an object they declare. The same holds for what package instances declare that nest, each in the package of the one before, more deeply than the limit of the session, 512 by default: the design gives each declaration the whole path to it, so its size grows with the square of their depth. The callees that calls within callees need have a limit too, so that a function that calls itself with another value each time comes to an end. It holds for a subprogram that no subprogram declares, in one place, together with all that are declared in it at any depth, because each callee is a place of its own for those. A callee that takes something from its call counts one, and one more for each subprogram declared in it; 256 times that of the outermost is the limit. Beyond it a call names the callee that takes nothing from the call, which is as true of it and says less. With *n* subprograms in such a family, and *m* callees with something from a call in a process, there are at most *n* × (257 + *m*) callees. The value of an argument with more than 4,096 elements, those of its elements counted, is no part of a call shape, so that a value that doubles at each call does not grow without end. Units, blocks, statements and expressions per design have limits of their own, each reported once with the construct that passes it, and the design is then unknown from there on. No nesting of the source, however deep, exhausts the stack of a thread with the smallest stack the tool supports. A host can cancel a request from another thread; it returns within a bounded amount of work, gives no design, and leaves the session usable. A cancellation is never kept as a result.
+
+## DS-15 • Protected types and objects
+
+DS-15 and DS-16 follow [0070](decisions/0070-protected-objects-and-access-values-of-the-design.md) and are delivered in the slices D4c to D4f. They describe the finished forms. New ones among them are those of version 6 of the format; DS-1 and DS-12 state what the tool prints now.
+
+A protected type (LRM 5.6) has a *state*: what its body declares outside its subprograms. A unit lists the states of the protected types it uses in the table `states`, in the order of first use, one for each type and each place that elaborates its declaration: a block, a process, a callee, another state, or none for a type of a library package (DS-10). The place is a state for a type that a protected type body declares outside its subprograms, in a package there too (LRM 5.6.3). An entry names the declaration of the type, that place as `within`, and its `locals`: the variables, constants and files the body declares, those of its packages and package instances included, in the order of their elaboration. They are all there, whether or not anything names them. The entry of the type in `types` has the kind `protected` with its state.
+
+The entry of a state says what each object of the type has. Creating an object elaborates the declarations of the body in order, so every object has its own instance of each of the locals (LRM 14.4.2.5). A local that is itself of a protected type has a state in turn. The locals of two states can be of each other's type (LRM 6.4.2.4). Both states are then in the table, each once, but creating an object of either type never ends, as each needs one of the other (LRM 14.4.2.5). A consumer that reserves storage by following the locals has to stop at a state it is within. The locals are objects as DS-5 has them. The initial value of one is a value where it is the same for all objects of the type, and otherwise an expression, evaluated each time an object is created. A *bound* (DS-3) can stand among them.
+
+A protected object is a variable, shared or not, or a parameter (LRM 6.4.2.4, 4.2.2.2). It has no initial value. It is one object wherever it is named by one entry in one elaboration of what declares it:
+
+- a shared variable of the unit or a variable of a process, for each instance of the unit;
+- a variable of a callee, for each call (LRM 14.6);
+- a local of a state, for each object that has the state;
+- a shared variable of a library package, once for the design, as a global with the same name in every unit (DS-3, DS-5);
+- a parameter, for the object of its argument: that is passed by reference (LRM 4.2.2.2), so nothing is copied. Which object it is, is no part of the call shape.
+
+A shared variable that a unit names through a generic package is that of the package instance the generic denotes (DS-4). An alias of a protected object, accepted unless `--strict` is given (DT0914), is that object.
+
+A method is a callee (DS-10). It has the state as its place, and so does every other subprogram of the body, which has the body in its path as in a package (DS-3). A subprogram declared in a method has the method as its place. A call with an `object` works on that object. No parameter stands for it, and parameters and arguments are those of the declaration.
+
+In what a body declares, the name of a local of a state, and a call without an `object` whose callee has a state as its place, mean the object of *that* state. It is the object the caller works on, or the one being created where the name is in an initial value of the state. Where the state of that object has another state as its place, directly or through a callee, it can also be one around it: the object of the outer state in whose creation or call the inner object was declared, and so on outwards. If the body of `outer` declares a variable `held`, a procedure `bump` and a protected type `inner`, then `held` and `bump` in a method of `inner` are those of the `outer` object that holds the `inner` one. A method is called by a statement or in an expression (LRM 9.3.4, 10.7).
+
+A consumer can rely on this: a call with an `object` has that object to itself from before its local declarations are elaborated until its body is done (LRM 4.3, 14.6), and nothing it executes is a wait statement (LRM 10.2). The order in which processes call methods of one object in one simulation cycle is not defined (LRM 6.4.2.4), and the design states none.
+
+For a package `counters` with a type `counter`, which has a variable `held` and the methods `step` and `get`, and a procedure `step_twice(variable c : inout counter)`, the text without places is:
+
+```text
+type 2: counter = work.counters.counter protected state 0
+shared variable ticks : type 2
+process in block 0: process on list clk
+  call ticks.subprogram 0(1)
+  call subprogram 1(ticks)
+  q <= ticks.subprogram 2() : type 1
+state 0: work.counters.counter
+  variable held : type 1 = 0
+subprogram 0: procedure work.counters.counter.step[std.standard.integer] in state 0
+  parameter by : constant in type 3
+  held := (held + by) : type 4
+subprogram 1: procedure work.counters.step_twice[work.counters.counter]
+  parameter c : variable inout type 2
+  call c.subprogram 0(1)
+  call c.subprogram 0(2)
+subprogram 2: impure function work.counters.counter.get[return std.standard.integer] return type 1 in state 0
+  return value held
+```
+
+The JSON of the type, the state, the first call and the head of its callee:
+
+```json
+{"base":{"declared":3},"mark":3,"kind":{"protected":{"state":0}}}
+{"declaration":3,"within":null,"locals":[3],"span":[0,27,34]}
+{"call":{"callee":{"subprogram":0},"object":1,"arguments":[2]}}
+{"declaration":4,"within":{"state":0},"kind":"procedure"
+```
+
+The state of a type is unknown where an error leaves the type without a body (LRM 5.6.1). These stay unknown with a DT0600: the callee of a method that is an instance of a generic subprogram (LRM 4.4, 5.6.2), or that belongs to a package instance a design entity around the unit declares; a shared variable of such an instance where the generic gives only the uninstantiated package (DS-4), as nothing says which object it is; a call of a method by an alias of the subprogram, as `alias inc is a.step [integer]` (LRM 6.6.3), as it does not name the object; what a generic subprogram denotes whose actual or default is a method of an object, as `act => a.step` (LRM 6.5.4, 6.5.7.2), and each call of it, as the entry of the generic (DS-4) has a declaration only, so an instance with such a generic has a unit of its own (DS-2); and a shared variable that an external name denotes (LRM 8.7).
+
+## DS-16 • Access types and values
+
+An access type is an entry of `types` with the subtype it designates (LRM 5.4.1). That one can stand later in the table, because the object can hold an access value of the same type (LRM 5.4.2). A constraint on an access type is that of the designated subtype. An access value belongs to such a subtype if it is null or its object has the index ranges of the constraint (LRM 5.3.2.2, 5.4.1). This is a check, and no conversion stands around an access value.
+
+What can have an access type is a variable of a process, subprogram or protected type body, a parameter of class variable, the result of an impure function, an object an access value designates, and an element of one of these (LRM 4.2.1, 5.4.1). A signal, port, generic, constant, shared variable, attribute, or parameter or result of a method never has (LRM 5.6.2, 6.4.2.2 to 6.4.2.4, 6.5.2, 6.7). A variable without an explicit initial value starts as null (LRM 6.4.2.4). A parameter of an access type is passed by copy, in and out as its mode says (LRM 4.2.2.2).
+
+An alias of a variable of an access type, accepted unless `--strict` is given (DT0914), is that variable.
+
+Access values are opaque. The only one the design writes out is `null`, and a consumer chooses how to represent the others. The operations are:
+
+- **Allocator** (LRM 9.3.7). `allocate` has the subtype of the object it creates as `type`, and the initial value as `init`: the qualified expression, or none, and then the object starts as a variable of that subtype without an initial value does (LRM 6.4.2.4). The subtype is the one the allocator gives, or for an object that is no array or record the designated one. An index range that is not static is open in the subtype. For an allocator with a subtype indication `ranges` then has one range for each open one, in the order of the dimensions, then of the element, and of the elements of a record. They are evaluated before the object is created (LRM 14.6), each time the allocator is. For one with a qualified expression `ranges` is empty and the initial value has the range. Each evaluation creates another object.
+- **Dereference** (LRM 8.1, 8.3). `dereference` leads from an access value to its object. It stands for `.all`, and is written out where the source leaves it out: before an element, index, slice or attribute (LRM 8.3 to 8.6). It can be the target of an assignment. Its subtype is the designated one. An index range that is open there is that of the object, which its allocator gave it (LRM 5.3.2.2). A null value is an error only when the name is evaluated (LRM 8.1), so the name is given as it is.
+- **Comparison.** `=` and `/=` ask whether two values designate the same object or are both null (LRM 9.2.3).
+- **Assignment.** It copies the access value and not the object (LRM 8.3, note 1).
+- **`deallocate`**, a predefined operation (DS-11). It has no effect on null. Otherwise it ends the object, and in both cases the variable is null after it (LRM 5.4.3). Other variables that designated the object keep a value that nothing may be read through.
+
+An object lasts as long as a name can reach it, or until it is deallocated (LRM 9.3.7). The design does not say which object a variable designates, how many an allocator creates, or whether one is reached after its end.
+
+The stage gives a process that uses access values like any other and does not judge it (DS-1). A consumer that maps the design to hardware will find no form for it, and recognises it by an object or expression with a type of kind `access`, an `allocate` or a `dereference`, each of which has its place.
+
+For `type word_ptr is access bit_vector` in a process that has the variable `w` and reads an input `n`, the text without places is:
+
+```text
+type 4: natural = std.standard.integer range 0 to 2147483647
+type 5: bit_vector = std.standard.bit_vector array (type 4 range <>) of type 0
+type 6: word_ptr = work.top(sim).<unlabelled 0>.word_ptr access type 5
+type 7: std.standard.bit_vector array (type 4 range <>) of type 0
+variable w : type 6
+if (w /= null) : type 2
+  call deallocate(w)
+w := new type 7 (1 to n)
+w.all(1) := clk
+q <= w.all(1)
+```
+
+The JSON of the type, the allocator and the name `w(1)`, which is an index of a dereference:
+
+```json
+{"base":{"declared":6},"mark":6,"kind":{"access":{"designated":5}}}
+{"type":6,"kind":{"allocate":{"type":7,"ranges":[{"bounds":{"left":6,"direction":"to","right":7}}],"init":null}},"span":[0,267,289]}
+{"type":5,"kind":{"dereference":9},"span":[0,295,296]}
+{"type":0,"kind":{"index":{"prefix":10,"indexes":[11]}},"span":[0,295,299]}
+```
 
 ## WS-1 • Word-level contract
 

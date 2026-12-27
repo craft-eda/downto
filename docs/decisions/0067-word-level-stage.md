@@ -4,7 +4,7 @@ Status: accepted, with WS-1 to WS-15 of the [specification](../spec.md) and the 
 
 LRM stands for IEEE Std 1076-2008, RTL for IEEE Std 1076.6-2004, the standard for register transfer level synthesis from VHDL.
 
-Context: `design` states what an elaborated design is (DS-1 to DS-14). Its processes are sequential programs. A consumer that builds hardware needs something else: which value each signal is assigned from which others, and where a value is stored. Getting from one to the other means executing statement lists symbolically, expanding loops, inlining calls, finding clocks and stores, and knowing exactly when a process resumes.
+Context: `design` states what an elaborated design is (DS-1 to DS-16). Its processes are sequential programs. A consumer that builds hardware needs something else: which value each signal is assigned from which others, and where a value is stored. Getting from one to the other means executing statement lists symbolically, expanding loops, inlining calls, finding clocks and stores, and knowing exactly when a process resumes.
 
 Why a stage of its own: that work depends on the rules of VHDL and on nothing a consumer chooses. Bit encodings, cells and the consumer's own representation come after it.
 
