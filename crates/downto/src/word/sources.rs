@@ -4,7 +4,7 @@
 use super::activity;
 use crate::db::{Db, Origin, Project};
 use crate::design::Design;
-use crate::hir::{DeclKind, ObjectClass, Purity, SubprogramForm};
+use crate::hir::{DeclKind, EntityClass, ObjectClass, Purity, SubprogramForm};
 use crate::index::{UnitSource, file_units};
 use crate::infer::{arenas, infer_arena};
 use crate::resolve::{Arena, DeclKey, Def, describe, unit_id};
@@ -19,7 +19,7 @@ pub(super) struct Sources {
     /// FOREIGN of package STANDARD (LRM 16.3).
     pub architecture: bool,
     /// The name of a subprogram with that attribute that is not inert
-    /// ([`is_inert`]), called or not.
+    /// ([`is_inert`]), or that typing does not know, called or not.
     pub subprogram: Option<String>,
     /// There is a PSL verification unit (LRM 13.1).
     pub verification: bool,
@@ -47,8 +47,9 @@ impl Sources {
 }
 
 /// Whether the declaration is a pure function without a signal parameter: it has
-/// no effect but its result (LRM 4.2.1). An alias of one and an instance of a
-/// generic one are not told from others.
+/// no effect but its result (LRM 4.2.1). An instance of a generic one is not told
+/// from others. An alias does not come here, as typing gives the attribute to the
+/// subprogram it denotes.
 fn is_inert(db: &dyn Db, project: Project, k: &DeclKey) -> bool {
     let is_pure = match decl_kind(db, k) {
         Some(DeclKind::Subprogram {
@@ -114,13 +115,22 @@ fn foreign(db: &dyn Db, project: Project) -> Foreign {
     };
     let files = project.files(db);
     let mut own = files.iter().filter(|f| !is_bundled(db, **f));
-    // The attribute has no other name but by an alias, which names it.
+    // A specification has the name of the attribute.
     if !own.any(|f| is_named(&f.text(db))) {
         return out;
     }
     // Typing says what a specification decorates and with which attribute.
     for arena in units(db, project).into_iter().flat_map(|u| arenas(db, u)) {
-        for d in &infer_arena(db, project, arena).decorations {
+        let typed = infer_arena(db, project, arena);
+        // Where it does not know which subprogram that is, such as by a type of
+        // the signature that it does not know, it can be any.
+        for (attribute, class, designator) in &typed.undecorated {
+            let class = matches!(class, EntityClass::Procedure | EntityClass::Function);
+            if class && out.subprogram.is_none() && is_standard(db, attribute) {
+                out.subprogram = Some(designator.to_string());
+            }
+        }
+        for d in &typed.decorations {
             if !is_standard(db, &d.attribute) {
                 continue;
             }

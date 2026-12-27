@@ -1766,6 +1766,19 @@ fn what_runs_with_a_net_or_outside_vhdl_observes() {
     let probe = "impure function probe return integer;\n\
                  attribute foreign of probe : function is \"lib probe\";\n";
     let look = "procedure look;\nattribute foreign of look : procedure is \"lib look\";\n";
+    let left_out = |designators: &str| {
+        format!(
+            "constant k : bit := '0';\nconstant v : bit_vector(0 to 1) := \"00\";\n\
+             procedure look(x : bit) is begin end;\n\
+             impure function odd_one return bit is begin return '0'; end;\n\
+             function even_one return bit is begin return '0'; end;\n\
+             attribute foreign of {designators} is \"lib some\";\n"
+        )
+    };
+    let by_subtype = left_out("look [k'subtype] : procedure");
+    let by_element = left_out("look [v'element] : procedure");
+    let by_result = left_out("odd_one [return k'subtype] : function");
+    let one_of_two = left_out("even_one, odd_one [return k'subtype] : function");
     let watch = "function watch(signal x : in bit) return integer;\n\
                  attribute foreign of watch : function is \"lib watch\";\n";
     let probe_body = &format!("{probe}impure function probe return integer is begin return 0; end;\n");
@@ -1833,6 +1846,17 @@ fn what_runs_with_a_net_or_outside_vhdl_observes() {
         // An attribute of the user, and the subprograms of the bundled packages.
         ("procedure look;\nattribute foreign : string;\nattribute foreign of look : procedure is \"lib look\";\n", "procedure look is begin end;\n", "", "", ""),
         ("", "", "constant c : time := now;\n", "process (b) use std.textio.all; use std.env.all; variable l : line; variable r : time := resolution_limit; begin write(l, now); writeline(output, l); stop; end process;", ""),
+        // One that typing leaves out, as it does not know a type of the signature.
+        ("", "", &by_subtype, "look(a);", "st"),
+        ("", &by_subtype, "", "", "st"),
+        ("", "", &by_element, "", "st"),
+        ("", &by_element, "", "", "st"),
+        ("", "", &by_result, "", "st"),
+        ("", &by_result, "", "", "st"),
+        ("", "", &one_of_two, "", "st"),
+        ("", &one_of_two, "", "", "st"),
+        // An alias of a pure function stands for it.
+        ("function f return bit;\nalias q is f [return bit];\nattribute foreign of q : function is \"lib f\";\n", "", "", "", ""),
         // A pure function that takes a signal can do so with that one.
         (watch, "", "", "process (b) variable v : bit_vector(0 to work.p.watch(s)); begin end process;", "st"),
         (watch, "", "", "process (b) variable v : integer := work.p.watch(s); begin end process;", "st"),
@@ -1890,6 +1914,33 @@ fn what_runs_with_a_net_or_outside_vhdl_observes() {
             }
         }
     }
+}
+
+/// The type of a signature can be one of an interface package, which typing
+/// does not know: the subprogram has the attribute FOREIGN all the same (WS-2,
+/// LRM 4.5.3, 7.2).
+#[test]
+fn a_foreign_subprogram_of_a_generic_type_observes() {
+    let of = |attribute: &str| {
+        let report = words(&format!(
+            "package gt is generic (type t); subtype u is t; end;\n\
+             package n is\n\
+             generic (package q is new work.gt generic map (<>));\n\
+             procedure look(x : q.u);\n{attribute}end;\n\
+             package body n is\nprocedure look(x : q.u) is begin end;\nend;\n\
+             entity top is port (a : in bit); end;\n\
+             architecture rtl of top is\nsignal s : bit;\n\
+             package ti is new work.gt generic map (t => bit);\n\
+             package ni is new work.n generic map (q => ti);\n\
+             begin\ns <= a;\nni.look(a);\nend;\n"
+        ));
+        let errors = report.diagnostics.iter();
+        assert_eq!(errors.filter(|(_, d)| d.severity == Severity::Error).count(), 0);
+        check_report(&report);
+        report.units.iter().map(|u| u.items.len()).sum::<usize>()
+    };
+    assert_eq!(of(""), 1);
+    assert_eq!(of("attribute foreign of look [q.u] : procedure is \"lib look\";\n"), 0);
 }
 
 /// Long expressions, many conditions and wide targets are lowered and
