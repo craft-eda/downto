@@ -8,9 +8,8 @@
 -- package body's functions; each subprogram instance has its own generics
 -- (`add3`, `add7`). A formal of a subtype that is not fully constrained
 -- (`TITLE`) is not static (LRM 9.4.2 c, 9.4.3 c), so constants that read
--- it wait for elaboration (`generic`). A generic map that names a formal by
--- an operator symbol (`rints`) leaves the instance's generics deferred
--- (`typing`). NVC 1.23.1 and GHDL 6.1.0 give the same value for every
+-- it wait for elaboration (`generic`). A generic map can name a formal by
+-- an operator symbol (LRM 6.5.7.1): `rints` looks for the largest element. NVC 1.23.1 and GHDL 6.1.0 give the same value for every
 -- constant evaluated here.
 -- RUN: downto eval t.vhd | FileCheck %s
 -- CHECK: work.chars package instance t.vhd
@@ -21,7 +20,7 @@
 -- CHECK-NEXT:   constant work.e(a).a7 = 17
 -- CHECK-NEXT:   constant work.e(a).lt = 2
 -- CHECK-NEXT:   constant work.e(a).lc = 3
--- CHECK-NEXT:   constant work.e(a).big : deferred (typing)
+-- CHECK-NEXT:   constant work.e(a).big = 9
 -- CHECK-NEXT: work.ints package instance t.vhd
 -- CHECK-NEXT: work.sortp package t.vhd
 -- CHECK-NEXT:   type work.sortp.element_vector = array (<>)

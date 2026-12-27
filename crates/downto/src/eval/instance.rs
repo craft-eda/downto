@@ -47,6 +47,7 @@ use crate::hir::{
 use crate::resolve::{Arena, Container, DeclKey, Def, Instance, RegionSeg, Res, table_query};
 use crate::ty::{
     self, Overload, Shape, Ty, Uninstantiated, association, decl_kind, generic_map, shape,
+    unknown_formal,
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -453,15 +454,9 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
         out.values = unknown_generics(db, &shape, &types, Why::Generic);
         return Some(out);
     };
-    // A named association whose formal name resolution did not resolve,
-    // such as an operator symbol, leaves unknown which formal its actual
-    // is for, and whether the others take their defaults.
     let mut at = actuals_evaluator(db, project, arena, outer.as_ref());
     at.apart = apart(site);
-    if map.iter().any(|a| {
-        a.formal
-            .is_some_and(|f| !matches!(at.cx.res_of(f), Some(Res::Formal(Some(Def::Decl(_))))))
-    }) {
+    if unknown_formal(|f| at.cx.res_of(f).cloned(), &map) {
         out.subprograms.clear();
         out.values = unknown_generics(db, &shape, &types, Why::Typing);
         return Some(out);

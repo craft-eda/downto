@@ -201,6 +201,15 @@ pub(crate) fn generic_map(db: &dyn Db, site: &Container) -> Option<(Arena, ExprI
     }
 }
 
+/// Whether a formal part of `map` names no formal, which name resolution
+/// reported: which formal its actual is for is unknown, and so is whether the
+/// others take their defaults.
+pub(crate) fn unknown_formal(res: impl Fn(ExprId) -> Option<Res>, map: &[Assoc]) -> bool {
+    map.iter()
+        .filter_map(|a| a.formal)
+        .any(|f| !matches!(res(f), Some(Res::Formal(Some(Def::Decl(_))))))
+}
+
 /// The association of formal `i`, whose key is `formal`, in `map`: named
 /// by the formal's name, else at its position.
 pub(crate) fn association<'m>(

@@ -7,8 +7,8 @@ use super::scope::{
 use super::table::{ItemDef, Table, join, overloadable, table};
 use super::through::seen_with;
 use super::visible::{
-    Denoted, Selected, Visible, alias_target, component_of, decl_kind, decl_of, denoted_component,
-    item_def, needs_signature, resolve_name, resolve_path, select, what,
+    Denoted, Selected, Visible, alias_target, component_of, container_of, decl_kind, decl_of,
+    denoted_component, item_def, needs_signature, resolve_name, resolve_path, select, what,
 };
 use super::{Arena, Def, Defer, Issue, NameUse, Pos, Res, Resolved, ScopeId, Site, code};
 use crate::base::{FastMap, FastSet, Name};
@@ -3522,6 +3522,13 @@ impl<'a> Walker<'a> {
         let [def] = defs else {
             return Formals::Unknown;
         };
+        // An alias of a package denotes the package (LRM 6.6.3).
+        let aliased = match self.kind_of(def) {
+            Some(DeclKind::Alias { .. }) => container_of(self.db, self.project, def),
+            _ => None,
+        };
+        let aliased = aliased.map(Def::from);
+        let def = aliased.as_ref().unwrap_or(def);
         let what = what(self.db, def);
         match def {
             Def::Unit(u) => match unit_kind(self.db, *u) {

@@ -743,6 +743,26 @@ pub fn interface_package(
     }
 }
 
+/// Whether two names of packages denote one package where they stand: they are
+/// the same, or are once each interface package of a block around them is its
+/// actual (LRM 6.5.5).
+pub fn same_package(db: &dyn Db, project: Project, a: &Container, b: &Container) -> bool {
+    let denoted = |c| crate::resolve::denoted_in_blocks(db, project, c);
+    a == b || denoted(a) == denoted(b)
+}
+
+/// The same for two types, by the packages that declare them.
+fn same_type(db: &dyn Db, project: Project, a: &Ty, b: &Ty) -> bool {
+    let (Ty::Decl(x), Ty::Decl(y)) = (a, b) else {
+        return a == b;
+    };
+    let container = |k: &DeclKey| k.instance.as_ref().map(|i| i.container.clone());
+    a == b
+        || (x.uninstantiated() == y.uninstantiated()
+            && matches!((container(x), container(y)), (Some(x), Some(y))
+                if same_package(db, project, &x, &y)))
+}
+
 /// Whether `c` is, or is seen through, an interface package of the generic
 /// list that declares `formal`.
 fn named_beside(c: &Container, formal: &DeclKey) -> bool {
@@ -770,8 +790,10 @@ pub fn interface_map_mismatch(
     actual: &Container,
 ) -> Option<DeclKey> {
     let found = instance_types(db, project, actual.clone());
-    if wanted.of.is_none() || wanted.of != found.of {
-        return None;
+    match (&wanted.of, &found.of) {
+        (Some(Uninstantiated::Package(a)), Some(Uninstantiated::Package(b)))
+            if same_package(db, project, a, b) => {}
+        _ => return None,
     }
     let kind = |k: &DeclKey| {
         let base = k.uninstantiated();
@@ -789,10 +811,12 @@ pub fn interface_map_mismatch(
     wanted.actuals.iter().find_map(|(k, w)| {
         let differs = match (w, found.actual(k)?) {
             (Actual::Type(a), Actual::Type(b)) => {
-                known_type(&a.base) && known_type(&b.base) && a.base != b.base
+                known_type(&a.base)
+                    && known_type(&b.base)
+                    && !same_type(db, project, &a.base, &b.base)
             }
             (Actual::Package(a), Actual::Package(b)) => {
-                known_package(a) && known_package(b) && a != b
+                known_package(a) && known_package(b) && !same_package(db, project, a, b)
             }
             _ => false,
         };

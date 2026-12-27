@@ -442,8 +442,9 @@ impl Engine<'_> {
             ),
         };
         let found = ty::instance_types(self.db, self.project, actual.clone());
-        if let (Some(w), Some(f)) = (&wanted.of, &found.of)
-            && w != f
+        if let (Some(Uninstantiated::Package(w)), Some(Uninstantiated::Package(f))) =
+            (&wanted.of, &found.of)
+            && !ty::same_package(self.db, self.project, w, f)
         {
             self.issue(
                 code::GENERIC_ACTUAL,

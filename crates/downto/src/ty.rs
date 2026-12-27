@@ -47,7 +47,7 @@ pub use generic::{
     Actual, Associating, Formal, InstanceTypes, Uninstantiated, classless_generic, formal_type,
     generics, instance_types, instance_types_query, instantiated_subprogram,
     interface_map_mismatch, interface_package, is_uninstantiated_subprogram, mapped_type,
-    type_actual,
+    same_package, type_actual,
 };
 pub(crate) use generic::{Subst, seen_overload};
 pub use hiding::{Entry, Hidden, Overloads, hide_by_profile, hide_by_profile_query, overloads_at};
@@ -62,7 +62,7 @@ pub(crate) use report::units_in_order;
 pub use report::{
     TypeMetrics, TypesReport, TypesUnit, decl_line, implicit_line, report, unit_diagnostics,
 };
-pub(crate) use shape::{Shape, association, decl_kind, generic_map, shape};
+pub(crate) use shape::{Shape, association, decl_kind, generic_map, shape, unknown_formal};
 
 use crate::db::{Db, Project};
 use std::sync::Arc;

@@ -23,11 +23,11 @@ use super::{DeclStatic, Elements, Open, Shape, Stat, Static};
 use crate::base::FastSet;
 use crate::db::{Db, Project};
 use crate::hir::{Actual as HirActual, DeclData, DeclKind, ObjectClass};
-use crate::resolve::{Container, DeclKey, Def, Res};
+use crate::resolve::{Container, DeclKey};
 use crate::ty;
 use crate::ty::{
     Shape as InstanceShape, association as instance_association, decl_kind as instance_decl_kind,
-    generic_map as instance_generic_map, shape as instance_shape,
+    generic_map as instance_generic_map, shape as instance_shape, unknown_formal,
 };
 use std::sync::Arc;
 
@@ -291,10 +291,7 @@ fn classify_generics(db: &dyn Db, project: Project, site: &Container) -> Option<
     {
         at.inst = Some(instance_static(db, project, o.container.clone()));
     }
-    if map.iter().any(|a| {
-        a.formal
-            .is_some_and(|f| !matches!(at.res(f), Some(Res::Formal(Some(Def::Decl(_))))))
-    }) {
+    if unknown_formal(|f| at.res(f).cloned(), &map) {
         return Some(out);
     }
     out.known = true;
