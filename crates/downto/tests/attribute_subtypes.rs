@@ -595,6 +595,17 @@ enum Local {
     Record(Box<Local>),
 }
 
+impl Local {
+    /// An expression for a value of it.
+    fn value(&self) -> String {
+        match self {
+            Local::Of(p) => ["x", "y"][*p].into(),
+            Local::Array(_, e) => format!("(others => {})", e.value()),
+            Local::Record(e) => format!("(a => {})", e.value()),
+        }
+    }
+}
+
 /// Each call of a function elaborates its types (LRM 14.6): one function is
 /// called with parameters of several sizes, and calls itself with others before
 /// it uses its types.
@@ -636,7 +647,13 @@ fn types_of_subprograms_are_those_of_the_call() {
                 _ => (format!("subtype t{i} is {element}"), of),
             };
             let _ = writeln!(held, "  {text};");
-            let _ = writeln!(objects, "  variable v{i} : t{i};");
+            // A value of it, before and after the calls of the function to itself.
+            let value = ty.value();
+            let first = if r.below(2) == 0 { format!(" := {value}") } else { String::new() };
+            let _ = writeln!(objects, "  variable v{i} : t{i}{first};");
+            if r.below(2) == 0 {
+                let _ = writeln!(uses, "    v{i} := {value};");
+            }
             types.push((format!("t{i}"), ty.clone()));
             let (mut path, mut at) = (format!("v{i}"), &ty);
             loop {
