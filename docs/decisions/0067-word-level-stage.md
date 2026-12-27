@@ -1,6 +1,6 @@
 # 0067 • A word-level stage on two rules
 
-Status: proposed. Nothing in this record, in WS-1 to WS-15 of the [specification](../spec.md) or in the slices W1 to W7 of the [plan](../plan.md) is approved for implementation until the owner accepts it.
+Status: accepted, with WS-1 to WS-15 of the [specification](../spec.md) and the slices W1 to W7 of the [plan](../plan.md).
 
 LRM stands for IEEE Std 1076-2008, RTL for IEEE Std 1076.6-2004, the standard for register transfer level synthesis from VHDL.
 
@@ -34,7 +34,7 @@ Decision: the last.
 
 ## Where the two rules disagree
 
-| Subject | RTL | Equality with the simulation | The stage, until the owner decides | Question |
+| Subject | RTL | Equality with the simulation | The stage | Decision |
 |---|---|---|---|---|
 | When values are compared | At the ports, once all delays have settled, for inputs without metalogical values; internal nodes need not match (RTL 5) | Every signal in every cycle, for all values (LRM 14.7.5) | The stricter one | 1 |
 | Incomplete sensitivity list | The model shall list every signal read, except those read under a clock edge (RTL 6.2.1.1, 6.4, 8.9.2). A source that does not is outside the standard | Legal: the process keeps its old results until a listed signal changes (LRM 11.3) | Refused, naming the signals | 2 |
@@ -71,94 +71,44 @@ RTL contradicts itself in four places. The stage follows equality in each:
 
 ## Consequences
 
-- The scope grows. DT-01 names hardware inference and synthesis eligibility as outside the initial project, and DT-05 leaves the lowering to words to a consumer. On acceptance both sentences change to refer to WS-1. Encodings, flattening, technology mapping and optimisation stay outside.
+- The scope grows. DT-01 and DT-05 name the items of this stage (WS-1) as part of the project. All other hardware inference and synthesis eligibility stay outside, and the consumer maps the items to its own representation. Encodings, flattening, technology mapping and optimisation stay outside.
 - There is a new public contract: the module `downto::word`, the command `downto word` and the format `downto-word 1`, versioned like the format of the design (DS-1). `downto-design` does not change, and a session that does not ask for words does no work for them.
 - A consumer still has to encode types in bits, decide on metalogical and high-impedance values (LRM 16.8.2), treat initial values and power-up, map operations, resolve signals with several drivers, recover enables, synchronous resets and memories, act on the attributes of RTL 7.1, find combinational loops, and lay out clocks so that zero-delay order between them is kept or shown not to matter.
 - The stage does not make the tool compliant with RTL. That needs every supported construct (RTL 1.2.2), and the table above lists departures.
 - Some sources in common use are refused, and each refusal says what to change. The census of WS-12 shows how many in the corpus.
 - The stage needs subprogram bodies (DS-10) and the identity of operations (DS-11) from the design stage, and objects behind external names from a later slice of it. Until these exist, the constructs that need them are refused with the reason `unknown`.
 - The rule is testable by machine: the defining processes are VHDL, so source and items can be simulated side by side and compared in every cycle.
-- Amends on acceptance: DT-01 and DT-05 as above, and [0059](0059-typed-design-for-consumers.md), which leaves inference with the consumer. It stays true that the design stage infers nothing. Supersedes nothing.
+- Amends DT-01 and DT-05 as above, and [0059](0059-typed-design-for-consumers.md), which leaves inference with the consumer. It stays true that the design stage infers nothing. Supersedes nothing.
 - Revert path: the stage only reads the design, so removing it changes no other output.
 
 ## What the texts do not settle
 
-These are readings, not rulings of a text. Each is applied as stated until the owner decides otherwise.
+These are readings, not rulings of a text. Each is applied as stated.
 
-- **Hardware at power-up.** LRM 14.7.5.2 defines the values at the start of a simulation and says nothing of a circuit. RTL 5 lets the comparison begin after a reset (question 4).
-- **Whether this stage is a synthesis tool** in the sense of LRM 16.8.1.2 and RTL 3.1.14. If it is, LRM 16.8.2 asks it to read a comparison with a static metalogical value as false, which differs from what a simulation gives, as LRM 16.8.2.1 acknowledges (question 6).
+- **Hardware at power-up.** LRM 14.7.5.2 defines the values at the start of a simulation and says nothing of a circuit. RTL 5 lets the comparison begin after a reset (decision 4).
+- **Whether this stage is a synthesis tool** in the sense of LRM 16.8.1.2 and RTL 3.1.14. If it is, LRM 16.8.2 asks it to read a comparison with a static metalogical value as false, which differs from what a simulation gives, as LRM 16.8.2.1 acknowledges (decision 6).
 - **`'Z'` through a variable.** LRM 16.8.2.4.10 gives a meaning to `'Z'` in a signal assignment and expressly none in a variable assignment, while RTL 6.3.1 speaks of any object. The equality rule covers both: a `'Z'` that reaches a driver by way of a variable is one in the driver.
 - **`'EVENT` during initialization.** LRM 16.2.4 defines it for a simulation cycle, and the initialization phase (LRM 14.7.5.2) is not called one. The stage takes it as FALSE there, since the text assumes the initial value to have been present all along.
 - **Sensitivity to an index of a constant**, as in `rom(addr)`. The literal rule of LRM 10.2 adds nothing for it. The stage uses the sets of the design, which add `addr` ([0061](0061-sensitivity-by-form-of-name-and-nested-signal-attributes.md)). By the literal text such an assignment would be refused.
-- **Two edges at once.** RTL 6.1.3.3 leaves the check that they exclude each other to the user and does not say what a tool does if they do not (question 15).
+- **Two edges at once.** RTL 6.1.3.3 leaves the check that they exclude each other to the user and does not say what a tool does if they do not (decision 15).
 - **Ports of the root.** How they are connected is left to the implementation (LRM 14.2). The stage takes an input as a signal that something outside updates in simulation cycles.
 - **After a violated assertion** of severity FAILURE the text does not say whether the model goes on (LRM 10.3). The rule compares executions that do.
 
-## Open questions for the owner
+## Decisions on the points left open
 
-1. **Where are values compared?**
-   - (a) In every simulation cycle, delta cycles included.
-   - (b) Once everything has settled, as RTL 5 does.
-   - (b) accepts more, such as an output computed from a stored variable and an input in one process, but does not carry over to a design in which a clock passes through an assignment. Recommendation: (a). A result that satisfies (a) satisfies (b).
-2. **An incomplete sensitivity list**, such as `process (a)` with `y <= a and b;`. Neither rule gives it an item: RTL excludes the model, and by the LRM `y` does not follow `b`.
-   - (a) Refuse, naming the missing signals.
-   - (b) Lower as if the list were complete, with a warning, and refuse under `--strict`.
-   - (b) gives hardware that differs from the simulation, and it is not a deviation of the kind the strict mode table lists: those are sources the LRM excludes, and here it gives a meaning. Recommendation: (a). The fix is one word, `all`, or the missing name.
-3. **Delays**, such as `q <= d after 1 ns;`.
-   - (a) Keep the delay on the item, which is exact, and let the consumer drop it knowingly, as RTL would.
-   - (b) Drop it with a warning, as RTL 1.3 says of ignored constructs.
-   - (c) Refuse.
-   - Recommendation: (a), for one waveform element with a static delay, and not where a driver that is switched off becomes a stored value. Anything more is refused, and RTL does not support it either.
-4. **Initial values.** A register has one whether or not the source writes it: without one it is the leftmost value of the type, `'U'` for a logic type but `'0'` for BIT.
-   - (a) Give the value, and say whether the source wrote it.
-   - (b) Give only written ones.
-   - (c) Leave them out with a warning, as RTL does.
-   - Recommendation: (a). A consumer that follows RTL ignores the member.
-5. **Assertions and reports.**
-   - (a) No item; the process lists the places of those left out.
-   - (b) An item with its condition, for a consumer that verifies.
-   - Recommendation: (a). It agrees with RTL, the design has them in full, and (b) can be added with a new version.
-6. **Who applies the interpretation of metalogical and high-impedance values** in LRM 16.8.2 and RTL 8.8.8?
-   - (a) The consumer, from expressions that keep all nine values.
-   - (b) The stage, so that for instance `a = 'X'` is false and a case choice with `'-'` is gone.
-   - Recommendation: (a). It keeps one rule of equality, and a consumer that wants two values has the clauses to follow.
-7. **The edge of a clock.**
-   - (a) An edge with the values it goes from and to, exact for each form.
-   - (b) One rising and one falling edge as in RTL 6.1.2, exact only while the clock is `'0'` or `'1'`.
-   - Recommendation: (a). A consumer that follows RTL reads the direction alone.
-8. **Several wait statements.** One at the start or end is lowered. RTL 6.1.3.4 supports several on the same edge.
-   - (a) Refuse them in the first version, and add them as a slice of their own once the census shows how many there are. The position in the process becomes a stored state, which is exact.
-   - (b) Add them now, to W5a.
-   - (c) Never.
-   - Recommendation: (a). A timeout stays refused in each case. So does a process that assigns a value at the start of the simulation that no item gives.
-9. **A register or latch that stores `'Z'`**, as in `if rising_edge(c) then if oe = '1' then b <= d; else b <= 'Z'; end if; end if;`.
-   - (a) Refuse.
-   - (b) A tri-state driver whose enable and data are both registered, as one item. This is what the note in RTL 6.3.1 describes. The same form would serve a driver that is switched off by `null` at an edge.
-   - (c) Two registers and a tri-state driver, one delta cycle late and so against question 1 (a).
-   - Recommendation: (a) in the first version, and (b) if the census shows a need.
-10. **Memories.** RTL 6.5 describes ROM and RAM as arrays read or stored like any other, and leaves the choice of a cell to attributes.
-    - (a) No item: an array that is written at an index that is not static is a register or latch of the array type, whose data is its stored value with one element replaced.
-    - (b) An item with ports.
-    - Recommendation: (a). The form is exact and regular enough to match, while the choice of ports depends on the target.
-11. **Comments and attributes that direct synthesis** (RTL 7).
-    - (a) The stage reads neither. Attributes are in the design for the consumer (DS-5). Text between the comments is part of the source.
-    - (b) An option that leaves such text out before parsing, for every stage, so that the source compared is the remaining text.
-    - Recommendation: (a), and (b) later as an issue of its own if sources need it. The attribute COMBINATIONAL changes no value, only the choice between a latch and a multiplexer with feedback.
-12. **How much one refusal takes with it, and what the command returns.**
-    - (a) The whole process is refused, with a warning, and the exit status is that of `design`.
-    - (b) Only the target concerned is refused.
-    - (c) As (a), with an error and a failing status.
-    - Recommendation: (a). Half a process is of little use to a reader, and a design with a testbench around it always has refused processes. A consumer that needs all of it checks that the list of refusals is empty.
-13. **Clocks that pass through logic or an assignment**, such as a gated clock. The items are exact, but a netlist without delta cycles can lose the order between such a clock and the data it samples.
-    - (a) Leave it to the consumer.
-    - (b) Mark each register whose clock an item of the same design drives.
-    - Recommendation: (b), as a mark and not as a diagnostic, since the source is right.
-14. **A design that reads whether a signal is active**, in a process or by way of a port map, by `'TRANSACTION`, `'ACTIVE`, `'QUIET`, `'LAST_ACTIVE` or a guard that depends on it. An item does not run in the same cycles as its source, so such a reader can see the difference.
-    - (a) Refuse the processes that drive such a signal, wherever in the hierarchy it is read, with a reason of its own.
-    - (b) Give the items, and warn at the reader that its results can differ.
-    - (c) Let every item run as often as its source, by listing all signals the source waits for.
-    - (b) gives up equality for the whole design. (c) puts signals on every item that have no effect on its value. Recommendation: (a). Such attributes are rare outside testbenches, and RTL 8.6.6 does not support them.
-15. **Two clock edges in one cycle** of one process, where a target or stored variable gets another value in the source than from the items.
-    - (a) Refuse.
-    - (b) Lower, and note on the item that it assumes the edges to exclude each other, as RTL 6.1.3.3 requires of the source.
-    - Recommendation: (a), so that no item is equal only under an assumption. One target is easily written with `elsif`, and a variable handed from one clock to another can be a signal.
+1. **Values are compared in every simulation cycle**, delta cycles included, not once everything has settled as in RTL 5. Trade-off: fewer sources are accepted, such as an output computed from a stored variable and an input in one process, but the result holds in a design where a clock passes through an assignment, and it satisfies RTL 5 too.
+2. **An incomplete sensitivity list is refused**, naming the missing signals, in both modes. Trade-off: common sources such as `process (a)` with `y <= a and b;` need the word `all` or the missing name, but no hardware differs from the simulation. It is no row of the strict mode table, since the LRM gives such a source a meaning.
+3. **A delay is kept on the item**, for one waveform element with a static delay, and not where a driver that is switched off becomes a stored value. Anything more is refused, and RTL does not support it either. Trade-off: a consumer has to drop the delay knowingly, as RTL would, instead of never seeing it.
+4. **The initial value is always given**, with a mark that says whether the source wrote it. Without one it is the leftmost value of the type, `'U'` for a logic type but `'0'` for BIT. Trade-off: a consumer that follows RTL has a member to ignore, but nothing about the start of the simulation is lost.
+5. **Assertions and reports give no item**, and the process lists the places of those left out. Trade-off: a consumer that verifies reads them from the design. An item with its condition can be added with a new version.
+6. **The consumer applies the interpretation of metalogical and high-impedance values** (LRM 16.8.2, RTL 8.8.8), from expressions that keep all nine values. Trade-off: each consumer that wants two values does this work, but the stage has one rule of equality.
+7. **An edge has the values it goes from and to**, exact for each form, not one rising and one falling edge as in RTL 6.1.2. Trade-off: the item says more than a consumer that follows RTL needs; it reads the direction alone.
+8. **Several wait statements are refused in the first version.** One at the start or end is lowered. Several on the same edge (RTL 6.1.3.4) become a slice of their own once the census shows how many there are, with the position in the process as a stored state, which is exact. A timeout stays refused, and so does a process that assigns a value at the start of the simulation that no item gives. Trade-off: a shape that RTL supports waits for evidence that it is used.
+9. **A register or latch that stores `'Z'` is refused in the first version**, as in `if rising_edge(c) then if oe = '1' then b <= d; else b <= 'Z'; end if; end if;`. If the census shows a need, it becomes one item, a tri-state driver whose enable and data are both registered, which the note in RTL 6.3.1 describes and which also serves a driver that `null` switches off at an edge. Trade-off: registered output enables have to be written as a process and an assignment, but no item is a delta cycle late.
+10. **A memory has no item of its own.** An array written at an index that is not static is a register or latch of the array type, whose data is its stored value with one element replaced. Trade-off: a consumer has to match that form, which is exact and regular, to find ports, whose choice depends on the target.
+11. **The stage reads no comment or attribute that directs synthesis** (RTL 7). Attributes are in the design for the consumer (DS-5), and text between the comments is part of the source. The attribute COMBINATIONAL changes no value, only the choice between a latch and a multiplexer with feedback. Trade-off: sources that rely on such comments can be refused. An option that leaves the text out before parsing, for every stage, is an issue of its own if sources need it.
+12. **A refusal takes the whole process, with a warning**, and the exit status is that of `design`. Trade-off: one target that is refused costs the others of its process, but a design with a testbench around it does not fail. A consumer that needs all of it checks that the list of refusals is empty.
+13. **A register whose clock an item of the same design drives has a mark** (WS-7), not a diagnostic, since the source is right. Trade-off: the stage does a search for each clock, and the consumer learns where a netlist without delta cycles can lose the order between a clock and the data it samples.
+14. **The processes that drive a signal whose activity the design reads are refused** with `activity`, wherever in the hierarchy it is read, in a process or by way of a port map, by `'TRANSACTION`, `'ACTIVE`, `'QUIET`, `'LAST_ACTIVE` or a guard that depends on it. Trade-off: one such name costs all drivers of the signal their items, but the equality of the whole design holds, and no item lists signals that have no effect on its value. Such attributes are rare outside testbenches, and RTL 8.6.6 does not support them.
+15. **Two clock edges in one cycle are refused** where a target or stored variable gets another value in the source than from the items. Trade-off: some sources that RTL 6.1.3.3 supports have to change, but no item is equal only under an assumption. One target is easily written with `elsif`, and a variable handed from one clock to another can be a signal.
+16. **Each process has a budget of 1,048,576 steps**, which `--max-steps` changes (WS-15). Trade-off: a process with very long loops needs the option, but one process without end neither stops the stage nor takes from the next. The limit on the work of an elaboration ([0069](0069-limit-on-the-work-of-an-elaboration.md)) stays apart and does not count these steps.

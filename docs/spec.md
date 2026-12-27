@@ -4,7 +4,7 @@ Draft 0.1 · Review before implementation · Stable Rust 2024 · Apache-2.0
 
 ## DT-01 • Product contract
 
-Build a general-purpose VHDL analysis and elaboration library. SiliconCraft is the first consumer. The standalone CLI and minimal language server exercise the same public Rust API. A simulator, synthesis eligibility, hardware inference, mixed-language coordination, package management, vendor project import, JIT and persistent semantic caches are outside the initial project.
+Build a general-purpose VHDL analysis and elaboration library. SiliconCraft is the first consumer. The standalone CLI and minimal language server exercise the same public Rust API. A simulator, synthesis eligibility, hardware inference beyond the items of the word stage (WS-1), mixed-language coordination, package management, vendor project import, JIT and persistent semantic caches are outside the initial project.
 
 Implement VHDL-2008 first. Design for IEEE 1076-2019, including mode views. Track 1993, 2000 and 2002 profiles separately. Aim for full language coverage including sequential code used during elaboration. By default, accept what IEEE 1076-2008 admits, and additionally the forms listed in the strict mode boundary (DT-06), which are accepted or warned about by default and are errors under `--strict`. Identify vendor extensions explicitly. Unsupported inputs receive a diagnostic. Keep PSL syntax for later consumers where possible.
 
@@ -367,7 +367,7 @@ Compile versioned STD and IEEE sources with explicit bootstrap support for prede
 
 Keep impure execution ordered and session-local. Record file contents and failed lookups as dependencies. Do not memoize observable effects as pure values. Reject undeclared file access. Bound instructions, recursion, allocated storage and generated hierarchy with source-linked diagnostics. Never cache cancellation as a semantic error.
 
-Bind the root and children, evaluate associations and constraints, expand generates, create fresh objects and establish connectivity. Reuse templates only when every relevant dependency is accounted for, including actual port bounds, generic identities and configuration. Evaluate instance-sensitive attributes and effects per occurrence. Preserve hierarchy and source paths. The SiliconCraft adapter owns Word IR lowering and any flattening. Elaboration checks each initial value and default that static evaluation leaves to it: the initial values of declarations in each generated block, in each subprogram call and in each created object of a protected type (LRM 14.4.2.5 b, 14.5.3, 14.6), and the default expression of each generic, port and parameter that is left unassociated (LRM 6.5.6.2, 6.5.6.3, 14.3.3.1, 14.6). An error there is diagnosed at the elaborated declaration or association, with the instance path.
+Bind the root and children, evaluate associations and constraints, expand generates, create fresh objects and establish connectivity. Reuse templates only when every relevant dependency is accounted for, including actual port bounds, generic identities and configuration. Evaluate instance-sensitive attributes and effects per occurrence. Preserve hierarchy and source paths. The `word` stage turns processes into word-level items (WS-1). The SiliconCraft adapter owns their mapping to its Word IR, the encoding of types and any flattening. Elaboration checks each initial value and default that static evaluation leaves to it: the initial values of declarations in each generated block, in each subprogram call and in each created object of a protected type (LRM 14.4.2.5 b, 14.5.3, 14.6), and the default expression of each generic, port and parameter that is left unassociated (LRM 6.5.6.2, 6.5.6.3, 14.3.3.1, 14.6). An error there is diagnosed at the elaborated declaration or association, with the instance path.
 
 ### Static evaluation boundary
 
@@ -643,7 +643,7 @@ The limits of elaboration on depth and instances apply. So does the one on work:
 
 ## WS-1 • Word-level contract
 
-Status of WS-1 to WS-15: proposed in [0067](decisions/0067-word-level-stage.md), planned as slices W1 to W7, and not approved for implementation. Until the record is accepted, DT-01 and DT-05 stand as written. Each requirement describes the finished stage. RTL stands for IEEE Std 1076.6-2004.
+WS-1 to WS-15 are decided in [0067](decisions/0067-word-level-stage.md) and delivered in the slices W1 to W7 of the [plan](plan.md). Each requirement describes the finished stage. RTL stands for IEEE Std 1076.6-2004.
 
 The optional `word` stage follows `design`. It turns every process of an elaborated design, and every concurrent statement by its equivalent process (LRM 11.4 to 11.6), into *items* that a consumer can map one to one: combinational assignments, edge-triggered registers, level-sensitive latches and tri-state drivers. Instances and black boxes are those of the design (DS-7). A process that has no items of exactly the same behaviour is refused with a place and a reason (WS-12). Nothing is approximated, and nothing is left out in silence.
 
@@ -680,7 +680,7 @@ An item belongs to one process of the source and drives one *target*: a signal, 
 | Item | Members | Statements of the defining process |
 |---|---|---|
 | `assign` | target, data, start, delay | `t <= data;` |
-| `register` | target, asynchronous branches in order, each with condition and value, clock branches in order, each with edge and data, initial value, start, delay | `if c1 then s := v1; elsif EDGE1 then s := data1; end if; t <= s;` |
+| `register` | target, asynchronous branches in order, each with condition and value, clock branches in order, each with edge, data and the mark of WS-7 for a clock that an item drives, initial value, start, delay | `if c1 then s := v1; elsif EDGE1 then s := data1; end if; t <= s;` |
 | `latch` | target, enable, data, initial value, start, delay | `if enable then s := data; end if; t <= s;` |
 | `tristate` | target, enable, data, the off value `'Z'` or `null`, start, delay | `if enable then t <= data; else t <= off; end if;` |
 
@@ -804,6 +804,8 @@ if rising_edge(b) then q <= v; end if;
 ```
 
 With both edges at once the source gives `q` the new `v`, and the register the old one. RTL 6.1.3.3 requires the edges to exclude each other, so it supports the source.
+
+**Clocks that an item drives.** A clock branch is marked where an item drives its clock, as in a gated or divided clock. The clock counts with every signal of its net, through port associations (LRM 14.7.3.1, 14.7.3.4), and in a unit if it is so in one instance of it. The mark changes nothing in the meaning of the item and is no diagnostic. It tells a consumer where a netlist without delta cycles can lose the order between the clock and the data it samples.
 
 Any other use of an edge, such as one in a value (RTL 6.1.3.1 e), is refused with `clock`.
 
