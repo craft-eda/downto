@@ -7,7 +7,7 @@
 //! in which no code of the tool takes part.
 use downto::api::{ElabRequest, Session};
 use downto::design::{
-    ExprKind, IndexRange, Known, TypeId, TypeKind, Unit,
+    Bounds, ExprKind, IndexRange, Known, TypeId, TypeKind, Unit,
 };
 use downto::{SourceId, dump};
 use std::collections::BTreeSet;
@@ -550,4 +550,254 @@ fn equal_types_of_two_places() {
             }
         }
     }
+}
+
+/// The subtype `t` of `u` down to its bounds, all of which are static.
+fn bounds(u: &Unit, t: TypeId) -> String {
+    match &u.types[t.index()].kind {
+        TypeKind::Integer { range: Bounds::Static(r) } => format!("{}..{}", r.left, r.right),
+        TypeKind::Access { designated: Known::Known(d) } => format!("^{}", bounds(u, *d)),
+        TypeKind::Array { indexes, element } => {
+            let IndexRange::Static(r) = &indexes[0].range else {
+                panic!("{:?}", indexes[0].range);
+            };
+            format!("[{}..{}]{}", r.left, r.right, bounds(u, *element))
+        }
+        TypeKind::Record { fields } => {
+            let fields: Vec<String> = fields.iter().map(|f| bounds(u, f.ty)).collect();
+            format!("({})", fields.join(","))
+        }
+        k => panic!("{k:?}"),
+    }
+}
+
+/// Where the types are declared that depend on the number of the place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Each {
+    /// The blocks of a generate statement.
+    Block,
+    /// Those of one in another, where both parameters count.
+    Nested,
+    /// A process in each block.
+    Process,
+    /// A package instance in each block.
+    Instance,
+    /// A procedure called with each number.
+    Call,
+}
+
+const EACH: [Each; 5] =
+    [Each::Block, Each::Nested, Each::Process, Each::Instance, Each::Call];
+
+/// Random types with bounds that depend on the number `NN`: their
+/// declarations and, for a number, what [`bounds`] gives for each `tN`. An
+/// access type has a constraint only if `constrained`.
+fn sized_types(rng: &mut Rng, count: usize, constrained: bool) -> (String, impl Fn(i64) -> Vec<String> + use<>) {
+    enum Made {
+        Integer(i64),
+        Access(usize),
+        Array(i64, usize),
+        /// A record with a constrained access to an unconstrained array.
+        Constrained(i64, usize),
+        Record(Vec<usize>),
+    }
+    let mut text = String::new();
+    let mut made: Vec<Made> = Vec::new();
+    for k in 0..count {
+        let add = rng.below(3) as i64;
+        let of = |rng: &mut Rng| if k > 0 && rng.below(3) > 0 { k - 1 } else { rng.below(k.max(1)) };
+        let kind = if k == 0 { 0 } else { rng.below(9) };
+        let (line, m) = match kind {
+            0 => (format!("subtype t{k} is integer range 0 to NN + {add};"), Made::Integer(add)),
+            1..=3 => {
+                let to = of(rng);
+                (format!("type t{k} is access t{to};"), Made::Access(to))
+            }
+            4 => {
+                let to = of(rng);
+                (format!("type t{k} is array (0 to NN + {add}) of t{to};"), Made::Array(add, to))
+            }
+            5 | 6 if constrained => {
+                let to = of(rng);
+                let line = format!(
+                    "type b{k} is array (natural range <>) of t{to}; type p{k} is access b{k}; \
+                     type t{k} is record f : p{k}(0 to NN + {add}); end record;"
+                );
+                (line, Made::Constrained(add, to))
+            }
+            _ => {
+                let list: Vec<usize> = (0..1 + rng.below(2)).map(|_| of(rng)).collect();
+                let fields = list.iter().enumerate().map(|(i, t)| format!("f{i} : t{t};"));
+                let fields: Vec<String> = fields.collect();
+                let line = format!("type t{k} is record {} end record;", fields.join(" "));
+                (line, Made::Record(list))
+            }
+        };
+        text += &line;
+        text.push('\n');
+        made.push(m);
+    }
+    let of = move |n: i64| {
+        let mut out: Vec<String> = Vec::new();
+        for m in &made {
+            let s = match m {
+                Made::Integer(add) => format!("0..{}", n + add),
+                Made::Access(t) => format!("^{}", out[*t]),
+                Made::Array(add, t) => format!("[0..{}]{}", n + add, out[*t]),
+                Made::Constrained(add, t) => format!("(^[0..{}]{})", n + add, out[*t]),
+                Made::Record(list) => {
+                    let fields: Vec<&str> = list.iter().map(|t| out[*t].as_str()).collect();
+                    format!("({})", fields.join(","))
+                }
+            };
+            out.push(s);
+        }
+        out
+    };
+    (text, of)
+}
+
+/// The types of each place have the bounds that its number gives.
+fn check_each(each: Each, seed: u64) {
+    let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let count = 3 + rng.below(6);
+    // What a constraint that depends on a generic applies to is unknown (DS-12).
+    let (types, of) = sized_types(&mut rng, count, each != Each::Instance);
+    // Some of the types, in any order: each is lowered from another one.
+    let used: Vec<usize> = (0..1 + rng.below(4)).map(|_| rng.below(count)).collect();
+    let vars = |by: &str| -> String {
+        let each = used.iter().enumerate();
+        each.map(|(i, t)| format!("variable v{i} : {by}t{t};\n")).collect()
+    };
+    let numbers: &[i64] = match each {
+        Each::Nested => &[4, 5, 7, 8],
+        _ => &[1, 2, 3],
+    };
+    let types = types.replace("NN", if each == Each::Nested { "3 * j + i" } else { "i" });
+    let mut package = "package other is\nend package;\n".to_owned();
+    let process = |inner: &str, by: &str| {
+        format!("process\n{inner}{}begin\nwait;\nend process;\n", vars(by))
+    };
+    let blocks = |outer: &str, body: String| {
+        format!("g : for i in 1 to 3 generate\n{outer}begin\n{body}end generate;\n")
+    };
+    let body = match each {
+        Each::Block => blocks(&types, process("", "")),
+        Each::Process => blocks("", process(&types, "")),
+        Each::Nested => format!(
+            "o : for j in 1 to 2 generate\ng : for i in 1 to 2 generate\n{types}begin\n{}\
+             end generate;\nend generate;\n",
+            process("", "")
+        ),
+        Each::Instance => {
+            package = format!("package gp is\ngeneric (i : natural);\n{types}end package;\n");
+            blocks("package inst is new work.gp generic map (i => i);\n", process("", "inst."))
+        }
+        Each::Call => format!(
+            "process\nprocedure run(i : natural) is\n{types}{}begin\nnull;\nend procedure;\n\
+             begin\nrun(1);\nrun(2);\nrun(3);\nwait;\nend process;\n",
+            vars("")
+        ),
+    };
+    let top = format!(
+        "entity top is\nend entity;\narchitecture rtl of top is\nbegin\n{body}end architecture;\n"
+    );
+    let design = |turned: bool| {
+        let mut s = Session::default();
+        let mut files = [(0, "p.vhd", &package), (1, "t.vhd", &top)];
+        if turned {
+            files.reverse();
+        }
+        for (i, name, text) in files {
+            s.set_file(SourceId(i), name, "work", text.clone());
+        }
+        s.design(&ElabRequest::new("work", "top")).expect("a root")
+    };
+    let found = design(false);
+    assert!(found.diagnostics.is_empty(), "{:?}\n{package}{top}", found.diagnostics);
+    crate::design::check_tables(&found.design);
+    let shown = dump::design(&found);
+    assert_eq!(shown, dump::design(&design(false)), "not the same twice\n{package}{top}");
+    assert_eq!(shown, dump::design(&design(true)), "the order of the files shows\n{package}{top}");
+    let u = &found.design.units[0].unit;
+    let have: Vec<String> = (u.objects.iter())
+        .filter(|o| o.name.as_str().starts_with('v'))
+        .map(|o| match o.ty {
+            Known::Known(t) => format!("{} {}", o.name.as_str(), bounds(u, t)),
+            Known::Unknown(_) => panic!("{} has no subtype", o.name.as_str()),
+        })
+        .collect();
+    let want: Vec<String> = (numbers.iter())
+        .flat_map(|n| {
+            let all = of(*n);
+            let vars = used.iter().enumerate();
+            vars.map(|(i, t)| format!("v{i} {}", all[*t])).collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(have, want, "{package}{top}\n{shown}");
+}
+
+/// A type that a block, package instance or call elaborates designates what
+/// that one elaborates, not what another does (LRM 5.4.1, 14.5.3, 14.6).
+#[test]
+fn types_of_each_place_have_its_own_bounds() {
+    let seeds = if cfg!(debug_assertions) { 60 } else { 600 };
+    let cases: Vec<(Each, u64)> =
+        EACH.iter().flat_map(|e| (1..=seeds).map(move |s| (*e, s))).collect();
+    pool::map(&cases, |(e, s)| format!("{e:?} {s}"), || (), |(), (e, s)| check_each(*e, *s));
+}
+
+/// The bounds of the variable `v` of each block or call of `text`.
+fn bounds_of_v(text: &str) -> Vec<String> {
+    let mut s = Session::default();
+    s.set_file(SourceId(0), "t.vhd", "work", text.to_owned());
+    let found = s.design(&ElabRequest::new("work", "top")).expect("a root");
+    assert!(found.diagnostics.is_empty(), "{:?}", found.diagnostics);
+    crate::design::check_tables(&found.design);
+    let u = &found.design.units[0].unit;
+    let of = u.objects.iter().filter(|o| o.name.as_str() == "v").map(|o| match o.ty {
+        Known::Known(t) => bounds(u, t),
+        Known::Unknown(_) => panic!("no subtype"),
+    });
+    of.collect()
+}
+
+/// A constraint in a record applies to the array of the same block.
+#[test]
+fn a_constrained_access_in_a_record_is_of_its_block() {
+    let text = "entity top is end entity;\narchitecture rtl of top is\nbegin\n\
+         g : for i in 1 to 2 generate\n\
+         type b is array (natural range <>) of integer range 0 to i;\ntype p is access b;\n\
+         type r is record f : p(1 to 1); end record;\nbegin\n\
+         process\nvariable v : r;\nbegin\nwait;\nend process;\nend generate;\nend architecture;\n";
+    assert_eq!(bounds_of_v(text), ["(^[1..1]0..1)", "(^[1..1]0..2)"]);
+}
+
+/// The record of a package instance leads to the types of that instance.
+#[test]
+fn a_record_of_a_package_instance_is_of_its_block() {
+    let text = "package gp is\ngeneric (i : natural);\ntype a is access integer range 0 to i;\n\
+         type c is record y : a; end record;\nend package;\n\
+         entity top is end entity;\narchitecture rtl of top is\nbegin\n\
+         g : for i in 1 to 2 generate\npackage inst is new work.gp generic map (i => i);\nbegin\n\
+         process\nvariable v : inst.c;\nbegin\nwait;\nend process;\nend generate;\n\
+         end architecture;\n";
+    assert_eq!(bounds_of_v(text), ["(^0..1)", "(^0..2)"]);
+}
+
+/// An object that a function of a block allocates has the subtype of that
+/// block (LRM 9.3.7, 14.5.3), so a value within it is no error.
+#[test]
+fn an_allocated_object_is_of_the_subtype_of_its_block() {
+    let text = "entity top is end entity;\narchitecture rtl of top is\nbegin\n\
+         g : for i in 1 to 2 generate\nsubtype s is integer range 0 to i;\ntype acc is access s;\n\
+         function f return integer is\nvariable p : acc;\nbegin\np := new s;\np.all := i;\n\
+         return p.all;\nend function;\nconstant v : bit_vector(1 to f) := (others => '0');\n\
+         begin\nend generate;\nend architecture;\n";
+    let mut s = Session::default();
+    s.set_file(SourceId(0), "t.vhd", "work", text.to_owned());
+    let found = s.design(&ElabRequest::new("work", "top")).expect("a root");
+    assert!(found.diagnostics.is_empty(), "{:?}", found.diagnostics);
+    let shown = dump::design(&found);
+    assert!(shown.contains("range 1 to 1)") && shown.contains("range 1 to 2)"), "{shown}");
 }

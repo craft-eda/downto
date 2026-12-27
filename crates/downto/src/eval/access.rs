@@ -83,14 +83,16 @@ impl Ev<'_> {
 
     /// The designated subtype of the access type `ty` (LRM 5.4.1).
     pub(crate) fn designated_sub(&mut self, ty: &Ty) -> R<Sub> {
-        if let Some(s) = self.run.designated.get(ty) {
+        // The declaration of a package is another type in each instance.
+        let key = (self.inst.cur, ty.clone());
+        if let Some(s) = self.run.designated.get(&key) {
             return s.clone();
         }
         let s = self.compute_designated(ty);
         // The designated subtype of a type declared in a body may depend
         // on the call that elaborated it.
         if matches!(ty, Ty::Decl(k) if matches!(k.arena, crate::resolve::Arena::Unit(_))) {
-            self.run.designated.insert(ty.clone(), s.clone());
+            self.run.designated.insert(key, s.clone());
         }
         s
     }

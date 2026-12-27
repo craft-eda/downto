@@ -6,7 +6,7 @@
 //! designated subtype is filled in later. Entries that are equal then become
 //! one (DS-3).
 use super::actual::Named;
-use super::subprogram::{Declared, parts_of, put_parts};
+use super::subprogram::{parts_of, put_parts};
 use super::*;
 use crate::eval::subtype::Opaque;
 use crate::hir::TypeDef;
@@ -178,10 +178,7 @@ impl Build<'_> {
         };
         let key = AccessKey {
             base: base.clone(),
-            place: match self.declared_at(base) {
-                Declared::At(i) => Some(self.contexts[i].scope),
-                Declared::Library | Declared::Elsewhere => None,
-            },
+            place: self.elaborated_in(base),
             held: self.held_by(base),
             mark: mark.clone(),
             designated: o.designated.clone(),

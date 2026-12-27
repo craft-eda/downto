@@ -357,6 +357,15 @@ impl<'a> Build<'a> {
         }
     }
 
+    /// The block, process or callee around what is being lowered that
+    /// elaborates the declaration `k`, itself or in a package instance.
+    pub(super) fn elaborated_in(&self, k: &DeclKey) -> Option<Scope> {
+        match self.declared_at(k) {
+            Declared::At(i) => Some(self.contexts[i].scope),
+            Declared::Library | Declared::Elsewhere => None,
+        }
+    }
+
     pub(super) fn declared_at(&self, k: &DeclKey) -> Declared {
         let mut outer = k;
         while let Some(i) = &outer.instance {

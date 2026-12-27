@@ -511,7 +511,10 @@ impl Source {
 /// the generic types visible by address, which `Build::subtypes` keeps
 /// alive, the subtype as typing has it, and what its base type and its mark
 /// are held by ([`Build::held_by`]): two instances have the same names there.
-type SubKey = (usize, usize, Subtype, [usize; 2]);
+/// The evaluated subtype does not have what an access type in it designates,
+/// which can depend on the block, process or callee that declares the type
+/// or its mark ([`Build::elaborated_in`]).
+type SubKey = (usize, usize, Subtype, [usize; 2], [Option<Scope>; 2]);
 
 /// The lengths of the tables of a unit at some time.
 #[derive(Clone, Copy)]
@@ -1360,7 +1363,8 @@ impl<'a> Build<'a> {
         };
         let scope = self.scope.as_ref().map_or(0, |s| Arc::as_ptr(s) as usize);
         let held = [base, d.mark.as_ref()].map(|k| k.map_or(0, |k| self.held_by(k)));
-        let key = (address, scope, d.clone(), held);
+        let places = [base, d.mark.as_ref()].map(|k| self.elaborated_in(k?));
+        let key = (address, scope, d.clone(), held, places);
         if let Some((_, _, t)) = self.subtypes.get(&key) {
             return Ok(Known::Known(*t));
         }

@@ -489,6 +489,7 @@ impl<'a> Ev<'a> {
         self.env = env;
         self.types.clear();
         self.recent.clear();
+        self.run.designated.clear();
     }
 
     /// The context of `arena`, built once per evaluator.
