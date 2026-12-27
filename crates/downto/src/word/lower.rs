@@ -1116,6 +1116,10 @@ impl<'a> Lower<'a> {
                     "the design reads the activity of a signal it does not know, which can be {}",
                     shown()
                 ),
+                Reader::Foreign => format!(
+                    "what has the attribute FOREIGN can read the activity of {} (LRM 20.4.2, 20.5)",
+                    shown()
+                ),
                 Reader::Unknown => format!(
                     "the design has something it does not know, which can read the activity of {}",
                     shown()

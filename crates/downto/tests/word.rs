@@ -65,6 +65,10 @@ pub fn check_report(report: &WordReport) -> Counts<'static> {
     let warnings: HashSet<(usize, usize, &str)> = (report.diagnostics.iter())
         .map(|(_, d)| (d.span.range.start, d.span.range.end, d.code))
         .collect();
+    // What runs in place of a foreign architecture sees all signals.
+    if report.design.units.iter().any(|d| is_foreign(&d.unit)) {
+        assert!(report.units.iter().all(|w| w.items.is_empty()));
+    }
     for (d, w) in report.design.units.iter().zip(&report.units) {
         let u = &d.unit;
         assert_eq!(u.processes.len(), w.processes.len());
@@ -175,6 +179,13 @@ fn has_unknown(u: &design::Unit) -> bool {
     });
     let body = |s: &design::Subprogram| matches!(s.body, design::Body::Unknown(_));
     exprs || stmts || u.subprograms.iter().any(body)
+}
+
+/// Whether the architecture has the attribute FOREIGN of STANDARD.
+fn is_foreign(u: &design::Unit) -> bool {
+    let of = |a: &&design::Attribute| matches!(a.of, design::Attributed::Architecture);
+    let names = u.attributes.iter().filter(of).map(|a| u.expanded_name(a.declaration));
+    names.into_iter().any(|n| n == "std.standard.foreign")
 }
 
 /// Whether the expression is a value or names a constant.

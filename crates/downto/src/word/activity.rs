@@ -23,7 +23,9 @@ pub(super) enum Reader {
     Known,
     /// By an attribute of a signal the design does not know.
     Attribute,
-    /// By something the design does not know, or that is outside VHDL.
+    /// By an architecture or subprogram with the attribute FOREIGN.
+    Foreign,
+    /// By something the design does not know.
     Unknown,
 }
 
@@ -31,6 +33,8 @@ pub(super) enum Reader {
 pub(super) struct Observed {
     /// Those that a name observes.
     known: Reached,
+    /// Those that a subprogram outside VHDL is given.
+    given: Reached,
     /// Those that something unknown can observe.
     possible: Reached,
     /// How any signal can be observed, if one can.
@@ -302,7 +306,9 @@ fn is_blind(d: &DesignUnit) -> bool {
 struct Seeds {
     /// Those that attributes name.
     known: Vec<Vec<Root>>,
-    /// Those that something unknown or outside VHDL can.
+    /// Those that subprograms outside VHDL are given.
+    given: Vec<Vec<Root>>,
+    /// Those that something unknown can.
     possible: Vec<Vec<Root>>,
     any: Option<Reader>,
     /// Whether some unit has something unknown.
@@ -312,6 +318,7 @@ struct Seeds {
 fn seeds(design: &Design, external: bool) -> Seeds {
     let mut s = Seeds {
         known: Vec::with_capacity(design.units.len()),
+        given: Vec::with_capacity(design.units.len()),
         possible: vec![Vec::new(); design.units.len()],
         any: None,
         blind: false,
@@ -342,7 +349,7 @@ fn seeds(design: &Design, external: bool) -> Seeds {
         }
         s.known.push(found);
         // A subprogram outside VHDL can do what it wants with a signal it is
-        // given, and so can an architecture (LRM 14.5.1, 20.1).
+        // given, and with no other (LRM 20.1, 20.4.2).
         let mut given = Vec::new();
         for s in &unit.subprograms {
             if let Body::Foreign(_) = s.body {
@@ -353,12 +360,9 @@ fn seeds(design: &Design, external: bool) -> Seeds {
         }
         parameters(unit, &mut given);
         if given.contains(&Root::Unknown) {
-            s.any = s.any.or(Some(Reader::Unknown));
+            s.any = s.any.or(Some(Reader::Foreign));
         }
-        if is_foreign(unit) {
-            given.extend(unit.ports.iter().map(|p| Root::Object(p.object)));
-        }
-        s.possible[i].append(&mut given);
+        s.given.push(given);
         if is_blind(d) {
             s.blind = true;
             let objects = (0..).map(ObjectId).zip(&unit.objects);
@@ -392,6 +396,12 @@ fn seeds(design: &Design, external: bool) -> Seeds {
                 s.possible[below].extend(apart.map(|(p, _)| Root::Object(p.object)));
             }
         }
+    }
+    // What runs in place of such an architecture can access all of the design
+    // (LRM 20.5). One that is only below another is not elaborated, but then
+    // that one is.
+    if design.units.iter().any(|d| is_foreign(&d.unit)) {
+        s.any = Some(Reader::Foreign);
     }
     // An external name reaches every signal (LRM 8.7).
     if s.any.is_none() && s.blind && external {
@@ -563,40 +573,43 @@ impl Observed {
         let seeds = seeds(design, external);
         let mut observed = Self {
             known: Reached::default(),
+            given: Reached::default(),
             possible: Reached::default(),
             any: seeds.any,
             packages: seeds.blind,
         };
         let some = |list: &[Vec<Root>]| list.iter().any(|l| !l.is_empty());
-        if seeds.any.is_some() || !(some(&seeds.known) || some(&seeds.possible) || seeds.blind) {
+        if seeds.any.is_some() || !(some(&seeds.known) || some(&seeds.given) || seeds.blind) {
             return observed;
         }
         let mut nets = Nets::new(design);
         observed.known = nets.reached(design, &seeds.known, false);
+        observed.given = nets.reached(design, &seeds.given, false);
         observed.possible = nets.reached(design, &seeds.possible, seeds.blind);
         observed
     }
 
-    fn reader(&self, known: bool, possible: impl FnOnce() -> bool) -> Option<Reader> {
-        match known {
-            _ if self.any.is_some() => self.any,
-            true => Some(Reader::Known),
-            false => possible().then_some(Reader::Unknown),
-        }
+    fn reader(&self, of: impl Fn(&Reached) -> bool, possible: bool) -> Option<Reader> {
+        let by = [
+            (of(&self.known), Reader::Known),
+            (of(&self.given), Reader::Foreign),
+            (possible || of(&self.possible), Reader::Unknown),
+        ];
+        let found = || by.into_iter().find(|b| b.0).map(|b| b.1);
+        self.any.or_else(found)
     }
 
     /// How the activity of an object of the unit with this number is read.
     pub fn object(&self, unit: usize, o: ObjectId) -> Option<Reader> {
-        self.reader(self.known.object(unit, o), || self.possible.object(unit, o))
+        self.reader(|r| r.object(unit, o), false)
     }
 
     pub fn global(&self, unit: &Unit, g: GlobalId) -> Option<Reader> {
         let GlobalOrigin::Package(d) = unit.globals[g.index()].origin else {
             return Some(Reader::Attribute);
         };
-        let known =
-            !self.known.globals.is_empty() && self.known.globals.contains(&unit.expanded_name(d));
-        self.reader(known, || self.packages)
+        let of = |r: &Reached| !r.globals.is_empty() && r.globals.contains(&unit.expanded_name(d));
+        self.reader(of, self.packages)
     }
 }
 
