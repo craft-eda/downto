@@ -352,7 +352,7 @@ pub enum Source {
 pub struct Process {
     pub outcome: Outcome,
     /// The places of the assertion and report statements that no item stands
-    /// for.
+    /// for; none of a process that is refused.
     pub assertions: Vec<SpanId>,
 }
 

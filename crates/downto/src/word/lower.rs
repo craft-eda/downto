@@ -1,10 +1,14 @@
-//! The words of a unit: the items of its concurrent signal assignments, and
-//! the refusals of its other processes.
+//! The words of a unit: the items of its processes, and the refusals of those
+//! that have none.
 //!
-//! A process is looked at first and lowered after. [`Lower::plan`] executes
+//! [`process`] lowers process statements and assertions. A concurrent signal
+//! assignment is looked at first and lowered after. [`Lower::plan`] executes
 //! its statement and finds the reasons against items for it. Only where there
 //! is none are its expressions copied and its items made, so nothing is left
 //! of a process that is refused.
+mod parts;
+mod process;
+
 use super::activity::{Observed, Reader, is_edge};
 use super::expr::{operands, renamed};
 use super::model::{
@@ -12,8 +16,9 @@ use super::model::{
     Part, Process, Reason, Refusal, RefusalId, Refused, Start, Target, WordUnit,
 };
 use super::names::{
-    Difference, End, Name, Shape, Types, at, length, name, overlap, position, shown,
+    Difference, End, Exprs, Name, Shape, Types, at, length, name, name_in, overlap, position, shown,
 };
+use super::sources::Drivers;
 use crate::base::{FastMap, FastSet};
 use crate::design::{
     self, BaseType, Body, Bounds, Call, Callee, Choice, DeclarationId, DesignUnit, Elements,
@@ -21,6 +26,7 @@ use crate::design::{
     ParameterClass, ProcessId, ProcessOrigin, Range, RegionKind, Scope, Segment, Selector,
     Sensitivity, SpanId, StmtId, StmtKind, Type, TypeId, TypeKind, Unit, UnknownId, Value,
 };
+use parts::{Assigned, Atoms, Part as Place, joined};
 use std::borrow::Cow;
 
 /// The most parts of one signal in an aggregate target that are compared one
@@ -213,6 +219,7 @@ pub(super) struct Lower<'a> {
     unit: &'a Unit,
     number: usize,
     observed: &'a Observed,
+    hidden: &'a Drivers<'a>,
     /// Why no statement of the unit has items, if that is so.
     without: Option<(Reason, &'static str)>,
     max_steps: u64,
@@ -246,6 +253,7 @@ pub(super) fn unit(
     of: &DesignUnit,
     number: usize,
     observed: &Observed,
+    hidden: &Drivers<'_>,
     without: Option<(Reason, &'static str)>,
     max_steps: u64,
 ) -> WordUnit {
@@ -264,6 +272,7 @@ pub(super) fn unit(
         unit,
         number,
         observed,
+        hidden,
         without,
         max_steps,
         types: Types::new(&unit.types),
@@ -349,9 +358,20 @@ impl<'a> Lower<'a> {
             of: self.of,
             first: None,
         };
+        let mut assertions = Vec::new();
+        let mut done = None;
         let plan = match self.without {
             Some((reason, why)) => {
                 faults.add(reason, p.span, why);
+                None
+            }
+            None if self.is_run(p) => {
+                if p.origin == ProcessOrigin::Process && self.hidden.has(self.of.span(p.span)) {
+                    let what = "a process that declares a subprogram with an assignment to a \
+                                signal or a call of a procedure";
+                    later(&mut faults, p.span, what);
+                }
+                done = self.run(id, &mut faults);
                 None
             }
             None => self.plan(p, &mut faults),
@@ -361,7 +381,10 @@ impl<'a> Lower<'a> {
                 Ok(items) => Ok(items),
                 Err(fault) => Err(fault),
             },
-            (None, None) => Ok(Vec::new()),
+            (None, None) => Ok(done.map_or(Vec::new(), |done| {
+                assertions = done.assertions;
+                self.number(done.items)
+            })),
             (Some(fault), _) => Err(fault),
         };
         let outcome = match outcome {
@@ -382,8 +405,28 @@ impl<'a> Lower<'a> {
         };
         self.out.processes.push(Process {
             outcome,
-            assertions: Vec::new(),
+            assertions,
         });
+    }
+
+    /// Whether [`Lower::run`] looks at the process: it has statements of its
+    /// own or is an assertion, and waits at the end alone.
+    fn is_run(&self, p: &design::Process) -> bool {
+        let is_unknown =
+            |s: &StmtId| matches!(self.unit.stmts[s.index()].kind, StmtKind::Unknown(_));
+        let origin = match p.origin {
+            ProcessOrigin::Process => true,
+            ProcessOrigin::Assertion => !p.body.iter().any(is_unknown),
+            _ => false,
+        };
+        origin && !p.postponed && p.sensitivity != Sensitivity::None
+    }
+
+    /// Add items to those of the unit.
+    fn number(&mut self, items: Vec<Item>) -> Vec<ItemId> {
+        let first = self.out.items.len() as u32;
+        self.out.items.extend(items);
+        (first..self.out.items.len() as u32).map(ItemId).collect()
     }
 
     /// Execute the process, if it is of a form that has items. None where it
@@ -396,7 +439,7 @@ impl<'a> Lower<'a> {
         }
         let kind = match p.origin {
             ProcessOrigin::Assignment => None,
-            ProcessOrigin::Process => Some("a process statement"),
+            ProcessOrigin::Process => Some("a process without a sensitivity list"),
             ProcessOrigin::Call => Some("a concurrent procedure call"),
             ProcessOrigin::Assertion => Some("a concurrent assertion"),
             ProcessOrigin::Psl => Some("a PSL directive"),
@@ -423,7 +466,7 @@ impl<'a> Lower<'a> {
             // and nothing to do.
             return None;
         };
-        let pieces = self.pieces(target, faults);
+        let pieces = self.pieces(target, &*self.unit.exprs, faults);
         let paths = self.paths(stmt, pieces.len() as u64, faults);
         let mut reads = Vec::new();
         match &paths.form {
@@ -444,22 +487,14 @@ impl<'a> Lower<'a> {
         self.waits_for(p, reads, faults);
         let x = &self.unit.exprs[target.index()];
         for p in &pieces {
-            self.driven(&p.name, x.span, faults);
+            self.driven(&p.name, x.span, false, faults);
         }
-        // In the order of the parts, two with an element in common have
-        // neighbours that have one.
-        let mut order: Vec<usize> = (0..pieces.len()).collect();
-        order.retain(|i| !pieces[*i].name.is_null());
-        order.sort_by_key(|i| (pieces[*i].name.of, &pieces[*i].name.order));
-        for w in order.windows(2) {
-            let (a, b) = (&pieces[w[0]].name, &pieces[w[1]].name);
-            if a.of == b.of && overlap(&a.part, &b.part) {
-                let message = format!(
-                    "the target names an element of {} twice, which is an error (LRM 10.5.2.1)",
-                    shown(self.unit, a.of, &[])
-                );
-                faults.add(Reason::Unknown, x.span, message);
-            }
+        if let Some(of) = twice(&pieces) {
+            let message = format!(
+                "the target names an element of {} twice, which is an error (LRM 10.5.2.1)",
+                shown(self.unit, of, &[])
+            );
+            faults.add(Reason::Unknown, x.span, message);
         }
         let target = match x.ty {
             Known::Known(t) => t,
@@ -728,8 +763,14 @@ impl<'a> Lower<'a> {
     }
 
     /// The signals that the target `e` consists of (LRM 10.5.2.1), in the
-    /// order of the source, each with its place in the value assigned.
-    fn pieces(&self, e: ExprId, faults: &mut Faults<'_>) -> Vec<Piece> {
+    /// order of the source, each with its place in the value assigned. The names
+    /// are those of `exprs`, expressions of the design.
+    fn pieces(
+        &self,
+        e: ExprId,
+        exprs: &(impl Exprs + ?Sized),
+        faults: &mut Faults<'_>,
+    ) -> Vec<Piece> {
         let mut out = Vec::new();
         let mut todo = vec![(e, Vec::new())];
         while let Some((e, path)) = todo.pop() {
@@ -737,9 +778,9 @@ impl<'a> Lower<'a> {
             let design::ExprKind::Aggregate(list) = &x.kind else {
                 match &x.kind {
                     design::ExprKind::Unknown(u) => faults.unknown(*u, x.span),
-                    _ => match name(self.unit, &self.types, e) {
+                    _ => match name_in(self.unit, &self.types, exprs, e) {
                         Some(name) => out.push(Piece { name, path }),
-                        None => later(faults, x.span, "a target that is no name of a signal"),
+                        None => later(faults, x.span, "a target that is no name of an object"),
                     },
                 }
                 continue;
@@ -1064,10 +1105,11 @@ impl<'a> Lower<'a> {
             ObjectKind::File { .. } => {
                 faults.add(Reason::SideEffect, span, "a file is read");
             }
-            ObjectKind::Variable { shared: false }
-            | ObjectKind::LoopParameter
-            | ObjectKind::Parameter
-            | ObjectKind::Bound => later(faults, span, "an object of a process or subprogram"),
+            // Only the process that declares it names it, and has its value.
+            ObjectKind::Variable { shared: false } => {}
+            ObjectKind::LoopParameter | ObjectKind::Parameter | ObjectKind::Bound => {
+                later(faults, span, "an object of a process or subprogram")
+            }
         }
     }
 
@@ -1080,11 +1122,13 @@ impl<'a> Lower<'a> {
         matches!(kind, ObjectKind::Port { .. } | ObjectKind::Signal { .. })
     }
 
-    /// Look at a signal that is assigned, by a name at `span`.
-    fn driven(&self, n: &Name, span: SpanId, faults: &mut Faults<'_>) {
+    /// Look at a signal that is assigned, by a name at `span`, which can have
+    /// an index that is not static if it is `dynamic`.
+    fn driven(&self, n: &Name, span: SpanId, dynamic: bool, faults: &mut Faults<'_>) {
         let shown = || shown(self.unit, n.of, &n.part);
         match n.end {
             None => {}
+            Some(End::Dynamic) if dynamic => {}
             Some(End::Dynamic) => later(faults, span, "a target with an index that is not static"),
             Some(End::Outside) => {
                 let message = "the target has an index outside the index range, which is an error \
@@ -1238,30 +1282,40 @@ impl<'a> Lower<'a> {
                 design::ExprKind::Aggregate(list) => {
                     todo.extend(list.iter().map(|a| (a.value, None, one)));
                 }
-                design::ExprKind::Call(Call {
-                    callee: Callee::Operation(Operation::Binary(design::BinaryOp::Concat)),
-                    arguments,
-                    ..
-                }) if !one => {
-                    let mut step = step;
-                    for y in arguments.iter().flatten() {
-                        let ty = self.unit.exprs[y.index()].ty.known().copied();
-                        // An operand is an array of the type of the result or
-                        // an element of it (LRM 9.2.5).
-                        let whole = x.ty.known().map(|t| self.types.get(*t).base);
-                        let one = ty.map(|t| self.types.get(t).base) != whole;
-                        todo.push((*y, step, one));
-                        let count = match one {
-                            true => Some(1),
-                            false => ty
-                                .and_then(|t| self.types.range(t.into()))
-                                .map(|r| length(&r)),
-                        };
-                        step = step.zip(count).map(|(a, b)| a + b);
-                    }
+                design::ExprKind::Call(c) if is_concat(c) && !one => {
+                    let of = |e: ExprId| self.unit.exprs[e.index()].ty;
+                    todo.extend(self.operands_of_concat(c, x.ty, step, &of));
                 }
                 _ => out.push((e, step, one)),
             }
+        }
+        out
+    }
+
+    /// The operands of a concatenation of the subtype `ty` that is `step` steps
+    /// from the left of a value, each in the form of [`Lower::elements`].
+    fn operands_of_concat(
+        &self,
+        c: &Call,
+        ty: Known<TypeId>,
+        mut step: Option<i128>,
+        of: &dyn Fn(ExprId) -> Known<TypeId>,
+    ) -> Vec<(ExprId, Option<i128>, bool)> {
+        let mut out = Vec::with_capacity(c.arguments.len());
+        // An operand is an array of the type of the result or an element of it
+        // (LRM 9.2.5).
+        let whole = ty.known().map(|t| self.types.get(*t).base);
+        for y in c.arguments.iter().flatten() {
+            let ty = of(*y).known().copied();
+            let one = ty.map(|t| self.types.get(t).base) != whole;
+            out.push((*y, step, one));
+            let count = match one {
+                true => Some(1),
+                false => ty
+                    .and_then(|t| self.types.range(t.into()))
+                    .map(|r| length(&r)),
+            };
+            step = step.zip(count).map(|(a, b)| a + b);
         }
         out
     }
@@ -1365,12 +1419,19 @@ impl<'a> Lower<'a> {
     }
 
     /// Look for a signal that the process reads and does not wait for (WS-5).
-    fn waits_for(&self, p: &design::Process, reads: Vec<(Name, SpanId)>, faults: &mut Faults<'_>) {
+    fn waits_for(
+        &mut self,
+        p: &design::Process,
+        reads: Vec<(Name, SpanId)>,
+        faults: &mut Faults<'_>,
+    ) {
         let (Sensitivity::List(list) | Sensitivity::Inferred(list)) = &p.sensitivity else {
             return;
         };
         let names = list.iter().filter_map(|e| name(self.unit, &self.types, *e));
         let waits: FastSet<(Driven, Vec<Selector>)> = names.map(|n| (n.of, n.part)).collect();
+        // The parts of them that are apart, once a read asks for these.
+        let mut atoms: Option<Atoms> = None;
         let mut missing: Vec<String> = Vec::new();
         let mut listed = FastSet::default();
         let mut first = None;
@@ -1389,6 +1450,10 @@ impl<'a> Lower<'a> {
                     break false;
                 }
             };
+            let found = found || {
+                let atoms = atoms.get_or_insert_with(|| self.waited(list));
+                self.is_in(atoms, &n)
+            };
             if !found && listed.insert((n.of, n.part.clone())) {
                 missing.push(shown());
                 first = first.or(Some(span));
@@ -1398,6 +1463,40 @@ impl<'a> Lower<'a> {
             let message = format!("the process does not wait for {}", missing.join(", "));
             faults.add(Reason::Sensitivity, span, message);
         }
+    }
+
+    /// The parts of signals that the names `list` of a sensitivity list have.
+    fn waited(&self, list: &[ExprId]) -> Atoms {
+        let mut names: FastMap<Driven, Vec<Assigned>> = FastMap::default();
+        for e in list {
+            let Some(n) = name(self.unit, &self.types, *e) else {
+                continue;
+            };
+            if n.end.is_none() && !n.is_null() {
+                names.entry(n.of).or_default().push(Assigned {
+                    part: Place::of(&n),
+                    dynamic: false,
+                    span: self.unit.exprs[e.index()].span,
+                });
+            }
+        }
+        let with_shape = names.into_iter().filter_map(|(of, list)| {
+            let whole = self.shape(of, &[])?;
+            Some((of, whole, list))
+        });
+        Atoms::new(&self.types, with_shape.collect())
+    }
+
+    /// Whether the name `n` has no element that is in none of `atoms`: a
+    /// signal is waited for if each of its scalar elements is (LRM 10.2).
+    fn is_in(&mut self, atoms: &Atoms, n: &Name) -> bool {
+        let part = Place::of(n);
+        let Some(shape) = n.shape else {
+            return false;
+        };
+        let over = atoms.list[atoms.over(n.of, &part)].iter();
+        let pieces = over.map(|a| (part.way(&a.part.common(&part)), ()));
+        joined(&mut self.types, shape, pieces.collect(), |_, _, _| ()).is_ok()
     }
 
     /// The items of the process `id`, which does what `plan` says, in the
@@ -1411,9 +1510,7 @@ impl<'a> Lower<'a> {
             self.out.exprs.truncate(before);
         }
         let items = built?;
-        let first = self.out.items.len() as u32;
-        self.out.items.extend(items);
-        Ok((first..self.out.items.len() as u32).map(ItemId).collect())
+        Ok(self.number(items))
     }
 
     fn build(
@@ -1547,17 +1644,7 @@ impl<'a> Lower<'a> {
 
     /// The entry of an expression of the process, which equal ones share.
     fn entry(&mut self, entries: &mut Entries, ty: TypeId, kind: ExprKind, span: SpanId) -> ExprId {
-        let next = ExprId(self.out.exprs.len() as u32);
-        let exprs = &mut self.out.exprs;
-        *(entries.known.entry((ty, kind))).or_insert_with_key(|(ty, kind)| {
-            exprs.push(Expr {
-                ty: *ty,
-                kind: kind.clone(),
-                span,
-                call: None,
-            });
-            next
-        })
+        insert(&mut self.out.exprs, entries, ty, kind, span)
     }
 
     /// The entry of the expression `e` of the design, after those of its
@@ -1615,20 +1702,10 @@ impl<'a> Lower<'a> {
             Data::Expr(x, _) => x,
         };
         let kind = match s {
-            Selector::Index(list) => {
-                let index = match &self.types.get(of.ty).kind {
-                    TypeKind::Array { indexes, .. } => indexes.iter().map(|i| i.ty).collect(),
-                    _ => Vec::new(),
-                };
-                let one = |(i, ty): (&i64, TypeId)| {
-                    let kind = ExprKind::Design(design::ExprKind::Value(Value::Integer(*i)));
-                    self.entry(entries, ty, kind, span)
-                };
-                design::ExprKind::Index {
-                    prefix: x,
-                    indexes: list.iter().zip(index).map(one).collect(),
-                }
-            }
+            Selector::Index(list) => design::ExprKind::Index {
+                prefix: x,
+                indexes: self.indexes(entries, of, list, span),
+            },
             Selector::Slice(r) => design::ExprKind::Slice {
                 prefix: x,
                 range: Bounds::Static(*r),
@@ -1643,9 +1720,33 @@ impl<'a> Lower<'a> {
         Ok(Data::Expr(x, shape))
     }
 
+    /// The index values `list` of an array of the shape `of`.
+    fn indexes(
+        &mut self,
+        entries: &mut Entries,
+        of: Shape,
+        list: &[i64],
+        span: SpanId,
+    ) -> Vec<ExprId> {
+        let index = match &self.types.get(of.ty).kind {
+            TypeKind::Array { indexes, .. } => indexes.iter().map(|i| i.ty).collect(),
+            _ => Vec::new(),
+        };
+        let one = |(i, ty): (&i64, TypeId)| {
+            let kind = ExprKind::Design(design::ExprKind::Value(Value::Integer(*i)));
+            self.entry(entries, ty, kind, span)
+        };
+        list.iter().zip(index).map(one).collect()
+    }
+
     /// The part `s` of the value `v` with the shape `of`: of an array, one of
     /// a single dimension.
-    fn part_of_value(&self, v: &Cow<'a, Value>, of: Shape, s: &Selector) -> Option<Cow<'a, Value>> {
+    fn part_of_value<'v>(
+        &self,
+        v: &Cow<'v, Value>,
+        of: Shape,
+        s: &Selector,
+    ) -> Option<Cow<'v, Value>> {
         let one = |i: usize| match v {
             Cow::Borrowed(v) => member(v, i).map(Cow::Borrowed),
             Cow::Owned(v) => member(v, i).cloned().map(Cow::Owned),
@@ -1721,13 +1822,10 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The signals that the process `id` has drivers for (LRM 14.7.2), in the
-    /// order of the source, each by its longest static prefix. What a
-    /// statement drives that the design does not know is not among them.
-    fn drivers(&self, id: ProcessId) -> Vec<Target> {
-        let mut out = Vec::new();
-        let mut seen: FastSet<(Driven, Vec<Selector>)> = FastSet::default();
-        let mut targets: FastSet<ExprId> = FastSet::default();
+    /// What the statements of the process `id` and of the subprograms it
+    /// declares assign to, in the order of the source: the target of an
+    /// assignment, or what a call can assign.
+    fn targets(&self, id: ProcessId) -> Vec<ExprId> {
         let mut names = Vec::new();
         let mut todo: Vec<StmtId> = Vec::new();
         for s in self.declared.get(&id).into_iter().flatten().rev() {
@@ -1741,6 +1839,7 @@ impl<'a> Lower<'a> {
                 StmtKind::SignalAssign {
                     target, waveform, ..
                 } if !waveform.is_empty() => names.push(*target),
+                StmtKind::VariableAssign { target, .. } => names.push(*target),
                 StmtKind::Call(c) => {
                     if let Callee::Subprogram(s) = &c.callee {
                         let parameters = &self.unit.subprograms[s.index()].parameters;
@@ -1765,6 +1864,20 @@ impl<'a> Lower<'a> {
                 StmtKind::Loop { body, .. } => todo.extend(body.iter().rev()),
                 _ => {}
             }
+        }
+        names
+    }
+
+    /// The signals that the process `id` has drivers for (LRM 14.7.2), in the
+    /// order of the source, each by its longest static prefix. What a
+    /// statement drives that the design does not know is not among them.
+    fn drivers(&self, id: ProcessId) -> Vec<Target> {
+        let mut out = Vec::new();
+        let mut seen: FastSet<(Driven, Vec<Selector>)> = FastSet::default();
+        let mut targets: FastSet<ExprId> = FastSet::default();
+        let mut names = Vec::new();
+        for target in self.targets(id) {
+            names.push(target);
             while let Some(e) = names.pop() {
                 // The assignments of a conditional assignment share theirs.
                 if !targets.insert(e) {
@@ -1800,6 +1913,44 @@ fn place(n: &Name, one: bool) -> (&[Selector], i128) {
         }
         _ => (&n.part, 0),
     }
+}
+
+/// The object of which `pieces`, those of one target, name an element twice.
+fn twice(pieces: &[Piece]) -> Option<Driven> {
+    // In the order of the parts, two with an element in common have neighbours
+    // that have one.
+    let mut order: Vec<&Name> = pieces.iter().map(|p| &p.name).collect();
+    order.retain(|n| !n.is_null());
+    order.sort_by_key(|n| (n.of, &n.order));
+    let mut pairs = order.windows(2);
+    let of = pairs.find(|w| w[0].of == w[1].of && overlap(&w[0].part, &w[1].part));
+    of.map(|w| w[0].of)
+}
+
+/// Whether the call is the operator `&` for arrays.
+fn is_concat(c: &Call) -> bool {
+    let concat = Operation::Binary(design::BinaryOp::Concat);
+    matches!(&c.callee, Callee::Operation(o) if *o == concat)
+}
+
+/// The entry of an expression among those of a process, which equal ones share.
+fn insert(
+    exprs: &mut Vec<Expr>,
+    entries: &mut Entries,
+    ty: TypeId,
+    kind: ExprKind,
+    span: SpanId,
+) -> ExprId {
+    let next = ExprId(exprs.len() as u32);
+    *(entries.known.entry((ty, kind))).or_insert_with_key(|(ty, kind)| {
+        exprs.push(Expr {
+            ty: *ty,
+            kind: kind.clone(),
+            span,
+            call: None,
+        });
+        next
+    })
 }
 
 /// The value of the element `i` of a record, or of an array of composites.

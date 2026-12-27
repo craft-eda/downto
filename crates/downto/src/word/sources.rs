@@ -2,13 +2,15 @@
 //! hierarchy that is missing is one of the texts, and the texts say what it can
 //! hold at most (WS-2).
 use super::activity;
-use crate::db::{Db, Origin, Project};
-use crate::design::Design;
+use crate::base::{FastMap, FileId};
+use crate::db::{Db, Origin, Project, SourceFile};
+use crate::design::{Design, SourceSpan};
 use crate::hir::{DeclKind, EntityClass, ObjectClass, Purity, SubprogramForm};
 use crate::index::{UnitSource, file_units};
 use crate::infer::{arenas, infer_arena};
 use crate::resolve::{Arena, DeclKey, Def, describe, unit_id};
 use crate::syntax::ast::{self, AstNode, LibraryUnit};
+use crate::syntax::{SyntaxKind, SyntaxNode};
 use crate::ty::{DeclTy, decl_kind, decl_type};
 
 /// What can observe signals without being in the design.
@@ -67,6 +69,63 @@ fn is_inert(db: &dyn Db, project: Project, k: &DeclKey) -> bool {
         }
 }
 
+/// The processes that declare a subprogram with a statement that can drive a
+/// signal. Each has a driver for that signal, whether or not it calls the
+/// subprogram (LRM 14.7.2), and the design has only those that are called.
+pub(super) struct Drivers<'a> {
+    db: &'a dyn Db,
+    files: FastMap<FileId, SourceFile>,
+    design: &'a Design,
+}
+
+impl<'a> Drivers<'a> {
+    pub fn new(db: &'a dyn Db, project: Project, design: &'a Design) -> Self {
+        let files = project.files(db);
+        Self {
+            db,
+            files: files.iter().map(|f| (f.id(db), *f)).collect(),
+            design,
+        }
+    }
+
+    /// Whether the process statement at `at`, or with its label there, is one.
+    pub fn has(&self, at: SourceSpan) -> bool {
+        let file = self.files.get(&self.design.files[at.file as usize].id);
+        let Some(file) = file else { return false };
+        let range = at.start..at.end;
+        let mut next = Some(crate::db::parse(self.db, *file).tree.clone());
+        while let Some(n) = &next
+            && n.kind() != SyntaxKind::ProcessStatement
+        {
+            next = n.child_containing(&range);
+        }
+        let part = next.and_then(|p| p.first_child_of(SyntaxKind::DeclarativePart));
+        part.is_some_and(|p| {
+            let mut declared = p.descendants().filter(|n| {
+                use SyntaxKind::{SubprogramBody, SubprogramInstantiation};
+                matches!(n.kind(), SubprogramBody | SubprogramInstantiation)
+            });
+            declared.any(|s| s.kind() != SyntaxKind::SubprogramBody || can_drive(&s))
+        })
+    }
+}
+
+/// Whether a statement in the subprogram assigns to a signal or calls a
+/// procedure, which can have one as a parameter.
+fn can_drive(body: &SyntaxNode) -> bool {
+    use SyntaxKind as K;
+    let is = |n: SyntaxNode| {
+        matches!(
+            n.kind(),
+            K::SimpleSignalAssignment
+                | K::ConditionalSignalAssignment
+                | K::SelectedSignalAssignment
+                | K::ProcedureCallStatement
+        )
+    };
+    body.descendants().any(is)
+}
+
 /// Whether a text can have an external name, which begins with `<<`.
 fn has_external(db: &dyn Db, project: Project) -> bool {
     let files = project.files(db);
@@ -87,7 +146,7 @@ fn has_verification(db: &dyn Db, project: Project) -> bool {
     })
 }
 
-fn is_bundled(db: &dyn Db, file: crate::db::SourceFile) -> bool {
+fn is_bundled(db: &dyn Db, file: SourceFile) -> bool {
     matches!(file.origin(db), Origin::Bundled(_))
 }
 

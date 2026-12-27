@@ -6,7 +6,8 @@
 //! of the logic package and of LRM 9.2.3 written out. The other is the
 //! evaluation of static expressions: each generated assignment stands once
 //! with signals and once for each of several sets of constants, whose items
-//! have the values that the tool computed.
+//! have the values that the tool computed. Generated processes are executed by a
+//! model of the sequential statements ([`processes`]).
 use downto::SourceId;
 use downto::api::{Severity, ElabRequest, Session, WordLimits, WordReport};
 use downto::design::{
@@ -15,11 +16,15 @@ use downto::design::{
     TypeKind, UnaryOp, Value,
 };
 use downto::dump;
-use downto::word::{Driven, ExprKind, ItemKind, Outcome, Reason, Refused, WordUnit};
+use downto::word::{Driven, ExprKind, ItemKind, Outcome, Reason, Refused, Step, WordUnit};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 mod common;
+#[path = "word/processes.rs"]
+mod processes;
+
 use common::mutate::Rng;
 use common::pool;
 use common::session::Reused;
@@ -164,6 +169,12 @@ pub fn check_report(report: &WordReport) -> Counts<'static> {
         assert_eq!(next, w.items.len());
         assert_eq!(refused, w.refusals.len());
         assert!(used.iter().all(|u| *u), "an expression without a user");
+        let own = u.types.len();
+        let mut named: HashSet<TypeId> = w.exprs.iter().map(|e| e.ty).collect();
+        named.extend(w.items.iter().map(|i| i.ty));
+        for t in (0..w.types.len()).map(|t| TypeId((own + t) as u32)) {
+            assert!(named.contains(&t), "a subtype without a user");
+        }
     }
     counts
 }
@@ -374,6 +385,8 @@ struct Eval<'a> {
     d: &'a DesignUnit,
     w: &'a WordUnit,
     signals: &'a HashMap<ObjectId, V>,
+    /// The values so far: an expression can have many users.
+    known: RefCell<HashMap<ExprId, Option<V>>>,
 }
 
 impl Eval<'_> {
@@ -409,6 +422,15 @@ impl Eval<'_> {
 
     /// The value of `e`, with as many elements as its subtype has.
     fn expr(&self, e: ExprId) -> Option<V> {
+        if let Some(v) = self.known.borrow().get(&e) {
+            return v.clone();
+        }
+        let v = self.computed(e);
+        self.known.borrow_mut().insert(e, v.clone());
+        v
+    }
+
+    fn computed(&self, e: ExprId) -> Option<V> {
         let x = &self.w.exprs[e.index()];
         let v = match &x.kind {
             ExprKind::Design(k) => self.form(e, k)?,
@@ -444,12 +466,47 @@ impl Eval<'_> {
                 let a = alternatives.iter().find(|a| a.choices.iter().any(is));
                 return self.expr(a.expect("one alternative is chosen").value);
             }
+            ExprKind::Update { base, part, value } => {
+                let v = self.expr(*value)?;
+                let whole = self.expr(*base)?;
+                self.updated(self.w.exprs[base.index()].ty, whole, part, v)?
+            }
             k => panic!("{k:?}"),
         };
         if let (V::List(v), Some(r)) = (&v, static_range(self.d, self.w, x.ty)) {
             assert_eq!(v.len(), values(&r).len(), "the length of {x:?}");
         }
         Some(v)
+    }
+
+    /// The value `of` of the subtype `t` with `v` where `part` leads to.
+    fn updated(&self, t: TypeId, of: V, part: &[Step], v: V) -> Option<V> {
+        let Some((step, rest)) = part.split_first() else {
+            return Some(v);
+        };
+        let V::List(mut list) = of else {
+            panic!("a part of {of:?}");
+        };
+        let range = || static_range(self.d, self.w, t).unwrap();
+        let place = |i: i64| values(&range()).iter().position(|a| *a == i);
+        let (at, t) = match (step, &self.w.ty(self.d, t).kind) {
+            (Step::Index(i), TypeKind::Array { element, .. }) => {
+                (place(self.expr(i[0])?.int())?, *element)
+            }
+            (Step::Field(f), TypeKind::Record { fields }) => {
+                (*f as usize, fields[*f as usize].ty)
+            }
+            (Step::Slice(Bounds::Static(r)), _) => {
+                assert!(rest.is_empty(), "a slice is the last step");
+                for (i, v) in values(r).into_iter().zip(v.list()) {
+                    list[place(i)?] = v.clone();
+                }
+                return Some(V::List(list));
+            }
+            x => panic!("{x:?}"),
+        };
+        list[at] = self.updated(t, list[at].clone(), rest, v)?;
+        Some(V::List(list))
     }
 
     fn form(&self, e: ExprId, k: &design::ExprKind) -> Option<V> {
@@ -526,8 +583,12 @@ impl Eval<'_> {
                         .collect(),
                     c => panic!("{c:?}"),
                 };
-                for i in set {
-                    out[at.iter().position(|a| *a == i)?] = Some(parts[0].clone());
+                let slice = matches!(c, Choice::Range(_)) && *of == t.base;
+                assert!(!slice || parts.len() == set.len());
+                for (k, i) in set.into_iter().enumerate() {
+                    let part = parts[if slice { k } else { 0 }].clone();
+                    let place = at.iter().position(|a| *a == i)?;
+                    assert_eq!(out[place].replace(part), None, "two choices for {i}");
                 }
             }
         }
@@ -1180,11 +1241,28 @@ impl Eval<'_> {
                     self.named(format!("{name}({i})"), *element, None, v, out);
                 }
             }
+            (TypeKind::Record { fields }, V::List(list)) => {
+                for (i, (f, v)) in fields.iter().zip(list).enumerate() {
+                    self.named(format!("{name}.{i}"), f.ty, None, v, out);
+                }
+            }
             (_, V::Int(i)) => assert_eq!(out.insert(name, *i), None, "assigned twice"),
             (k, v) => panic!("{k:?} and {v:?}"),
         }
     }
 }
+
+/// The start of a generated design, up to its statements.
+const HEADER: &str =         "library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;\n\
+         entity top is end entity;\narchitecture rtl of top is\n\
+         subtype four is std_logic_vector(3 downto 0);\n\
+         subtype pair_of is std_logic_vector(1 downto 0);\n\
+         type rows is array (integer range -1 to 0) of std_logic_vector(1 downto 0);\n\
+         type low is array (integer range <>) of std_logic;\n\
+         subtype low4 is low(-2 to 1);\n\
+         type color is (red, green, blue, black);\n\
+         type by_color is array (color) of std_logic;\n\
+         type pair is record f : bit; h : std_logic_vector(0 to 1); end record;\nbegin\n";
 
 const SETS: usize = 6;
 const STATEMENTS: usize = 8;
@@ -1194,18 +1272,7 @@ const STATEMENTS: usize = 8;
 /// these, and the place of each scalar of the values of each assignment.
 fn generated(rng: &mut Rng) -> (String, Vec<Vec<V>>, Vec<Vec<String>>) {
     let statements: Vec<Statement> = (0..STATEMENTS).map(|k| statement(k, rng)).collect();
-    let mut text = String::from(
-        "library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;\n\
-         entity top is end entity;\narchitecture rtl of top is\n\
-         subtype four is std_logic_vector(3 downto 0);\n\
-         subtype pair_of is std_logic_vector(1 downto 0);\n\
-         type rows is array (integer range -1 to 0) of std_logic_vector(1 downto 0);\n\
-         type low is array (integer range <>) of std_logic;\n\
-         subtype low4 is low(-2 to 1);\n\
-         type color is (red, green, blue, black);\n\
-         type by_color is array (color) of std_logic;\n\
-         type pair is record f : bit; h : std_logic_vector(0 to 1); end record;\nbegin\n",
-    );
+    let mut text = String::from(HEADER);
     let mut sets = Vec::new();
     for n in 0..=SETS {
         let _ = writeln!(text, "b{n} : block");
@@ -1289,6 +1356,7 @@ fn items_have_the_values_of_the_source() {
                 d,
                 w,
                 signals: &signals,
+                known: RefCell::default(),
             };
             for (k, (a, b)) in block(0).iter().zip(block(n + 1)).enumerate() {
                 let (Outcome::Items(a), Outcome::Items(b)) = (&a.1.outcome, &b.1.outcome) else {
@@ -1344,7 +1412,7 @@ enum Gives {
 /// with the signals of [`LOCALS`].
 const SHAPES: &[(&str, Gives)] = {
     use Gives::{Above2, Items, Refused};
-    use Reason::{Activity, Attribute, Delay, Postponed, Sensitivity, Type, Unknown};
+    use Reason::{Activity, Attribute, Delay, Force, Postponed, Sensitivity, Type, Unknown};
     &[
         ("y <= a and c;", Items(1)),
         ("y <= '1';", Items(1)),
@@ -1372,8 +1440,33 @@ const SHAPES: &[(&str, Gives)] = {
         ("y <= a when rising_edge(c) else c;", Refused(Unknown)),
         ("y <= 'Z' when c = '1' else a;", Refused(Unknown)),
         ("z <= (0 => 'Z', others => a);", Refused(Unknown)),
-        ("process (a) begin y <= a; end process;", Refused(Unknown)),
-        ("assert a = '1' report \"a\";", Refused(Unknown)),
+        ("process (a) begin y <= a; end process;", Items(1)),
+        ("assert a = '1' report \"a\";", Items(0)),
+        ("postponed assert a = '1' report \"a\";", Refused(Postponed)),
+        ("process (all) begin y <= a; z <= v; if c then y <= c; z(0) <= a; end if; end process;",
+            Items(3)),
+        ("process (all) begin z <= v; z(i) <= a; end process;", Items(1)),
+        ("process (all) variable x : std_logic; begin x := a; x := x and c; y <= x; end process;",
+            Items(1)),
+        ("process (all) variable x : pairs(0 to n); begin x := m; x(i).g(1) := a; m <= x; end process;",
+            Refused(Unknown)),
+        ("process (all) variable x : pairs(0 to n); begin x := (others => (a, \"00\")); \
+             x(i).g(1) := c; m <= x; end process;", Items(1)),
+        ("process (all) begin if n > 2 then y <= a; end if; end process;", Above2),
+        ("process (all) begin if c then y <= a; end if; end process;", Refused(Unknown)),
+        ("process (all) begin if rising_edge(c) then y <= a; end if; end process;", Refused(Unknown)),
+        ("process (all) variable x : std_logic; begin y <= x; x := a; end process;", Refused(Unknown)),
+        ("process (all) begin y <= f(a); end process;", Refused(Unknown)),
+        ("process (all) begin for j in z'range loop z(j) <= a; end loop; end process;",
+            Refused(Unknown)),
+        ("process begin y <= a; wait on a; end process;", Refused(Unknown)),
+        ("process (a) begin y <= a and c; end process;", Refused(Sensitivity)),
+        ("process (all) begin watched <= a; end process;", Refused(Activity)),
+        ("process (all) begin y <= a after 1 ns; y <= c after 1 ns; end process;", Refused(Delay)),
+        ("process (all) begin assert now > 1 ns; y <= a; end process;", Refused(Attribute)),
+        ("process (all) variable x : real; begin x := r; y <= a when x > 0.5 else c; end process;",
+            Refused(Type)),
+        ("process (all) begin y <= force a; end process;", Refused(Force)),
         ("y <= guarded a;", Refused(Unknown)),
         ("y <= f(a);", Refused(Unknown)),
         ("y <= a'last_value;", Refused(Unknown)),
@@ -1613,6 +1706,41 @@ fn moving_text_keeps_the_words() {
     assert_eq!(before.units, after.units);
     assert_ne!(render(&before), render(&after));
     assert_ne!(before.units, words(&text.replace("and", "or")).units);
+}
+
+/// A process statement has the steps of WS-15: one for each statement, one for
+/// each value that an if statement joins, and those of the parts an assignment
+/// or a read has beyond the first.
+#[test]
+fn a_process_statement_has_a_budget_of_steps() {
+    let steps = |body: &str| {
+        let text = format!(
+            "entity top is port (a, b, c : in bit; v : in bit_vector(0 to 3)); end entity;\n\
+             architecture rtl of top is signal x, y : bit; signal w, z : bit_vector(0 to 3); begin\n\
+             process (all) variable n : bit_vector(0 to 3); begin {body} end process;\n\
+             end architecture;\n"
+        );
+        let s = session(&[("t.vhd", "work", &text)]);
+        let fits = |max_steps| {
+            let req = ElabRequest::new("work", "top");
+            let report = s.word(&req, WordLimits { max_steps }).unwrap();
+            let counts = check_report(&report);
+            let is_over = counts == Counts::from([("limit", 1)]);
+            assert!(is_over || counts == Counts::from([("items", 1)]), "{counts:?}");
+            !is_over
+        };
+        (0..100).find(|n| fits(*n)).unwrap()
+    };
+    assert_eq!(steps(""), 0);
+    assert_eq!(steps("null; assert a = '1';"), 2);
+    assert_eq!(steps("x <= a; x <= b;"), 2);
+    // Three statements, and two values of one part.
+    assert_eq!(steps("x <= a; if c then x <= b; end if;"), 5);
+    // Three values of two parts.
+    assert_eq!(steps("if c then x <= a; y <= b; elsif b then x <= b; y <= a; else x <= c; y <= c; \
+                      end if;"), 7 + 6);
+    // The whole has two parts, and is read with both.
+    assert_eq!(steps("n := v; n(0) := a; w <= n;"), 3 + 1 + 1);
 }
 
 /// A process has the steps of its assignments and joined values (WS-15): 3
@@ -1982,6 +2110,46 @@ fn words_are_linear_and_need_no_stack() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+/// Long lists of statements, conditions and nested if statements in a process
+/// give entries that grow with the source and not faster, on a stack of 2 MiB
+/// (WS-15).
+#[test]
+fn processes_are_linear_and_need_no_stack() {
+    let n = if cfg!(debug_assertions) { 200 } else { 3_000 };
+    let run = move || {
+        let count = |n: usize| {
+            let mut list = [(); 5].map(|()| String::new());
+            for k in 0..n {
+                let _ = writeln!(list[0], "x := x xor {};", ["a", "b"][k % 2]);
+                let _ = writeln!(list[1], "w({}) <= x;", k + 1);
+                let _ = writeln!(list[2], "if i = {k} then y <= b; end if;");
+                let _ = writeln!(list[3], "{} i = {k} then z <= a;", ["elsif", "if"][usize::from(k == 0)]);
+                let _ = writeln!(list[4], "if i = {k} then u({}) <= a; end if; u(i) <= b;", k + 1);
+            }
+            let [values, parts, defaults, chain, updates] = list;
+            // The parser has a limit on this one.
+            let nested = "if a then\nv <= b;\n".repeat(60) + &"end if;\n".repeat(60);
+            let text = format!(
+                "entity top is port (a, b : in bit; i : in natural); end entity;\n\
+                 architecture rtl of top is\nsignal v, y, z : bit; signal w, u : bit_vector(1 to {n});\n\
+                 begin\nprocess (all) variable x : bit; begin\nx := a;\n{values}{parts}\
+                 end process;\nprocess (all) begin\ny <= a;\n{defaults}{chain}else z <= b; end if;\n\
+                 v <= a;\n{nested}end process;\nprocess (all) begin\nu <= (others => a);\n\
+                 {updates}end process;\nend architecture;\n"
+            );
+            let report = words(&text);
+            let counts = check_report(&report);
+            assert_eq!(counts, Counts::from([("items", 3)]), "{:?}", report.diagnostics.last());
+            let w = &report.units[0];
+            w.exprs.len() + w.items.len() + dump::word(&report).len() / 40
+        };
+        let (a, b) = (count(n), count(4 * n));
+        assert!(a > 6 * n && b < 5 * a, "{a} entries and {b}");
+    };
+    let thread = std::thread::Builder::new().stack_size(2 << 20);
+    thread.spawn(run).unwrap().join().unwrap();
 }
 
 /// The JSON form of every table and variant, those of later versions of the
