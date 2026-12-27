@@ -8,7 +8,10 @@
 //! operation is reached as an operator or by its name, by a selected name and
 //! by an alias, for the types of two instances of a generic package in two
 //! instances of the entity, and `=` and `/=` as the operations of a generic
-//! type too. The table of the IEEE subprograms is read from the text of the
+//! type too. Where a parameter is of an integer type its argument is also the
+//! quotient of two physical values, which is converted implicitly (LRM 9.3.6).
+//! The operations of the universal types are those of LRM 5.2.3.1, 5.2.5.1 and
+//! 9.5, on operands that are not static. The table of the IEEE subprograms is read from the text of the
 //! packages by a scanner of this file, which shares nothing with the tool.
 //!
 //! The calls in the designs of the corpus are counted by what they name, and
@@ -292,8 +295,16 @@ fn operations(t: &Type) -> Vec<Row> {
         row("to_string", named("to_string"), &[me], STRING);
     }
     if me == BIT_VECTOR {
-        row("to_ostring", named("to_ostring"), &[me], STRING);
-        row("to_hstring", named("to_hstring"), &[me], STRING);
+        for (n, of) in [
+            ("to_bstring", "to_string"),
+            ("to_binary_string", "to_string"),
+            ("to_ostring", "to_ostring"),
+            ("to_octal_string", "to_ostring"),
+            ("to_hstring", "to_hstring"),
+            ("to_hex_string", "to_hstring"),
+        ] {
+            row(n, named(of), &[me], STRING);
+        }
     }
     // 5.4.3, 5.5.2
     let mut procedure = |n: &'static str, parameters: &[&'static str]| {
@@ -522,9 +533,31 @@ fn predefined_source() -> (String, HashMap<String, Expected>) {
                         }
                     })
                     .collect();
-                for form in [Form::Direct, Form::Selected, Form::Alias] {
+                // Each argument of an integer type as a quotient.
+                let integer = |p: &&str| matches!(*p, ".nt" | INTEGER);
+                let quotients: Option<Vec<String>> =
+                    (row.parameters.iter().any(integer) && row.designator != "read").then(|| {
+                        let l = text.object(TIME, TIME, false, 0);
+                        let r = text.object(TIME, TIME, false, 1);
+                        let quotient = format!("({l} / {r})");
+                        let both = row.parameters.iter().zip(&arguments);
+                        both.map(|(p, a)| if integer(&p) { &quotient } else { a }.clone())
+                            .collect()
+                    });
+                let mut calls: Vec<(Form, &[String], &str)> =
+                    [Form::Direct, Form::Selected, Form::Alias]
+                        .map(|f| (f, arguments.as_slice(), ""))
+                        .to_vec();
+                if let Some(q) = &quotients {
+                    // STANDARD has the operation of universal_integer too.
+                    if t.name.starts_with('.') {
+                        calls.push((Form::Selected, q, "_quotient"));
+                    }
+                    calls.push((Form::Alias, q, "_quotient"));
+                }
+                for (form, arguments, suffix) in calls {
                     let list = arguments.join(", ");
-                    let call = match (form, arguments.as_slice()) {
+                    let call = match (form, arguments) {
                         (Form::Direct, [x]) if !is_word(&quoted) => {
                             format!("({} {x})", row.designator)
                         }
@@ -536,18 +569,20 @@ fn predefined_source() -> (String, HashMap<String, Expected>) {
                         (Form::Alias, _) if row.result == Some(UNIVERSAL) => continue,
                         (Form::Alias, _) => format!("{package}.a{at}_{n}({list})"),
                     };
-                    let label = format!("{package}_{at}_{n}_{form:?}").to_lowercase();
+                    let label = format!("{package}_{at}_{n}_{form:?}{suffix}").to_lowercase();
+                    // A quotient is converted to the type of its parameter.
                     let result = row.result.map(|r| match r {
-                        UNIVERSAL => INTEGER.to_owned(),
-                        r => within(package, r),
+                        UNIVERSAL => INTEGER,
+                        r => r,
                     });
-                    text.statement(&label, &call, result.as_deref());
+                    let taken = result.map(|r| within(package, r));
+                    text.statement(&label, &call, taken.as_deref());
                     expected.insert(
                         label,
                         Expected {
                             operation: row.operation.clone(),
                             parameters: row.parameters.iter().map(|p| base(package, p)).collect(),
-                            result: row.result.map(|r| base(package, r)),
+                            result: result.map(|r| base(package, r)),
                         },
                     );
                 }
@@ -736,6 +771,144 @@ fn every_predefined_operation_has_its_identity() {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
     println!("{} statements in each of two units", expected.len());
     assert!(expected.len() > 1500, "{}", expected.len());
+}
+
+/// The operations of universal_integer and universal_real, which no name or
+/// signature can choose, on the quotient of two physical values and on a
+/// product with it. `=` takes the result of each that has a universal one, for
+/// only a literal, an attribute or such a quotient is converted (LRM 9.3.6).
+#[test]
+fn every_universal_operation_has_its_identity() {
+    const REAL: &str = "universal_real";
+    let mut rows: Vec<(&str, Operation, Vec<&str>, &str)> = Vec::new();
+    for me in [UNIVERSAL, REAL] {
+        for (n, o) in [
+            ("=", B::Eq),
+            ("/=", B::Ne),
+            ("<", B::Lt),
+            ("<=", B::Le),
+            (">", B::Gt),
+            (">=", B::Ge),
+        ] {
+            rows.push((n, Operation::Binary(o), vec![me, me], BOOLEAN));
+        }
+        for (n, o) in [("+", B::Add), ("-", B::Sub), ("*", B::Mul), ("/", B::Div)] {
+            rows.push((n, Operation::Binary(o), vec![me, me], me));
+        }
+        for (n, o) in [("+", U::Plus), ("-", U::Minus), ("abs", U::Abs)] {
+            rows.push((n, Operation::Unary(o), vec![me], me));
+        }
+        rows.push(("**", Operation::Binary(B::Pow), vec![me, INTEGER], me));
+    }
+    for (n, o) in [("mod", B::Mod), ("rem", B::Rem)] {
+        let two = vec![UNIVERSAL, UNIVERSAL];
+        rows.push((n, Operation::Binary(o), two, UNIVERSAL));
+    }
+    for (n, o, two) in [
+        ("*", B::Mul, vec![REAL, UNIVERSAL]),
+        ("*", B::Mul, vec![UNIVERSAL, REAL]),
+        ("/", B::Div, vec![REAL, UNIVERSAL]),
+    ] {
+        rows.push((n, Operation::Binary(o), two, REAL));
+    }
+    let operand = |t: &str| match t {
+        UNIVERSAL => "(t / u)",
+        REAL => "(t / u * 1.0)",
+        _ => "n",
+    };
+    let mut source = "
+package types is type small is range 0 to 15; end package;
+use work.types.all;
+entity top is port (t, u : in time; n : in integer); end entity;
+architecture rtl of top is
+  procedure take(x : in boolean) is begin end procedure;
+begin
+  process begin
+"
+    .to_owned();
+    for (at, (n, _, parameters, result)) in rows.iter().enumerate() {
+        let call = match parameters.as_slice() {
+            [x] => format!("({n} {})", operand(x)),
+            [l, r] => format!("({} {n} {})", operand(l), operand(r)),
+            _ => unreachable!(),
+        };
+        let _ = match *result {
+            BOOLEAN => writeln!(source, "    r{at} : take({call});"),
+            r => writeln!(source, "    r{at} : take({call} = {});", operand(r)),
+        };
+    }
+    source.push_str("    wait;\n  end process;\nend architecture;\n");
+    let report = designed(&source);
+    let unit = &report.design.units[0].unit;
+    let mut seen = 0;
+    for s in &unit.stmts {
+        let (Some(label), StmtKind::Call(call)) = (&s.label, &s.kind) else {
+            continue;
+        };
+        let (n, operation, parameters, result) = &rows[label.as_str()[1..].parse::<usize>().unwrap()];
+        let (mut call, mut given) = subject(unit, call);
+        if *result != BOOLEAN {
+            assert_eq!(call.callee, Callee::Operation(Operation::Binary(B::Eq)));
+            let same = Some((*result).to_owned());
+            assert_eq!(argument_types(unit, call), [same.clone(), same], "{n}");
+            let x = call.arguments[0].unwrap();
+            let ExprKind::Call(c) = &unit.exprs[x.index()].kind else {
+                panic!("{n} is no call");
+            };
+            (call, given) = (c, type_name(unit, x));
+        }
+        assert_eq!(call.callee, Callee::Operation(operation.clone()), "{n}");
+        let types: Vec<String> = argument_types(unit, call).into_iter().flatten().collect();
+        assert_eq!(types, *parameters, "{n}");
+        assert_eq!(given.as_deref(), Some(*result), "{n}");
+        seen += 1;
+    }
+    assert_eq!(seen, rows.len());
+}
+
+/// A generic function that an alias of STANDARD is associated with calls the
+/// operation the alias names (LRM 5.3.2.4, 6.5.4).
+#[test]
+fn a_generic_function_is_the_operation_an_alias_names() {
+    let names = [
+        ("to_bstring", "to_string"),
+        ("to_binary_string", "to_string"),
+        ("to_octal_string", "to_ostring"),
+        ("to_hex_string", "to_hstring"),
+    ];
+    for (alias, operation) in names {
+        let report = designed(&format!(
+            "
+package gen is
+  generic (function text(x : bit_vector) return string);
+  function shown(x : bit_vector) return string;
+end package;
+package body gen is
+  function shown(x : bit_vector) return string is begin return text(x); end function;
+end package body;
+entity top is port (v : in bit_vector(3 downto 0)); end entity;
+architecture rtl of top is
+  package q is new work.gen generic map (text => {alias});
+begin
+  process (v) begin
+    report q.shown(v);
+  end process;
+end architecture;
+"
+        ));
+        let unit = &report.design.units[0].unit;
+        let called: Vec<&Callee> = unit
+            .exprs
+            .iter()
+            .filter_map(|e| match &e.kind {
+                ExprKind::Call(c) => Some(&c.callee),
+                _ => None,
+            })
+            .filter(|c| matches!(c, Callee::Operation(_)))
+            .collect();
+        let named = Callee::Operation(Operation::Predefined(Name::new(operation)));
+        assert_eq!(called, [&named], "{alias}");
+    }
 }
 
 /// A subprogram that the text of a package declares.
@@ -1117,8 +1290,8 @@ end architecture;
 
 /// In the designs of the corpus every call of a bundled package is an
 /// operation or, for one of library STD, a callee with its attribute FOREIGN.
-/// The two operands of a relational operator have one type, but for a
-/// universal operand that is converted implicitly (LRM 9.2.3, 9.3.6).
+/// The two operands of a relational operator have one type, also where one is
+/// converted implicitly (LRM 9.2.3, 9.3.6).
 #[test]
 fn corpus_calls_have_their_identity() {
     const KINDS: [&str; 7] = [
@@ -1169,7 +1342,6 @@ fn corpus_calls_have_their_identity() {
                                 if let [Some(l), Some(r)] = types.as_slice()
                                     && relational
                                     && l != r
-                                    && ![l, r].iter().any(|t| t.starts_with("universal_"))
                                 {
                                     faults.push(format!("{}: {o:?} of {l}, {r}", design.name));
                                 }

@@ -398,6 +398,8 @@ DS-9	lit::design
 DS-9	corpus_tops_have_designs
 DS-11	lit::design
 DS-11	every_predefined_operation_has_its_identity
+DS-11	every_universal_operation_has_its_identity
+DS-11	a_generic_function_is_the_operation_an_alias_names
 DS-11	every_ieee_subprogram_has_its_identity
 DS-11	corpus_calls_have_their_identity
 DS-14	assignments_are_lowered_in_linear_work

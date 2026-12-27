@@ -1,8 +1,7 @@
 -- The operators of integer, floating-point and physical types. The operands
 -- tell the operations of one designator apart. The quotient of two physical
--- values is a universal integer, and stays one as the operand of an integer
--- operation, to whose type it is converted implicitly (DS-11, LRM 9.2.5 to
--- 9.2.8, 9.3.6, 9.5).
+-- values is a universal integer, and has the type it is converted to as the
+-- operand of an integer operation (DS-11, LRM 9.2.5 to 9.2.8, 9.3.6, 9.5).
 -- RUN: downto design --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: s1 <= (s2 + 1) : type {{[0-9]+}}
 -- CHECK: i1 <= ((i mod j) - (- i)) : type {{[0-9]+}}
