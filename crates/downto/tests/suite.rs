@@ -53,6 +53,7 @@ modules!(
     reject = "reject.rs",
     resolve = "resolve.rs",
     rings = "rings.rs",
+    runaway_instances = "runaway_instances.rs",
     scaling = "scaling.rs",
     serve = "serve.rs",
     self_instances = "self_instances.rs",
