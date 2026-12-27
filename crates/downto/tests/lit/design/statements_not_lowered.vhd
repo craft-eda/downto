@@ -1,6 +1,6 @@
--- What a statement does with an access value, an external name or an object
--- of a subprogram is not lowered: the part is unknown, and the statements
--- around it are there (DS-12, LRM 5.4, 8.7).
+-- What a statement does with an access value or an external name is not
+-- lowered: the part is unknown, and the statements around it are there. A
+-- function the process declares is a callee (DS-10, DS-12, LRM 5.4, 8.7).
 -- RUN: downto design --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: unknown 0: the subtype of variable head: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the subtype of variable head is of an access type, which is not lowered (in work.top(rtl))
@@ -9,7 +9,6 @@
 -- CHECK-NEXT: unknown 3: a part of a condition of the if statement: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: a part of a condition of the if statement reads or makes an access value, which is not lowered (in work.top(rtl))
 -- CHECK-NEXT: unknown 4: what the statement does: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: what the statement does is not lowered where the target has no declaration that gives the force mode (in work.top(rtl))
 -- CHECK-NEXT: unknown 5: the target: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the target is an external name, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: unknown 6: subprogram next_of: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: subprogram next_of is not lowered (in work.top(rtl))
 -- CHECK-NEXT: port clk : in type 0, unresolved at
 -- CHECK-NEXT: signal q : type 1, unresolved at
 -- CHECK-NEXT: block 1 g in 0: block at
@@ -26,15 +25,18 @@
 -- CHECK-NEXT: call deallocate(head)
 -- CHECK-NEXT: unknown 4
 -- CHECK-NEXT: unknown 5 <= release out
--- CHECK-NEXT: n := unknown 6(n) : type 1
+-- CHECK-NEXT: n := subprogram 0(n) : type 1
 -- CHECK-NEXT: q <= n
+-- CHECK-NEXT: subprogram 0: function work.top(rtl).p.next_of[std.standard.integer return std.standard.integer] return type 1 in process 0 at
+-- CHECK-NEXT: parameter x : constant in type 1 at
+-- CHECK-NEXT: variable y : type 1 = x at
+-- CHECK-NEXT: return value (y + 1) : type 3
 -- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0600]: the subtype of variable head is of an access type, which is not lowered (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the value assigned reads or makes an access value, which is not lowered (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the value assigned reads or makes an access value, which is not lowered (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a part of a condition of the if statement reads or makes an access value, which is not lowered (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: what the statement does is not lowered where the target has no declaration that gives the force mode (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the target is an external name, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: subprogram next_of is not lowered (in work.top(rtl))
 -- FILE: t.vhd
 entity top is
   port (clk : in bit);

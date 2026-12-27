@@ -1,19 +1,12 @@
 //! The package bodies declared in declarative parts, and the packages they
 //! complete (LRM 1076-2008 4.8).
-use super::{Arena, RegionSeg, Table, table_query};
+use super::{Arena, RegionSeg, Table, arena_tree, table_query};
 use crate::base::Name;
 use crate::db::{Db, Project, SourceFile};
-use crate::hir::{self, BodyId, BodyKey, DeclId, DeclKind, ItemTree, Owner};
+use crate::hir::{BodyId, BodyKey, DeclId, DeclKind, ItemTree, Owner};
 use crate::index::{Expect, FileAstId, UnitKind, UnitLookup, UnitSource};
 use std::collections::HashMap;
 use std::sync::Arc;
-
-fn arena_tree(db: &dyn Db, arena: Arena) -> Arc<ItemTree> {
-    match arena {
-        Arena::Unit(u) => hir::item_tree(db, u),
-        Arena::Body(b) => Arc::new(hir::body(db, b).locals.clone()),
-    }
-}
 
 /// The path of a declarative region.
 pub type Path = Arc<[RegionSeg]>;
@@ -23,7 +16,7 @@ pub type Path = Arc<[RegionSeg]>;
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct PackageBodies {
     /// The region path of the declarations of each, by the region and name
-    /// of the package it completes.
+    /// of the package it completes, as the declaration has it.
     pub of: HashMap<(Path, Name), Path>,
     /// Those that complete a package with a generic list.
     pub generic: std::collections::HashSet<DeclId>,
@@ -107,7 +100,15 @@ pub fn package_bodies_in_query(
         }
         let mut path = k.region.to_vec();
         path.push(RegionSeg::Decl(k.name.clone(), k.which.clone()));
-        out.of.entry(at).or_insert_with(|| path.into());
+        let path: Path = path.into();
+        // A package that a package body declares has that body on its path,
+        // and so have the packages in it: the bodies around, then packages.
+        let (spec, name) = &at;
+        for i in (0..spec.len()).filter(|&i| spec[i] != k.region[i]) {
+            let mixed = k.region[..=i].iter().chain(&spec[i + 1..]).cloned();
+            (out.of.entry((mixed.collect(), name.clone()))).or_insert_with(|| path.clone());
+        }
+        out.of.entry(at).or_insert(path);
     }
     Arc::new(out)
 }

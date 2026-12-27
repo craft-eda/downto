@@ -423,7 +423,7 @@ impl Instances {
                     let info = instance_info(db, project, s.clone());
                     // One declared in an uninstantiated package is
                     // elaborated with the instances of that package.
-                    if !in_uninstantiated(db, project, &s) {
+                    if !matches!(&s, Container::Decl(k) if in_uninstantiated(db, project, k)) {
                         todo.push(Step::Leave(s));
                     }
                     todo.push(Step::Arena(arena));
@@ -605,18 +605,66 @@ fn library_sites(db: &dyn Db, project: Project) -> Vec<Container> {
     out
 }
 
-/// Whether the instance `site` is declared in an uninstantiated package and
-/// seen through no instance of it.
-fn in_uninstantiated(db: &dyn Db, project: Project, site: &Container) -> bool {
-    let Container::Decl(k) = site else {
-        return false;
-    };
-    let (file, ast, key) = crate::infer::split(k.arena);
+/// Whether the declaration `k` is in an uninstantiated package and seen
+/// through no instance of it.
+pub(crate) fn in_uninstantiated(db: &dyn Db, project: Project, k: &DeclKey) -> bool {
     k.instance.is_none()
         && (super::packages::generic_unit(db, project, k.arena.unit())
-            || crate::resolve::table_query(db, file, ast, key)
-                .find(k)
-                .is_some_and(|d| InNested::of(db, project, k.arena).has(d.0 as usize)))
+            || in_nested_uninstantiated(db, project, k))
+}
+
+/// Whether the declaration `k` is in an uninstantiated package that its own
+/// arena declares, and seen through no instance of it.
+pub(crate) fn in_nested_uninstantiated(db: &dyn Db, project: Project, k: &DeclKey) -> bool {
+    let (file, ast, key) = crate::infer::split(k.arena);
+    k.instance.is_none()
+        && crate::resolve::table_query(db, file, ast, key)
+            .find(k)
+            .is_some_and(|d| InNested::of(db, project, k.arena).has(d.0 as usize))
+}
+
+/// Whether a package on the way to the declaration `k` is uninstantiated:
+/// one that declares `k`, or the instance `k` is seen through, and so on.
+/// `lowered` are the bodies of subprograms that are known to be of no such
+/// package themselves.
+pub(crate) fn by_uninstantiated(
+    db: &dyn Db,
+    project: Project,
+    k: &DeclKey,
+    lowered: &dyn Fn(Arena) -> bool,
+) -> bool {
+    let mut at = Some(k.clone());
+    while let Some(k) = at.take() {
+        let own = k.uninstantiated();
+        let (file, ast, key) = crate::infer::split(own.arena);
+        let depth = k.instance.as_ref().map_or(0, |i| i.depth as usize);
+        let found = crate::resolve::table_query(db, file, ast, key).find(&own);
+        // The package an instance is of has the region path of that length.
+        let nested = InNested::of(db, project, own.arena);
+        if found.is_some_and(|d| nested.depth(d.0 as usize) > depth) {
+            return true;
+        }
+        at = match (&k.instance, own.arena) {
+            (Some(i), _) => match &i.container {
+                Container::Decl(c) => Some(c.clone()),
+                Container::Unit(_) => None,
+            },
+            (None, Arena::Unit(u)) => return super::packages::generic_unit(db, project, u),
+            (None, Arena::Body(_)) if lowered(own.arena) => None,
+            (None, Arena::Body(b)) => {
+                let scope = crate::hir::body_scope(db, b);
+                let arena = scope.parent.map_or(Arena::Unit(b.unit()), Arena::Body);
+                let (file, ast, key) = crate::infer::split(arena);
+                match scope.decl {
+                    Some(d) => crate::resolve::table_query(db, file, ast, key)
+                        .key(d)
+                        .cloned(),
+                    None => return super::packages::generic_unit(db, project, b.unit()),
+                }
+            }
+        };
+    }
+    false
 }
 
 /// The package instances declared in the package or package body `u`, but

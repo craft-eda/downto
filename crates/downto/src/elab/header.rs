@@ -1147,7 +1147,7 @@ fn default_subprogram(
         })
         .collect();
     let types = TypeScope::new(names.clone(), None);
-    super::typed::denoted(db, project, o, types.as_ref(), &subs)
+    super::typed::denoted(db, project, o, types.as_ref(), &subs, &|_, _| {})
 }
 
 /// The subtype the actual of a generic type denotes, how it is resolved

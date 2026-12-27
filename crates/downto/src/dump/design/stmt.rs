@@ -1,8 +1,8 @@
 //! Processes and statements as text.
-use super::{Text, type_ref, unknown};
+use super::{Text, mode, type_ref, unknown};
 use crate::design::{
-    Bounds, Delay, ExprId, ObjectId, Process, ProcessOrigin, Scheme, Sensitivity, StmtId, StmtKind,
-    TypeId, WaveformElement,
+    Body, Bounds, Delay, ExprId, ObjectId, ParameterClass, Process, ProcessOrigin, Scheme, Scope,
+    Sensitivity, StmtId, StmtKind, Subprogram, SubprogramKind, TypeId, WaveformElement,
 };
 use std::fmt::Write as _;
 
@@ -58,6 +58,54 @@ impl Text<'_> {
             self.object(&self.unit.unit.objects[o.index()], "    ", out);
         }
         self.statements(&p.body, out);
+    }
+
+    /// A subprogram for one call shape, as a process is printed.
+    pub(super) fn callee(&self, i: usize, s: &Subprogram, out: &mut String) {
+        let (word, result) = match &s.kind {
+            SubprogramKind::Function { pure: true, result } => ("function", Some(result)),
+            SubprogramKind::Function { result, .. } => ("impure function", Some(result)),
+            SubprogramKind::Procedure => ("procedure", None),
+        };
+        let name = self.unit.unit.expanded_name(s.declaration);
+        let mut text = format!("subprogram {i}: {word} {name}");
+        if let Some(r) = result {
+            let _ = write!(text, " return {}", type_ref(r));
+        }
+        let _ = match s.within {
+            None => Ok(()),
+            Some(Scope::Region(r)) => write!(text, " in block {}", r.0),
+            Some(Scope::Process(p)) => write!(text, " in process {}", p.0),
+            Some(Scope::Subprogram(s)) => write!(text, " in subprogram {}", s.0),
+        };
+        let _ = writeln!(out, "  {text} at {}", self.place(self.unit.span(s.span)));
+        for p in &s.parameters {
+            let o = &self.unit.unit.objects[p.object.index()];
+            let class = match p.class {
+                ParameterClass::Constant => "constant",
+                ParameterClass::Signal => "signal",
+                ParameterClass::Variable => "variable",
+                ParameterClass::File => "file",
+            };
+            let mode = p.mode.map_or(String::new(), |m| format!(" {}", mode(m)));
+            let mut text = format!("parameter {} : {class}{mode} {}", o.name, type_ref(&o.ty));
+            if let Some(v) = &p.value {
+                let _ = write!(text, " = {}", self.value(v, o.ty.known().copied()));
+            }
+            let _ = writeln!(out, "    {text} at {}", self.place(self.unit.span(o.span)));
+        }
+        for o in &s.locals {
+            self.object(&self.unit.unit.objects[o.index()], "    ", out);
+        }
+        match &s.body {
+            Body::Statements(list) => self.statements(list, out),
+            Body::Foreign(v) => {
+                let _ = writeln!(out, "    foreign {v:?}");
+            }
+            Body::Unknown(u) => {
+                let _ = writeln!(out, "    {}", unknown(*u));
+            }
+        }
     }
 
     fn statements(&self, list: &[StmtId], out: &mut String) {

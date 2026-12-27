@@ -43,13 +43,13 @@ pub use element::{
     constrains_field, constrains_something, element_subtype, field_subtype, fully_constrained,
     merge as merge_constraint, unconstrained,
 };
-pub(crate) use generic::seen_overload;
 pub use generic::{
     Actual, Associating, Formal, InstanceTypes, Uninstantiated, classless_generic, formal_type,
     generics, instance_types, instance_types_query, instantiated_subprogram,
     interface_map_mismatch, interface_package, is_uninstantiated_subprogram, mapped_type,
     type_actual,
 };
+pub(crate) use generic::{Subst, seen_overload};
 pub use hiding::{Entry, Hidden, Overloads, hide_by_profile, hide_by_profile_query, overloads_at};
 pub use implicit::{implicit_ops, implicit_ops_query, implicit_type, op_profile};
 pub use lang::{Lang, LangItems, lang_items_query};

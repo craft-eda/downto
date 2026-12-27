@@ -11,20 +11,27 @@
 -- CHECK-NEXT: process watch in block 0: process on list clk at
 -- CHECK-NEXT: assert (v /= "0000" (0 to 3)) : type 4
 -- CHECK-NEXT: process in block 0: call on nothing at
--- CHECK-NEXT: call unknown 0()
+-- CHECK-NEXT: call subprogram 0()
 -- CHECK-NEXT: process in block 0: call on nothing at
--- CHECK-NEXT: call unknown 1(z)
+-- CHECK-NEXT: call subprogram 1(z)
 -- CHECK-NEXT: process joined in block 0: call on clk, v(2), s, t at
--- CHECK-NEXT: call unknown 2(clk, v(2), s, t)
+-- CHECK-NEXT: call subprogram 2(clk, v(2), s, t)
 -- CHECK-NEXT: process in block 0: postponed call on x, y, v(1), v(0), clk at
--- CHECK-NEXT: call unknown 2(clk, (v(1) and v(0)), y, x)
+-- CHECK-NEXT: call subprogram 2(clk, (v(1) and v(0)), y, x)
 -- CHECK-NEXT: process checked in block 0: assertion on s, t at
 -- CHECK-NEXT: assert (s = t) : type 4 report type 1'image(v(3)) : type 10 severity warning
 -- CHECK-NEXT: process in block 0: postponed assertion on v(0) at
 -- CHECK-NEXT: assert (v(0) = '0') : type 4
--- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0600]: subprogram none is not lowered (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: subprogram drive is not lowered (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: subprogram join is not lowered (in work.top(rtl))
+-- CHECK-NEXT: subprogram 0: procedure work.top(rtl).none[] in block 0 at
+-- CHECK-NEXT: subprogram 1: procedure work.top(rtl).drive[std.standard.bit] in block 0 at
+-- CHECK-NEXT: parameter o : signal out type 1 at
+-- CHECK-NEXT: o <= '1'
+-- CHECK-NEXT: subprogram 2: procedure work.top(rtl).join[std.standard.bit, std.standard.bit, std.standard.bit, std.standard.bit] in block 0 at
+-- CHECK-NEXT: parameter a : signal in type 1 at
+-- CHECK-NEXT: parameter b : constant in type 1 at
+-- CHECK-NEXT: parameter c : signal out type 1 at
+-- CHECK-NEXT: parameter d : signal inout type 1 at
+-- CHECK-NEXT: c <= (a and b) : type 9
 -- FILE: t.vhd
 entity top is
   generic (n : positive := 4);

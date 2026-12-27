@@ -198,6 +198,8 @@ impl Build<'_> {
         let body = hir::body(self.db, id);
         let outer = self.replay()?.enter_process(arena);
         let around = std::mem::replace(&mut self.body, id);
+        let this = ProcessId(self.processes.len() as u32);
+        self.begin(Scope::Process(this), Some(arena));
         let first = self.objects.len() as u32;
         // The declarative part is elaborated once, before the process runs.
         self.running = false;
@@ -228,6 +230,7 @@ impl Build<'_> {
             }
         };
         let list = self.sequence(&body, &body.top)?;
+        self.end()?;
         self.body = around;
         self.replay()?.leave_process(outer);
         Ok((sensitivity, locals, list))
@@ -464,7 +467,7 @@ impl Build<'_> {
         let mut unguarded = false;
         for name in names {
             let (root, _) = ev.parts(name);
-            match ev.denotes(root) {
+            match ev.seen_decl(root) {
                 Some(k) if matches!(decl_denotes(db, project, &k), Denotes::Object(o) if o.guarded) =>
                 {
                     keys.push(k);
@@ -545,13 +548,13 @@ impl Build<'_> {
         };
         let ev = self.replay()?.ev(key.arena);
         let mark = mark.and_then(|s| match ev.expr_of(s) {
-            HirExpr::Subtype(s) => ev.denotes(s.mark),
-            _ => ev.denotes(s),
+            HirExpr::Subtype(s) => ev.seen_decl(s.mark),
+            _ => ev.seen_decl(s),
         });
         let mark = mark.map(|m| type_mark(db, project, m));
         let time = match (listed.named.get(key), mark) {
             (Some(Some((m, time))), Some(mark))
-                if ev.denotes(*m).map(|m| type_mark(db, project, m)) == Some(mark.clone()) =>
+                if ev.seen_decl(*m).map(|m| type_mark(db, project, m)) == Some(mark.clone()) =>
             {
                 Some(*time)
             }
@@ -583,7 +586,7 @@ impl Build<'_> {
             else {
                 continue;
             };
-            match (signals, ev.denotes(*mark)) {
+            match (signals, ev.seen_decl(*mark)) {
                 (hir::Signals::List(list), _) => {
                     for &s in list {
                         // Typing does not take the names of a signal list.
@@ -591,13 +594,15 @@ impl Build<'_> {
                         loop {
                             root = match ev.expr_of(root) {
                                 HirExpr::Apply { prefix, .. } => prefix,
-                                HirExpr::Selected { prefix, .. } if ev.denotes(root).is_none() => {
+                                HirExpr::Selected { prefix, .. }
+                                    if ev.seen_decl(root).is_none() =>
+                                {
                                     prefix
                                 }
                                 _ => break,
                             };
                         }
-                        let Some(key) = ev.denotes(root) else {
+                        let Some(key) = ev.seen_decl(root) else {
                             out.unclear = true;
                             continue;
                         };
@@ -634,7 +639,7 @@ impl Build<'_> {
                 let Ok(Some(whole)) = &sub else {
                     break;
                 };
-                sub = match (ev.fact_via(l), whole) {
+                sub = match (ev.seen_via(l), whole) {
                     (Some(Via::Index), Sub::Array(a)) => Ok(Some(a.element.clone())),
                     (Some(Via::Element(n)), Sub::Record(r)) => {
                         Ok(r.field(&n).map(|i| r.fields[i].1.clone()))
@@ -673,19 +678,31 @@ impl Build<'_> {
 
     /// The value `x` assigned, converted to the subtype of the target.
     pub(super) fn assigned(&mut self, to: &Assigned, x: Hir) -> R<ExprId> {
+        let ty = self.exprs[to.target.index()].ty;
+        self.converted_to(ty, to.sub.as_ref(), x, "the value assigned", to.span)
+    }
+
+    /// The value of `x` converted to the subtype `ty`, which is `sub` where
+    /// that is known (LRM 10.6.2.1, 10.13).
+    pub(super) fn converted_to(
+        &mut self,
+        ty: Known<TypeId>,
+        sub: Option<&Sub>,
+        x: Hir,
+        what: &str,
+        span: SpanId,
+    ) -> R<ExprId> {
         let arena = self.statement_arena();
         let written = self.replay()?.ev(arena).expr_of(x);
-        let what = "the value assigned";
-        let ty = self.exprs[to.target.index()].ty;
         let open = self.is_open(ty);
         let e = match written {
             // The index range is that of the target, which only the design
             // gives when it runs.
             HirExpr::Aggregate(_) if open => {
-                let at = self.at_expr(arena, x, to.span);
+                let at = self.at_expr(arena, x, span);
                 self.tree(arena, x, None, what, at)?
             }
-            _ => self.actual(x, None, to.sub.as_ref(), what)?,
+            _ => self.actual(x, None, sub, what)?,
         };
         // The subtype conversion of an array (LRM 9.3.6).
         match (ty, self.exprs[e.index()].ty) {

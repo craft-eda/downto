@@ -2,6 +2,7 @@
 //! around the one being lowered, so the native stack does not grow with the
 //! nesting.
 use super::process::Assigned;
+use super::subprogram::Returns;
 use super::*;
 use crate::elab::process::Rule;
 use crate::hir::{Expr as HirExpr, ExprId as Hir, StmtId as HirStmt, StmtKind as Source};
@@ -119,6 +120,11 @@ struct Level<'b> {
     list: &'b [HirStmt],
     next: usize,
     out: Vec<StmtId>,
+    /// Whether the list is never executed, and whether what is left of it is
+    /// not, after a statement that always returns. Each counts in
+    /// `Build::dead`.
+    dead: bool,
+    gone: bool,
     /// The statement that holds the list; none for the list of the body.
     of: Option<Compound<'b>>,
 }
@@ -128,6 +134,8 @@ struct Compound<'b> {
     stmt: HirStmt,
     span: SpanId,
     nest: Nest<'b>,
+    /// Whether every list so far that can be executed returns.
+    returns: bool,
 }
 
 enum Nest<'b> {
@@ -138,6 +146,8 @@ enum Nest<'b> {
         condition: Option<ExprId>,
         done: Vec<Branch>,
         otherwise: Vec<StmtId>,
+        /// Whether a condition before is always true.
+        taken: bool,
     },
     Case {
         matching: bool,
@@ -145,6 +155,8 @@ enum Nest<'b> {
         alternatives: &'b [(Vec<hir::Choice>, Vec<HirStmt>)],
         /// Those of the alternatives left, the next one last.
         choices: Vec<Vec<Choice>>,
+        /// The one alternative that a selector with a value chooses.
+        chosen: Option<usize>,
         done: Vec<Alternative>,
     },
     Loop {
@@ -154,7 +166,7 @@ enum Nest<'b> {
 }
 
 /// The range of a loop.
-enum Repeated {
+pub(super) enum Repeated {
     Static(Range, Ty),
     Bounds(Hir, Direction, Hir),
     Attribute {
@@ -173,6 +185,8 @@ impl<'a> Build<'a> {
             list,
             next: 0,
             out: Vec::with_capacity(list.len()),
+            dead: false,
+            gone: false,
             of: None,
         };
         let mut run = Run {
@@ -194,9 +208,13 @@ impl<'a> Build<'a> {
             let Some(level) = run.levels.pop() else {
                 continue;
             };
+            self.dead -= u32::from(level.dead) + u32::from(level.gone);
             match level.of {
                 None => return Ok(level.out),
-                Some(c) => self.ended(&mut run, c, level.out)?,
+                Some(mut c) => {
+                    c.returns &= level.dead || level.gone;
+                    self.ended(&mut run, c, level.out)?;
+                }
             }
         }
     }
@@ -223,6 +241,7 @@ impl<'a> Build<'a> {
                 condition: None,
                 done: Vec::with_capacity(branches.len()),
                 otherwise: Vec::new(),
+                taken: false,
             },
             Source::Case {
                 matching,
@@ -249,6 +268,7 @@ impl<'a> Build<'a> {
                         matching: *matching,
                         selector,
                         alternatives,
+                        chosen: self.chosen(selector, &choices),
                         choices,
                         done: Vec::with_capacity(alternatives.len()),
                     },
@@ -276,6 +296,9 @@ impl<'a> Build<'a> {
             }
             kind => {
                 let id = self.simple(run, s, kind, rule, span)?;
+                if let Source::Return(_) = kind {
+                    self.returned(run);
+                }
                 return self.finished(run, s, id);
             }
         };
@@ -283,8 +306,47 @@ impl<'a> Build<'a> {
             stmt: s,
             span,
             nest,
+            returns: true,
         };
         self.go_on(run, of)
+    }
+
+    /// What is left of the list being lowered is never executed.
+    fn returned(&mut self, run: &mut Run<'_>) {
+        if let Some(l) = run.levels.last_mut()
+            && !std::mem::replace(&mut l.gone, true)
+        {
+            self.dead += 1;
+        }
+    }
+
+    /// The alternative that the value of `selector` chooses, if it has one:
+    /// `choices` are those of the alternatives, the last one first.
+    fn chosen(&self, selector: ExprId, choices: &[Vec<Choice>]) -> Option<usize> {
+        let ExprKind::Value(v) = &self.exprs[selector.index()].kind else {
+            return None;
+        };
+        let is = |c: &Choice| match (c, v) {
+            (Choice::Others, _) => true,
+            (Choice::Value(c), v) => c == v,
+            (Choice::Range(r), Value::Integer(i)) => {
+                let (low, high) = match r.direction {
+                    Direction::To => (r.left, r.right),
+                    Direction::Downto => (r.right, r.left),
+                };
+                (low..=high).contains(i)
+            }
+            _ => false,
+        };
+        choices.iter().rev().position(|list| list.iter().any(is))
+    }
+
+    /// The value of a condition, if it has one.
+    fn truth(&self, x: ExprId) -> Option<bool> {
+        match &self.exprs[x.index()].kind {
+            ExprKind::Value(Value::Integer(i)) => Some(*i != 0),
+            _ => None,
+        }
     }
 
     /// Add the statement `id`, which `s` is lowered to, to the list being
@@ -336,11 +398,13 @@ impl<'a> Build<'a> {
 
     /// Begin with the next list of statements that `c` holds, or end `c`.
     fn go_on<'b>(&mut self, run: &mut Run<'b>, mut c: Compound<'b>) -> R<()> {
+        let mut dead = false;
         let list = match &mut c.nest {
             Nest::If {
                 branches,
                 next,
                 condition,
+                taken,
                 ..
             } => match branches.get(*next) {
                 Some((x, list)) => {
@@ -351,18 +415,44 @@ impl<'a> Build<'a> {
                         let first = list.first().copied();
                         self.label = c.span;
                         self.around = Some(Around::Within(arena, c.stmt, after, first));
-                        *condition = Some(self.condition(*x, "a condition of the if statement")?);
+                        let is = self.condition(*x, "a condition of the if statement")?;
+                        *condition = Some(is);
                         self.around = None;
+                        let truth = self.truth(is);
+                        dead = *taken || truth == Some(false);
+                        *taken |= truth == Some(true);
+                    } else {
+                        dead = std::mem::replace(taken, true);
                     }
                     *next += 1;
                     Some(list)
                 }
-                None => None,
+                None => {
+                    c.returns &= *taken;
+                    None
+                }
             },
             Nest::Case {
-                alternatives, done, ..
-            } => alternatives.get(done.len()).map(|a| &a.1),
-            Nest::Loop { label, .. } => {
+                alternatives,
+                done,
+                chosen,
+                ..
+            } => {
+                dead = chosen.is_some_and(|c| c != done.len());
+                alternatives.get(done.len()).map(|a| &a.1)
+            }
+            Nest::Loop { label, scheme } => {
+                dead = match scheme {
+                    Scheme::For {
+                        range: Bounds::Static(r),
+                        ..
+                    } => match r.direction {
+                        Direction::To => r.left > r.right,
+                        Direction::Downto => r.left < r.right,
+                    },
+                    Scheme::While(x) => self.truth(*x) == Some(false),
+                    _ => false,
+                };
                 run.depth += 1;
                 if let Some(l) = label {
                     run.labels.insert(l, Some(run.depth));
@@ -374,13 +464,20 @@ impl<'a> Build<'a> {
             }
         };
         if let Some(list) = list {
+            self.dead += u32::from(dead);
             run.levels.push(Level {
                 list,
                 next: 0,
                 out: Vec::with_capacity(list.len()),
+                dead,
+                gone: false,
                 of: Some(c),
             });
             return Ok(());
+        }
+        // A case statement always has an alternative (LRM 10.9).
+        if c.returns {
+            self.returned(run);
         }
         let kind = match c.nest {
             Nest::If {
@@ -469,6 +566,7 @@ impl<'a> Build<'a> {
             Source::Next { condition, .. } | Source::Exit { condition, .. } => {
                 list.extend(condition);
             }
+            Source::Return(x) => list.extend(x),
             _ => {}
         }
         let arena = self.statement_arena();
@@ -597,8 +695,30 @@ impl<'a> Build<'a> {
                     false => StmtKind::Exit { outward, condition },
                 }
             }
-            // A return statement is one of a subprogram (LRM 10.13), and
-            // what is no sequential statement stands here in error.
+            Source::Return(x) => {
+                let kind = match (&self.subprograms.returns, x) {
+                    (Returns::Nothing, None) => StmtKind::Return { value: None },
+                    (Returns::Value(ty, sub), Some(x)) => {
+                        let (ty, sub) = (*ty, sub.clone());
+                        let what = "the value returned";
+                        let arena = self.statement_arena();
+                        let of = self.replay()?.ev(arena).expr_of(*x);
+                        let value = match (ty, of) {
+                            // The result gives an aggregate its type.
+                            (Known::Unknown(u), HirExpr::Aggregate(_)) => {
+                                self.expr(ty, ExprKind::Unknown(u), span)
+                            }
+                            _ => self.converted_to(ty, sub.as_ref(), *x, what, span)?,
+                        };
+                        StmtKind::Return { value: Some(value) }
+                    }
+                    // Outside of a subprogram, or without the value of a
+                    // function or with one of a procedure (LRM 10.13).
+                    _ => return failed(self),
+                };
+                return Ok(self.stmt(kind, span));
+            }
+            // What is no sequential statement stands here in error.
             _ => return failed(self),
         };
         Ok(self.stmt(kind, span))
@@ -662,8 +782,8 @@ impl<'a> Build<'a> {
             let (whole, mut x) = (*x, *x);
             let signal = loop {
                 let (root, _) = ev.parts(x);
-                if ev.fact_via(root) == Some(Via::Value) {
-                    let k = ev.denotes(root);
+                if ev.seen_via(root) == Some(Via::Value) {
+                    let k = ev.seen_decl(root);
                     break k.is_none_or(|k| match decl_denotes(db, project, &k) {
                         Denotes::Object(o) => o.class == ObjClass::Signal,
                         Denotes::Unknown => true,
@@ -703,7 +823,7 @@ impl<'a> Build<'a> {
                 HirExpr::Aggregate(list) => todo.extend(list.iter().rev().map(|a| a.value)),
                 _ => {
                     let (root, _) = ev.parts(x);
-                    let k = ev.denotes(root);
+                    let k = ev.seen_decl(root);
                     out.push(k.map_or(Denotes::Unknown, |k| decl_denotes(db, project, &k)));
                 }
             }
@@ -938,27 +1058,7 @@ impl<'a> Build<'a> {
                 return Ok(Err(self.read(arena, x, stop, self.around.clone())));
             }
         };
-        let range = match range {
-            Repeated::Static(r, _) => Bounds::Static(r),
-            Repeated::Bounds(left, direction, right) => {
-                let left = self.actual(left, None, None, "the left bound of the loop range")?;
-                let right = self.actual(right, None, None, "the right bound of the loop range")?;
-                Bounds::Dynamic(DynamicRange::Bounds {
-                    left,
-                    direction,
-                    right,
-                })
-            }
-            Repeated::Attribute {
-                prefix,
-                dimension,
-                reverse,
-            } => Bounds::Dynamic(DynamicRange::Attribute {
-                prefix: self.actual(prefix, None, None, "the array that gives the loop range")?,
-                dimension,
-                reverse,
-            }),
-        };
+        let range = self.bounds_of(range, "the loop range")?;
         let at = self.span(&key);
         let ty = self.first(&base, &format!("loop parameter {}", key.name), at)?;
         let object = Object {
@@ -974,9 +1074,37 @@ impl<'a> Build<'a> {
         Ok(Ok(Scheme::For { parameter, range }))
     }
 
+    /// The range `r`, with the expressions of its bounds where these have no
+    /// value.
+    pub(super) fn bounds_of(&mut self, r: Repeated, what: &str) -> R<Bounds> {
+        Ok(match r {
+            Repeated::Static(r, _) => Bounds::Static(r),
+            Repeated::Bounds(left, direction, right) => {
+                let left = self.actual(left, None, None, &format!("the left bound of {what}"))?;
+                let right =
+                    self.actual(right, None, None, &format!("the right bound of {what}"))?;
+                Bounds::Dynamic(DynamicRange::Bounds {
+                    left,
+                    direction,
+                    right,
+                })
+            }
+            Repeated::Attribute {
+                prefix,
+                dimension,
+                reverse,
+            } => Bounds::Dynamic(DynamicRange::Attribute {
+                prefix: self.actual(prefix, None, None, &format!("the array that gives {what}"))?,
+                dimension,
+                reverse,
+            }),
+        })
+    }
+
     /// The discrete range `x` of a loop.
-    fn loop_range(&mut self, arena: Arena, x: Hir) -> R<Result<Repeated, Stop>> {
+    pub(super) fn loop_range(&mut self, arena: Arena, x: Hir) -> R<Result<Repeated, Stop>> {
         let mut x = x;
+        let inside = self.is_inside();
         loop {
             let written = self.replay()?.ev(arena).expr_of(x);
             // Evaluation of a bound without a static class could copy a large
@@ -988,7 +1116,7 @@ impl<'a> Build<'a> {
                 ev.take_issues();
                 match found.map(|s| (s.range.bounds(), s.ty)) {
                     Ok((Some(b), t)) => return Ok(Ok(Repeated::Static(range(&b), t))),
-                    Ok((None, _)) => return Ok(Err(Stop::NotStatic(Why::Typing))),
+                    Ok((None, _)) => stop = Stop::NotStatic(Why::Typing),
                     Err(s) => stop = s,
                 }
             }
@@ -1042,7 +1170,9 @@ impl<'a> Build<'a> {
                         _ => None,
                     };
                     return Ok(match dimension {
-                        Some(dimension) if ev.is_typed(prefix) && stop != Stop::Failed => {
+                        Some(dimension)
+                            if ev.is_typed(prefix) && (stop != Stop::Failed || inside) =>
+                        {
                             Ok(Repeated::Attribute {
                                 prefix,
                                 dimension,

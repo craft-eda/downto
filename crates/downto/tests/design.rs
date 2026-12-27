@@ -3,16 +3,16 @@
 //! not depend on the order of the files, and a unit is shared across edits
 //! that only move text.
 use downto::api::{ArchDefault, DesignReport, ElabRequest, Session};
-use downto::design::{
+use downto::design::{Body, Call, Callee, ParameterClass, Scope, Subprogram, SubprogramKind, 
     BaseType, Binding, BlackBoxGenericKind, Bounds, Choice, Delay, Design, DesignUnit,
     DynamicRange, ExprId, ExprKind, Generic, GenericKind, GlobalOrigin, IndexRange, Init, Known,
-    Object, ObjectKind, PackageActual, Part, ProcessOrigin, Reason, RegionKind, Scheme, Resolution,
+    ObjectId, Object, ObjectKind, PackageActual, Segment, Part, ProcessOrigin, Reason, RegionKind, Scheme, Resolution,
     Sensitivity, SpanId, StmtId, StmtKind, SubprogramActual, TypeId, TypeKind, Unit, UnitId,
     UnknownId, Value, code,
 };
 use downto::dump;
 use downto::{SourceId, base::Severity};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -466,6 +466,85 @@ fn ranges(u: &Unit, t: &Known<TypeId>) -> String {
     if out.is_empty() { "-".to_owned() } else { out }
 }
 
+/// What holds of every design made of `texts`: its tables, and what its units
+/// refer to.
+fn check_report<'a>(report: &DesignReport, texts: impl IntoIterator<Item = &'a str>) {
+    check_tables(&report.design);
+    // What is said to be an instance of a package without a generic clause
+    // leaves that package with objects of its own.
+    let plain: HashSet<&str> = (report.diagnostics.iter())
+        .filter(|(_, d)| d.code == "DT0354")
+        .filter_map(|(_, d)| d.message.split_whitespace().next())
+        .collect();
+    // With an error, the text does not tell which package is one of the name.
+    let wrong = report.diagnostics.iter().any(|(_, d)| d.severity == Severity::Error);
+    let (generic, lone) = match wrong {
+        true => Default::default(),
+        false => packages(texts),
+    };
+    let plain = plain.into_iter().map(str::to_lowercase).chain(lone).collect();
+    for u in &report.design.units {
+        check_instances(&u.unit, &generic, &plain);
+    }
+}
+
+/// The names that only uninstantiated packages have in `texts`, and those that
+/// more package bodies have than packages, which is an error; in lower case.
+fn packages<'a>(texts: impl IntoIterator<Item = &'a str>) -> (HashSet<String>, HashSet<String>) {
+    let (mut generic, mut other) = (HashSet::new(), HashSet::new());
+    let mut count: HashMap<String, i32> = HashMap::new();
+    for text in texts {
+        let mut words: Vec<String> = Vec::new();
+        for line in text.lines() {
+            let line = line.split("--").next().unwrap_or_default().to_lowercase();
+            let mut word = String::new();
+            for c in line.chars().chain([' ']) {
+                if c.is_alphanumeric() || c == '_' {
+                    word.push(c);
+                    continue;
+                }
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+                if !c.is_whitespace() {
+                    words.push(c.into());
+                }
+            }
+        }
+        let word = |i: usize| words.get(i).map_or("", String::as_str);
+        for i in 0..words.len() {
+            let name = word(i).to_owned();
+            // A label, or an object of the name.
+            if word(i + 1) == ":" || matches!(word(i.wrapping_sub(1)), "entity" | "function") {
+                other.insert(name);
+                continue;
+            }
+            if word(i.wrapping_sub(1)) == "body" && word(i + 1) == "is" {
+                *count.entry(name).or_default() -= 1;
+                continue;
+            }
+            if word(i.wrapping_sub(1)) != "package" || word(i + 1) != "is" {
+                continue;
+            }
+            *count.entry(name.clone()).or_default() += i32::from(word(i + 2) != "new");
+            // One with a generic map is itself an instance (LRM 4.7).
+            let mut depth = 0;
+            let end = (i + 3..words.len()).find(|&j| {
+                depth += i32::from(word(j) == "(") - i32::from(word(j) == ")");
+                depth == 0
+            });
+            let mapped = end.is_some_and(|e| (1..4).any(|n| word(e + n) == "map"));
+            match word(i + 2) == "generic" && !mapped {
+                true => generic.insert(name),
+                false => word(i.wrapping_sub(2)) != "end" && other.insert(name),
+            };
+        }
+    }
+    generic.retain(|n| !other.contains(n));
+    let lone = count.into_iter().filter(|(_, n)| *n < 0).map(|(n, _)| n);
+    (generic, lone.collect())
+}
+
 /// What holds of the tables of every design: each reference is to an entry
 /// that is there, and before the entry that names it where the model says
 /// so; each place is named; a declaration, subtype and unit is listed once.
@@ -530,6 +609,10 @@ fn check_unit(d: &DesignUnit) {
     assert_eq!(d.explanations.len(), u.unknowns.len());
     let types: HashSet<_> = u.types.iter().collect();
     assert_eq!(types.len(), u.types.len(), "a subtype is listed twice");
+    let mut used = vec![0; u.exprs.len()];
+    // The bounds of a local subtype or alias are evaluated when it is
+    // declared, whether or not anything uses it.
+    let mut moving = HashSet::new();
     for (i, t) in u.types.iter().enumerate() {
         if let BaseType::Declared(d) = t.base {
             assert!(d.index() < u.declarations.len());
@@ -537,6 +620,19 @@ fn check_unit(d: &DesignUnit) {
         match &t.kind {
             TypeKind::Array { indexes, element } => {
                 assert!(element.index() < i && indexes.iter().all(|x| x.ty.index() < i));
+                for x in indexes {
+                    if let IndexRange::Dynamic(r) = &x.range {
+                        moving.insert(i);
+                        ends(r).iter().for_each(|x| used[x.index()] += 1);
+                    }
+                }
+            }
+            TypeKind::Integer { range: Bounds::Dynamic(r) }
+            | TypeKind::Enumeration { range: Bounds::Dynamic(r), .. }
+            | TypeKind::Physical { range: Bounds::Dynamic(r), .. }
+            | TypeKind::Floating { range: Bounds::Dynamic(r) } => {
+                moving.insert(i);
+                ends(r).iter().for_each(|x| used[x.index()] += 1);
             }
             TypeKind::Record { fields } => assert!(fields.iter().all(|f| f.ty.index() < i)),
             _ => {}
@@ -544,7 +640,6 @@ fn check_unit(d: &DesignUnit) {
     }
     let mut lists: Vec<&[Generic]> = vec![&u.generics];
     let mut ports = vec![(&u.ports, 0)];
-    let mut used = vec![0; u.exprs.len()];
     for (i, r) in u.regions.iter().enumerate() {
         at(r.span);
         assert_eq!(r.parent.is_none(), i == 0);
@@ -705,6 +800,32 @@ fn check_unit(d: &DesignUnit) {
             assert!(local.insert(*o), "an object of two processes");
         }
     }
+    for (i, s) in u.subprograms.iter().enumerate() {
+        at(s.span);
+        match s.within {
+            Some(Scope::Region(r)) => assert!(r.index() < u.regions.len()),
+            Some(Scope::Process(p)) => assert!(p.index() < u.processes.len()),
+            Some(Scope::Subprogram(o)) => assert!(o.index() < u.subprograms.len() && o.index() != i),
+            None => {}
+        }
+        if let SubprogramKind::Function { result, .. } = &s.kind {
+            known(result);
+        }
+        for p in &s.parameters {
+            let o = &u.objects[p.object.index()];
+            assert_eq!(o.kind, ObjectKind::Parameter);
+            assert_eq!(p.mode.is_none(), p.class == ParameterClass::File);
+            assert!(local.insert(p.object), "a parameter of two subprograms");
+        }
+        for o in &s.locals {
+            assert!(local.insert(*o), "an object of two subprograms");
+        }
+        if let Body::Statements(list) = &s.body {
+            list.iter().for_each(|s| run[s.index()] += 1);
+        }
+    }
+    check_calls(u);
+    check_taken(u, &local);
     for (i, s) in u.stmts.iter().enumerate() {
         at(s.span);
         let mut within = |list: &[StmtId]| {
@@ -780,8 +901,8 @@ fn check_unit(d: &DesignUnit) {
             StmtKind::Next { condition, .. } | StmtKind::Exit { condition, .. } => {
                 condition.iter().for_each(|x| used[x.index()] += 1);
             }
+            StmtKind::Return { value } => value.iter().for_each(|x| used[x.index()] += 1),
             StmtKind::Null | StmtKind::Unknown(_) => {}
-            other => panic!("{other:?} is not lowered yet"),
         }
     }
     check_exits(u);
@@ -793,18 +914,198 @@ fn check_unit(d: &DesignUnit) {
         ("TypeId", u.types.len()),
         ("UnknownId", u.unknowns.len()),
         ("GlobalId", u.globals.len()),
+        ("SubprogramId", u.subprograms.len()),
     ] {
-        let unused = unused(&text, id, len);
+        let mut unused = unused(&text, id, len);
+        unused.retain(|i| id != "TypeId" || !moving.contains(i));
         assert!(unused.is_empty(), "nothing names {id} {unused:?}");
     }
     let lost = placed.iter().position(|p| !p).map(|i| d.span(SpanId(i as u32)));
     assert!(lost.is_none(), "a place is of nothing: {lost:?}");
 }
 
+/// What a unit refers to is of an instance and never of a package that is not
+/// instantiated, at any level: one of the names `generic`, or one that a
+/// declaration of the unit is an instance of. The packages `plain` are none.
+fn check_instances(u: &Unit, generic: &HashSet<String>, plain: &HashSet<String>) {
+    let of: HashSet<_> = u.declarations.iter().filter_map(|d| d.uninstantiated).collect();
+    let globals = u.globals.iter().filter_map(|g| match g.origin {
+        GlobalOrigin::Package(d) => Some(d),
+        GlobalOrigin::External(_) => None,
+    });
+    let packages = u.objects.iter().filter_map(|o| o.package);
+    let types = u.types.iter().flat_map(|t| {
+        let base = match t.base {
+            BaseType::Declared(d) => Some(d),
+            _ => None,
+        };
+        base.into_iter().chain(t.mark)
+    });
+    let callees = u.subprograms.iter().map(|s| s.declaration);
+    for d in globals.chain(packages).chain(types).chain(callees) {
+        let name = u.expanded_name(d);
+        // The packages and regions on the way, without the subprograms.
+        let path = &u.declarations[d.index()].path;
+        let way: Vec<String> = path
+            .iter()
+            .filter_map(|s| match s {
+                Segment::Name { name, signature: None, .. } => Some(name.as_str().to_lowercase()),
+                _ => None,
+            })
+            .collect();
+        if way.iter().any(|n| plain.contains(n)) {
+            continue;
+        }
+        let last = usize::from(matches!(path.last(), Some(Segment::Name { signature: None, .. })));
+        assert!(
+            !of.contains(&d) && !way[..way.len() - last].iter().any(|n| generic.contains(n)),
+            "{name} is of a package that is not instantiated"
+        );
+    }
+}
+
+/// What the subtypes read cannot change after their declarations: constants,
+/// index ranges, and the bounds that a callee takes, which are among its
+/// `local` objects.
+fn check_taken(u: &Unit, local: &HashSet<ObjectId>) {
+    let is_bound = |o: &ObjectId| u.objects[o.index()].kind == ObjectKind::Bound;
+    let bounds = (0..u.objects.len()).map(|i| ObjectId(i as u32)).filter(is_bound);
+    bounds.for_each(|o| assert!(local.contains(&o), "a bound that no callee takes"));
+    let parameters = u.subprograms.iter().flat_map(|s| &s.parameters);
+    let constants: HashSet<_> =
+        parameters.filter(|p| p.class == ParameterClass::Constant).map(|p| p.object).collect();
+    // The expressions, each with whether its index range alone is read.
+    let mut todo: Vec<(ExprId, bool)> = Vec::new();
+    let mut add = |r: &DynamicRange| {
+        let range = matches!(r, DynamicRange::Attribute { .. });
+        todo.extend(ends(r).into_iter().map(|x| (x, range)));
+    };
+    for t in &u.types {
+        match &t.kind {
+            TypeKind::Array { indexes, .. } => {
+                for x in indexes {
+                    if let IndexRange::Dynamic(r) = &x.range {
+                        add(r);
+                    }
+                }
+            }
+            TypeKind::Integer { range: Bounds::Dynamic(r) }
+            | TypeKind::Enumeration { range: Bounds::Dynamic(r), .. }
+            | TypeKind::Physical { range: Bounds::Dynamic(r), .. }
+            | TypeKind::Floating { range: Bounds::Dynamic(r) } => add(r),
+            _ => {}
+        }
+    }
+    while let Some((x, range)) = todo.pop() {
+        match &u.exprs[x.index()].kind {
+            ExprKind::Value(_) | ExprKind::Unknown(_) => {}
+            ExprKind::Object(_) | ExprKind::Global(_) if range => {}
+            ExprKind::Object(o) => {
+                let kind = &u.objects[o.index()].kind;
+                let fixed = matches!(kind, ObjectKind::Constant | ObjectKind::Bound);
+                assert!(fixed || constants.contains(o), "a subtype reads {kind:?}");
+            }
+            ExprKind::Global(g) => {
+                assert_eq!(u.globals[g.index()].kind, ObjectKind::Constant);
+            }
+            ExprKind::Index { prefix, indexes } => {
+                todo.push((*prefix, range));
+                todo.extend(indexes.iter().map(|x| (*x, false)));
+            }
+            ExprKind::Slice { prefix, range: bounds } => {
+                todo.push((*prefix, range));
+                if let Bounds::Dynamic(r) = bounds {
+                    let range = matches!(r, DynamicRange::Attribute { .. });
+                    todo.extend(ends(r).into_iter().map(|x| (x, range)));
+                }
+            }
+            ExprKind::Field { prefix: x, .. } | ExprKind::Convert(x) | ExprKind::Qualify(x) => {
+                todo.push((*x, range));
+            }
+            ExprKind::Attribute { prefix, argument, .. } => {
+                todo.push((*prefix, true));
+                todo.extend(argument.map(|x| (x, false)));
+            }
+            ExprKind::Call(c) => {
+                assert!(matches!(c.callee, Callee::Operation(_)), "a subtype calls a subprogram");
+                todo.extend(c.arguments.iter().flatten().map(|x| (*x, false)));
+            }
+            other => panic!("a subtype reads {other:?}"),
+        }
+    }
+}
+
+/// The statements of a callee.
+fn body_of(s: &Subprogram) -> &[StmtId] {
+    match &s.body {
+        Body::Statements(list) => list,
+        _ => &[],
+    }
+}
+
+/// Each callee stands after those it calls, unless they call each other.
+fn check_calls(u: &Unit) {
+    let id = |c: &Call| match c.callee {
+        Callee::Subprogram(s) => Some(s.index()),
+        _ => None,
+    };
+    let of_expr: Vec<Option<usize>> = (u.exprs.iter())
+        .map(|x| match &x.kind {
+            ExprKind::Call(c) => id(c),
+            _ => None,
+        })
+        .collect();
+    assert!(of_expr.iter().flatten().all(|c| *c < u.subprograms.len()));
+    // The expressions of a body stand between those of its statements.
+    let mut calls = vec![HashSet::new(); u.subprograms.len()];
+    for (s, calls) in u.subprograms.iter().zip(&mut calls) {
+        let mut todo: Vec<StmtId> = body_of(s).to_vec();
+        let mut exprs: Vec<ExprId> = Vec::new();
+        while let Some(s) = todo.pop() {
+            match &u.stmts[s.index()].kind {
+                StmtKind::If { branches, otherwise } => {
+                    exprs.extend(branches.iter().map(|b| b.condition));
+                    todo.extend(branches.iter().flat_map(|b| &b.body).chain(otherwise));
+                }
+                StmtKind::Case { selector, alternatives, .. } => {
+                    exprs.push(*selector);
+                    todo.extend(alternatives.iter().flat_map(|a| &a.body));
+                }
+                StmtKind::Loop { body, .. } => todo.extend(body),
+                StmtKind::Return { value } => exprs.extend(value),
+                StmtKind::VariableAssign { value, .. } => exprs.push(*value),
+                StmtKind::Call(c) => {
+                    calls.extend(id(c));
+                    exprs.extend(c.arguments.iter().flatten());
+                }
+                _ => {}
+            }
+        }
+        while let Some(x) = exprs.pop() {
+            calls.extend(of_expr[x.index()]);
+            match &u.exprs[x.index()].kind {
+                ExprKind::Call(c) => exprs.extend(c.arguments.iter().flatten()),
+                ExprKind::Convert(x) | ExprKind::Qualify(x) => exprs.push(*x),
+                _ => {}
+            }
+        }
+    }
+    for (i, list) in calls.iter().enumerate() {
+        for &c in list.iter().filter(|c| **c > i) {
+            let (mut met, mut todo) = (HashSet::from([c]), vec![c]);
+            while let Some(c) = todo.pop() {
+                todo.extend(calls[c].iter().copied().filter(|c| met.insert(*c)));
+            }
+            assert!(met.contains(&i), "callee {c} stands after its caller {i}");
+        }
+    }
+}
+
 /// Each next and exit statement is in as many loops as it names.
 fn check_exits(u: &Unit) {
     let mut todo: Vec<(StmtId, u32)> =
         u.processes.iter().flat_map(|p| p.body.iter().map(|s| (*s, 0))).collect();
+    todo.extend(u.subprograms.iter().flat_map(body_of).map(|s| (*s, 0)));
     while let Some((s, depth)) = todo.pop() {
         let mut within = |list: &[StmtId], depth| todo.extend(list.iter().map(|s| (*s, depth)));
         match &u.stmts[s.index()].kind {
@@ -834,7 +1135,7 @@ fn corpus_tops_have_designs() {
     let results = pool::map(&designs, |d| d.name.clone(), Reused::new, |r, design| {
         let s = r.load(&files_of(&design.files));
         let mut problems = Vec::new();
-        let mut counts = [0usize; 7];
+        let mut counts = [0usize; 8];
         let mut sum = 0;
         for (n, top) in design.tops.iter().enumerate() {
             let req = request(top, ArchDefault::LastInFileOrder);
@@ -854,12 +1155,12 @@ fn corpus_tops_have_designs() {
                 problems.push(format!("{name}: the JSON is not canonical"));
             }
             let text = dump::design(&report);
-            if !text.starts_with("downto-design 4\ntop: ")
-                || text.matches("not yet emitted: ").count() != 2 * report.design.units.len()
+            if !text.starts_with("downto-design 5\ntop: ")
+                || text.matches("not yet emitted: ").count() != report.design.units.len()
             {
                 problems.push(format!("{name}: {text}"));
             }
-            check_tables(&report.design);
+            check_report(&report, design.files.iter().map(|f| f.text.as_str()));
             let shown: HashSet<String> = facts(&report.design).into_iter().collect();
             let seen: HashSet<String> = dump::elab_facts(&elab)
                 .lines()
@@ -882,8 +1183,17 @@ fn corpus_tops_have_designs() {
             seen.retain(|s| !all.contains(s));
             shown.retain(|s| !before.contains(s));
             let object = |n: &str| {
-                let units = report.design.units.iter().flat_map(|u| &u.unit.objects);
-                units.into_iter().any(|o| o.name.as_str() == n)
+                let units = report.design.units.iter().map(|u| &u.unit);
+                units.into_iter().any(|u| {
+                    // The body of a callee is in no list of a process.
+                    let own = u.subprograms.iter().flat_map(|s| {
+                        let parameters = s.parameters.iter().map(|p| p.object);
+                        parameters.chain(s.locals.iter().copied())
+                    });
+                    let own: HashSet<ObjectId> = own.collect();
+                    let mut objects = (0..).map(ObjectId).zip(&u.objects);
+                    objects.any(|(i, o)| o.name.as_str() == n && !own.contains(&i))
+                })
             };
             for a in &seen {
                 let alias = a.split('"').skip(1).step_by(2).any(|n| !object(n));
@@ -914,6 +1224,7 @@ fn corpus_tops_have_designs() {
                 counts[3] += unit.unit.types.len();
                 counts[4] += unit.unit.unknowns.len();
                 counts[6] += unit.unit.stmts.len();
+                counts[7] += unit.unit.subprograms.len();
             }
             if own.len() > explained {
                 problems.push(format!("{name}: a warning is of no unknown"));
@@ -922,7 +1233,7 @@ fn corpus_tops_have_designs() {
         counts[5] = sum;
         (problems, counts)
     });
-    let mut total = [0usize; 7];
+    let mut total = [0usize; 8];
     let mut failures = Vec::new();
     for (problems, counts) in results {
         failures.extend(problems);
@@ -930,9 +1241,9 @@ fn corpus_tops_have_designs() {
             *t += c;
         }
     }
-    let [tops, generics, ports, types, unknowns, processes, statements] = total;
+    let [tops, generics, ports, types, unknowns, processes, statements, subprograms] = total;
     println!(
-        "design: {tops} tops, {generics} generics, {ports} ports, {types} types, {processes} processes, {statements} statements, {unknowns} unknowns"
+        "design: {tops} tops, {generics} generics, {ports} ports, {types} types, {processes} processes, {statements} statements, {subprograms} subprograms, {unknowns} unknowns"
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(tops > 400 && ports > 0 && generics > 0);
@@ -1136,7 +1447,7 @@ fn check_mutations(mutate: Mutate) {
                     Some((_, d)) => d.message.clone(),
                     None if !earlier.eq(&elab.diagnostics) => "other diagnostics than elab".to_owned(),
                     None => {
-                        let check = || check_tables(&report.design);
+                        let check = || check_report(&report, [text]);
                         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)) {
                             Ok(()) => continue,
                             Err(e) => format!(
@@ -1175,7 +1486,7 @@ fn a_design_is_typed_data() {
     let top = &design.units[design.top.unwrap().index()];
     let unit = &top.unit;
     assert_eq!(unit.entity.as_str(), "top");
-    assert!(!unit.is_complete() && unit.pending.contains(&Part::Subprograms));
+    assert!(!unit.is_complete() && unit.pending.contains(&Part::Attributes));
     let GenericKind::Constant(n) = unit.generics[0].kind else {
         panic!("a constant");
     };
@@ -1420,7 +1731,7 @@ begin
 end architecture;\n";
     let s = session(&[("t.vhd", "work", &text)]);
     let report = s.design(&ElabRequest::new("work", "top")).unwrap();
-    check_tables(&report.design);
+    check_report(&report, [text.as_str()]);
     let codes: Vec<&str> = report.diagnostics.iter().map(|(_, d)| d.code).collect();
     assert_eq!(codes, [code::UNKNOWN, code::UNKNOWN], "{:?}", report.diagnostics);
     let top = &report.design.units[report.design.top.unwrap().index()];

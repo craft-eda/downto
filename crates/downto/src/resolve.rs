@@ -91,7 +91,8 @@ pub(crate) use walk::predefined_attribute;
 pub use walk::{alias_attribute_specs_query, resolve_body_query, resolve_unit_query};
 
 use crate::base::Name;
-use crate::hir::{BodyId, ExprId, RegionId, StmtId};
+use crate::db::Db;
+use crate::hir::{Body, BodyId, ExprId, ItemTree, RegionId, StmtId};
 use crate::index::UnitSource;
 use std::sync::Arc;
 
@@ -158,6 +159,30 @@ impl Arena {
             Self::Unit(u) => u,
             Self::Body(b) => b.unit(),
         }
+    }
+}
+
+/// The declarations of an arena, shared with the database: one tree can be
+/// asked for once for each of its declarations.
+pub enum Tree {
+    Unit(Arc<ItemTree>),
+    Body(Arc<Body>),
+}
+
+impl std::ops::Deref for Tree {
+    type Target = ItemTree;
+    fn deref(&self) -> &ItemTree {
+        match self {
+            Self::Unit(t) => t,
+            Self::Body(b) => &b.locals,
+        }
+    }
+}
+
+pub fn arena_tree(db: &dyn Db, arena: Arena) -> Tree {
+    match arena {
+        Arena::Unit(u) => Tree::Unit(crate::hir::item_tree(db, u)),
+        Arena::Body(b) => Tree::Body(crate::hir::body(db, b)),
     }
 }
 
