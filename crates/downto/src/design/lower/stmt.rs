@@ -1,6 +1,7 @@
 //! Sequential statements (LRM 10). A stack of its own holds the statements
 //! around the one being lowered, so the native stack does not grow with the
 //! nesting.
+use super::actual::Named;
 use super::process::Assigned;
 use super::subprogram::Returns;
 use super::*;
@@ -1096,7 +1097,12 @@ impl<'a> Build<'a> {
                 dimension,
                 reverse,
             } => Bounds::Dynamic(DynamicRange::Attribute {
-                prefix: self.actual(prefix, None, None, &format!("the array that gives {what}"))?,
+                prefix: {
+                    let what = format!("the array that gives {what}");
+                    let expr = self.actual(prefix, None, None, &what)?;
+                    let ty = self.exprs[expr.index()].ty;
+                    self.through_access(Named { expr, ty }).expr
+                },
                 dimension,
                 reverse,
             }),

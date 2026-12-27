@@ -111,7 +111,7 @@ struct Due {
 
 /// A block, process or callee that is being lowered.
 pub(super) struct Context<'a> {
-    scope: Scope,
+    pub scope: Scope,
     region: RegionId,
     /// The body of a process or callee.
     arena: Option<Arena>,
@@ -170,8 +170,8 @@ type Specs = FastMap<(Arc<[RegionSeg]>, Option<Name>), Vec<(DeclId, u32)>>;
 /// Why something of an uninstantiated package is not lowered.
 pub(super) const UNINSTANTIATED: &str = "is of an uninstantiated package, which is not lowered";
 
-/// Where a subprogram is declared, seen from what is being lowered.
-enum Declared {
+/// Where a subprogram or type is declared, seen from what is being lowered.
+pub(super) enum Declared {
     Library,
     At(usize),
     /// In another design entity, or in a body that is not being lowered.
@@ -357,7 +357,16 @@ impl<'a> Build<'a> {
         }
     }
 
-    fn declared_at(&self, k: &DeclKey) -> Declared {
+    /// The block, process or callee around what is being lowered that
+    /// elaborates the declaration `k`, itself or in a package instance.
+    pub(super) fn elaborated_in(&self, k: &DeclKey) -> Option<Scope> {
+        match self.declared_at(k) {
+            Declared::At(i) => Some(self.contexts[i].scope),
+            Declared::Library | Declared::Elsewhere => None,
+        }
+    }
+
+    pub(super) fn declared_at(&self, k: &DeclKey) -> Declared {
         let mut outer = k;
         while let Some(i) = &outer.instance {
             match &i.container {
@@ -1155,7 +1164,12 @@ impl<'a> Build<'a> {
                 Some((_, s)) => Ok(s.clone()),
                 None => p.sub.clone(),
             };
+            let dynamic = match &sub {
+                Ok(s) if !is_evaluated(s) => self.dynamic(&p.key, p.written, &what, span)?,
+                _ => None,
+            };
             let ty = match (sub, self.indication(&p.key)) {
+                (Ok(_), _) if let Some(t) = dynamic => t,
                 (Ok(s), Some(d)) => {
                     let mut holder = Holder::new(&what, span);
                     holder.free = true;
@@ -1247,7 +1261,10 @@ impl<'a> Build<'a> {
         let (Known::Known(t), Some(c)) = (of, &constraint) else {
             return Ok(Some(of));
         };
-        let part = self.apart(t, first.types);
+        let Some(part) = self.apart(t, first.types) else {
+            self.undo(&first);
+            return Ok(None);
+        };
         self.drop_types(&first);
         match self.constrained(arena, part, c, key.name.as_str(), span)? {
             Some(t) => Ok(Some(Known::Known(t))),
@@ -1258,26 +1275,79 @@ impl<'a> Build<'a> {
         }
     }
 
-    /// The entry `t` with those after the first `from` that it is made of.
-    fn apart(&self, t: TypeId, from: usize) -> Part {
+    /// The entry `t` with those after the first `from` that it is made of;
+    /// none where one is an access type that cannot be made again.
+    fn apart(&self, t: TypeId, from: usize) -> Option<Part> {
         if t.index() < from {
-            return Part::Entry(t);
+            return Some(Part::Entry(t));
         }
         let ty = self.types[t.index()].clone();
-        let parts = parts_of(&ty.kind).map(|t| self.apart(t, from)).collect();
-        Part::New(ty, parts)
+        if let TypeKind::Access { .. } = ty.kind {
+            return self
+                .accesses
+                .recipe(t)
+                .cloned()
+                .map(|r| Part::Access(Box::new(r)));
+        }
+        let parts = parts_of(&ty.kind).map(|t| self.apart(t, from));
+        let parts = parts.collect::<Option<_>>()?;
+        Some(Part::New(ty, parts))
     }
 
     /// The entry of `part`, after those it is made of.
-    fn put(&mut self, part: Part) -> TypeId {
+    fn put(&mut self, part: Part, what: &str, span: SpanId) -> R<TypeId> {
         match part {
-            Part::Entry(t) => t,
+            Part::Entry(t) => Ok(t),
             Part::New(mut ty, parts) => {
-                let parts: Vec<_> = parts.into_iter().map(|p| self.put(p)).collect();
+                let parts = parts.into_iter().map(|p| self.put(p, what, span));
+                let parts = parts.collect::<R<Vec<_>>>()?;
                 put_parts(&mut ty.kind, &parts);
-                self.intern(ty)
+                Ok(self.intern(ty))
+            }
+            Part::Access(r) => {
+                let t = self.within(r.scope, |b| b.shown(&r.sub, &r.subtype, what, span))?;
+                match t {
+                    Known::Known(t) => Ok(t),
+                    Known::Unknown(_) => broken(format!("{what} loses an access type")),
+                }
             }
         }
+    }
+
+    /// The access subtype `part` with the constraint `c`, which is that of the
+    /// designated subtype (LRM 5.4.1).
+    fn constrained_access(
+        &mut self,
+        arena: Arena,
+        part: Part,
+        c: &hir::Constraint,
+        name: &str,
+        span: SpanId,
+    ) -> R<Option<TypeId>> {
+        let before = self.mark();
+        let whole = self.put(part, name, span)?;
+        let base = self.types[whole.index()].base;
+        let TypeKind::Access {
+            designated: Known::Known(t),
+        } = self.types[whole.index()].kind
+        else {
+            return Ok(None);
+        };
+        let Some(part) = self.apart(t, before.types) else {
+            return Ok(None);
+        };
+        self.drop_types(&before);
+        let name = format!("{name}.all");
+        let designated = self.constrained(arena, part, c, &name, span)?;
+        Ok(designated.map(|t| {
+            self.intern(Type {
+                base,
+                mark: None,
+                kind: TypeKind::Access {
+                    designated: Known::Known(t),
+                },
+            })
+        }))
     }
 
     /// The type `part` with the constraint `c` (LRM 6.3), or None where a bound
@@ -1293,6 +1363,10 @@ impl<'a> Build<'a> {
     ) -> R<Option<TypeId>> {
         let mut moving = false;
         let (mut ty, mut parts) = match part {
+            Part::Access(_) => return self.constrained_access(arena, part, c, name, span),
+            Part::Entry(t) if matches!(self.types[t.index()].kind, TypeKind::Access { .. }) => {
+                return self.constrained_access(arena, part, c, name, span);
+            }
             Part::New(ty, parts) => (ty, parts),
             Part::Entry(t) => {
                 let ty = self.types[t.index()].clone();
@@ -1365,7 +1439,7 @@ impl<'a> Build<'a> {
             }
             _ => return Ok(None),
         }
-        let t = self.put(Part::New(ty, parts));
+        let t = self.put(Part::New(ty, parts), name, span)?;
         if moving {
             self.moving.insert(t);
         }
@@ -1509,7 +1583,7 @@ impl<'a> Build<'a> {
     pub(super) fn local_alias(&mut self, key: &DeclKey, x: Hir) -> R<()> {
         self.dynamics.remove(key);
         let ev = self.replay()?.ev(key.arena);
-        let known = ev.indication(x).is_ok();
+        let known = ev.indication(x).is_ok_and(|s| is_evaluated(&s));
         ev.take_issues();
         if known || !matches!(self.decl_type(key), DeclTy::Alias(AliasTy::Object(_))) {
             return Ok(());
@@ -1526,7 +1600,7 @@ impl<'a> Build<'a> {
     pub(super) fn local_subtype(&mut self, key: &DeclKey, x: Hir) -> R<()> {
         self.dynamics.remove(key);
         let ev = self.replay()?.ev(key.arena);
-        let known = matches!(ev.decl_value(key), DeclVal::Subtype(Ok(_)));
+        let known = matches!(ev.decl_value(key), DeclVal::Subtype(Ok(s)) if is_evaluated(&s));
         ev.take_issues();
         if known {
             return Ok(());
@@ -1542,7 +1616,9 @@ impl<'a> Build<'a> {
         let old = if last { self.types.pop() } else { None };
         let t = match old {
             Some(ty) => {
-                self.interned.remove(&ty);
+                unlist(&mut self.interned, ty.clone(), self.types.len());
+                self.accesses
+                    .forget(self.types.len(), std::slice::from_ref(&ty));
                 self.differ.clear();
                 let mark = Some(self.declaration(key)?);
                 self.intern(Type { mark, ..ty })
@@ -1557,6 +1633,10 @@ impl<'a> Build<'a> {
     /// bounds are expressions is that of the declaration that has them, and
     /// open here, also in the elements.
     pub(super) fn opened(&mut self, t: TypeId) -> Type {
+        // The index ranges of a designated subtype are not those of a value.
+        if let TypeKind::Access { .. } = self.types[t.index()].kind {
+            return self.types[t.index()].clone();
+        }
         let mut ty = self.unbounded(t);
         if self.moving.contains(&t) {
             let parts = match &mut ty.kind {
@@ -1646,6 +1726,8 @@ impl<'a> Build<'a> {
                 let sub = ev.name_sub(*prefix);
                 ev.take_issues();
                 match sub {
+                    // What an access value designates has the index range.
+                    Ok(Some(Sub::Other(_))) => return Ok(Ok(false)),
                     Ok(Some(s)) => return Ok(Ok(closed(&s))),
                     _ => parts.push(*prefix),
                 }
@@ -1781,10 +1863,12 @@ enum Part {
     Entry(TypeId),
     /// With the parts that [`parts_of`] lists.
     New(Type, Vec<Part>),
+    /// An access subtype, whose designated subtype can lead back to it.
+    Access(Box<super::access::Recipe>),
 }
 
 /// The index subtypes and the element subtypes of an array or record type.
-fn parts_of(kind: &TypeKind) -> impl Iterator<Item = TypeId> {
+pub(super) fn parts_of(kind: &TypeKind) -> impl Iterator<Item = TypeId> {
     let (indexes, element, fields): (&[_], _, &[_]) = match kind {
         TypeKind::Array { indexes, element } => (indexes, Some(*element), &[]),
         TypeKind::Record { fields } => (&[], None, fields),
@@ -1796,7 +1880,7 @@ fn parts_of(kind: &TypeKind) -> impl Iterator<Item = TypeId> {
 }
 
 /// Give `kind` the `parts` in the order of [`parts_of`].
-fn put_parts(kind: &mut TypeKind, parts: &[TypeId]) {
+pub(super) fn put_parts(kind: &mut TypeKind, parts: &[TypeId]) {
     match kind {
         TypeKind::Array { indexes, element } => {
             for (i, t) in indexes.iter_mut().zip(parts) {

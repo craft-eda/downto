@@ -92,6 +92,8 @@ enum Task {
     Sliced(Frame, Pick),
     /// The alias of the name before it.
     View(Frame, DeclKey),
+    /// The object that the access value before it designates.
+    Dereference(Frame),
     Call(Frame, Box<Called>),
     Convert(Frame, Box<(Sub, Subtype)>),
     Qualify(Frame, Box<(Sub, Subtype)>),
@@ -446,11 +448,14 @@ impl<'a> Build<'a> {
             }
             Task::Sliced(f, pick) => {
                 let range = match pick {
-                    Pick::Attribute(dimension, reverse) => DynamicRange::Attribute {
-                        prefix: self.operand(t)?.expr,
-                        dimension,
-                        reverse,
-                    },
+                    Pick::Attribute(dimension, reverse) => {
+                        let of = self.operand(t)?;
+                        DynamicRange::Attribute {
+                            prefix: self.through_access(of).expr,
+                            dimension,
+                            reverse,
+                        }
+                    }
                     Pick::Range(direction) => {
                         let right = self.operand(t)?.expr;
                         DynamicRange::Bounds {
@@ -490,6 +495,17 @@ impl<'a> Build<'a> {
                 t.done.push(n);
                 Ok(())
             }
+            Task::Dereference(f) => {
+                let n = self.operand(t)?;
+                match (self.dereference(n, f.span), n.ty) {
+                    (Some(n), _) => t.done.push(n),
+                    (None, Known::Unknown(u)) => self.give_up(t, f, u),
+                    (None, Known::Known(_)) => {
+                        return broken(format!("{} dereferences no access value", t.what));
+                    }
+                }
+                Ok(())
+            }
             Task::Call(f, c) => self.called(t, f, *c),
             Task::Convert(f, m) => {
                 let n = self.operand(t)?;
@@ -524,6 +540,8 @@ impl<'a> Build<'a> {
                     false => None,
                 };
                 let prefix = self.operand(t)?;
+                // The prefix is the object an access value designates (LRM 8.6).
+                let prefix = self.through_access(prefix);
                 // One with the value of a composite signal has its subtype.
                 let composite = matches!(
                     self.definition(&ty),
@@ -762,8 +780,15 @@ impl<'a> Build<'a> {
             (HirExpr::Aggregate(list), _) => {
                 return self.aggregate(t, f, (arena, x), &list, ty, hint, tries);
             }
-            (HirExpr::Allocator(_) | HirExpr::Literal(hir::Literal::Null), _)
-            | (_, Via::Dereference) => {
+            (HirExpr::Literal(hir::Literal::Null), _) => match self.first(&ty, t.what, span)? {
+                Known::Unknown(u) => self.give_up(t, f, u),
+                ty => self.done(t, ty, ExprKind::Value(Value::Null), span),
+            },
+            (HirExpr::Selected { prefix, .. }, Via::Dereference) => {
+                t.todo.push(Task::Dereference(f));
+                t.todo.push(inner(arena, prefix, None, tries));
+            }
+            (HirExpr::Allocator(_), _) => {
                 let gap = Gap::Unsupported("reads or makes an access value, which is not lowered");
                 self.stop(t, f, gap);
             }
@@ -841,6 +866,7 @@ impl<'a> Build<'a> {
             };
             let s = match (&s, &first) {
                 (Sub::Scalar(a), Sub::Scalar(b)) if a.range == b.range => None,
+                (Sub::Other(_), _) => None,
                 _ => Some(constrained(&s, &v)),
             };
             match value(&v) {
@@ -1009,8 +1035,12 @@ impl<'a> Build<'a> {
             return;
         }
         self.differ.clear();
+        self.accesses.forget(
+            before.types,
+            self.types.get(before.types..).unwrap_or_default(),
+        );
         for t in self.types.drain(before.types..) {
-            self.interned.remove(&t);
+            unlist(&mut self.interned, t, before.types);
         }
         for k in self.kept.drain(before.subtypes..) {
             self.subtypes.remove(&k);
@@ -1033,7 +1063,8 @@ impl<'a> Build<'a> {
         if t.index() >= before.types && t.index() + 1 == self.types.len() {
             self.differ.clear();
             if let Some(old) = self.types.pop() {
-                self.interned.remove(&old);
+                self.accesses.forget(t.index(), std::slice::from_ref(&old));
+                unlist(&mut self.interned, old, t.index());
             }
             while self.log.len() > before.log
                 && let Some(Logged::Mark(k)) = self.log.last()
@@ -1267,10 +1298,12 @@ impl<'a> Build<'a> {
 
     /// The part `l` of the name before it.
     fn link(&mut self, t: &mut Tree<'_>, f: Frame, arena: Arena, l: Hir, tries: u8) -> R<()> {
-        let prefix = match t.done.last() {
-            Some(n) => n.ty,
-            None => return broken(format!("{} is a part of nothing", t.what)),
+        let Some(prefix) = t.done.pop() else {
+            return broken(format!("{} is a part of nothing", t.what));
         };
+        let prefix = self.through_access(prefix);
+        t.done.push(prefix);
+        let prefix = prefix.ty;
         let Known::Known(p) = prefix else {
             let Known::Unknown(u) = prefix else {
                 return Ok(());
@@ -1362,9 +1395,11 @@ impl<'a> Build<'a> {
                 // as a bound or as the range.
                 let runs = match bounds {
                     Ok(()) => false,
-                    Err(Stop::NotStatic(Why::Attribute | Why::Unsupported | Why::Subprogram)) => {
-                        self.running
-                    }
+                    // The range of what an access value designates is that of an
+                    // object that only the run has.
+                    Err(Stop::NotStatic(
+                        Why::Attribute | Why::Unsupported | Why::Subprogram | Why::Object,
+                    )) => self.running,
                     Err(Stop::NotStatic(Why::Typing)) => self.is_inside(),
                     Err(stop) => self.no_value(stop).is_some(),
                 };
@@ -1396,19 +1431,71 @@ impl<'a> Build<'a> {
         }
     }
 
+    /// The object or value that the name `x` starts from, and the names of the
+    /// parts of it and of the objects that access values designate, the
+    /// innermost name first.
+    pub(super) fn steps(&mut self, arena: Arena, x: Hir) -> R<(Hir, Vec<Hir>)> {
+        let ev = self.replay()?.ev(arena);
+        let (mut root, mut links) = ev.parts(x);
+        while ev.seen_via(root) == Some(Via::Dereference)
+            && let HirExpr::Selected { prefix, .. } = ev.expr_of(root)
+        {
+            let (inner, mut before) = ev.parts(prefix);
+            before.push(root);
+            before.append(&mut links);
+            (root, links) = (inner, before);
+        }
+        Ok((root, links))
+    }
+
+    /// The subtype of the object that the prefix of the name `l` stands for,
+    /// `sub` being that of the prefix: what an access value designates (LRM
+    /// 8.1) has the designated subtype, also where nothing else is known.
+    pub(super) fn prefix_sub(
+        &mut self,
+        arena: Arena,
+        l: Hir,
+        sub: Result<Option<Sub>, Stop>,
+    ) -> R<Result<Option<Sub>, Stop>> {
+        let sub = match sub {
+            Ok(Some(s @ (Sub::Array(_) | Sub::Record(_)))) => return Ok(Ok(Some(s))),
+            sub => sub,
+        };
+        let ev = self.replay()?.ev(arena);
+        let (HirExpr::Selected { prefix, .. } | HirExpr::Apply { prefix, .. }) = ev.expr_of(l)
+        else {
+            return Ok(sub);
+        };
+        let Some(ty) = ev.seen_type(prefix) else {
+            return Ok(sub);
+        };
+        if !matches!(self.definition(&ty), Some(ty::TypeKind::Access { .. })) {
+            return Ok(sub);
+        }
+        let s = match sub {
+            Ok(Some(s @ Sub::Other(_))) => s,
+            _ => Sub::opaque(ty),
+        };
+        Ok(self.sub_through(arena, s)?.map(Some))
+    }
+
     /// The subtype of the object that the name `x` denotes, also of an
     /// element whose index has no value; none for what names no object.
     pub(super) fn object_sub(&mut self, arena: Arena, x: Hir) -> R<Result<Option<Sub>, Stop>> {
-        let ev = self.replay()?.ev(arena);
-        let (root, links) = ev.parts(x);
-        let mut sub = ev.actual_sub(root);
+        let (root, links) = self.steps(arena, x)?;
+        let mut sub = self.replay()?.ev(arena).actual_sub(root);
         for l in links {
-            let whole = match sub {
-                Ok(Some(s)) => s,
-                _ => break,
-            };
+            sub = self.prefix_sub(arena, l, sub)?;
             let ev = self.replay()?.ev(arena);
             let via = ev.seen_via(l);
+            if via == Some(Via::Dereference) {
+                continue;
+            }
+            let whole = match sub {
+                Ok(Some(s)) => s,
+                // The parts after it can lead through an access value.
+                _ => continue,
+            };
             let args = match ev.expr_of(l) {
                 HirExpr::Apply { args, .. } => args,
                 _ => Vec::new(),
@@ -2193,7 +2280,7 @@ impl<'a> Build<'a> {
                     Pick::Expr => Choice::Expr(next()?.expr),
                     Pick::Attribute(dimension, reverse) => {
                         Choice::Dynamic(DynamicRange::Attribute {
-                            prefix: next()?.expr,
+                            prefix: self.through_access(next()?).expr,
                             dimension,
                             reverse,
                         })

@@ -5,6 +5,12 @@ resolver = "3"
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
+# With several codegen units, code added to one stage changes which functions
+# are inlined in the others, by up to 0.7 % of their instructions. One unit keeps
+# the cost of a stage its own, and takes about 1.5 % fewer in each.
+[profile.release]
+codegen-units = 1
+
 # The standard library sources are decoded and hashed at startup; keep that
 # fast in debug builds, which the tests use.
 [profile.dev.package.downto-stdlib]

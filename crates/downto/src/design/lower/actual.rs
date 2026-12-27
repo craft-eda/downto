@@ -8,6 +8,7 @@ use crate::hir::{Actual as HirActual, Assoc, Expr as HirExpr, StmtKind};
 use crate::infer::Via;
 
 /// A name of an object being lowered, from the inside out.
+#[derive(Clone, Copy)]
 pub(super) struct Named {
     pub expr: ExprId,
     /// The subtype of the object it denotes so far.
@@ -875,6 +876,12 @@ impl Build<'_> {
         });
         match (known, ty) {
             (Ok((v, s)), Some(t)) => {
+                // A constraint of the context is one on the object that an
+                // access value designates.
+                let s = match s {
+                    Sub::Other(_) => Sub::opaque(t.clone()),
+                    s => s,
+                };
                 let mut holder = Holder::new(what, span);
                 holder.gap = Gap::Unsupported(NO_ELEMENT);
                 let ty = self.subtype(&s, &Subtype::of(t), &mut holder)?;

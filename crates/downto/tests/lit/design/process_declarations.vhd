@@ -22,11 +22,11 @@
 -- CHECK-NEXT: type 14: text = std.textio.text file of type 13
 -- CHECK-NEXT: type 15: std.standard.string array (type 0 range 1 to 7) of type 12
 -- CHECK-NEXT: type 16: std.standard.file_open_kind enumeration (read_mode, write_mode, append_mode) range read_mode to append_mode
--- CHECK-NEXT: type 17: std.standard.bit_vector array (type 2 range 3 downto 2) of type 1
--- CHECK-NEXT: type 18: std.standard.bit_vector array (type 2 range 1 downto 0) of type 1
--- CHECK-NEXT: type 19: boolean = std.standard.boolean enumeration (false, true) range false to true
--- CHECK-NEXT: type 20: std.standard.boolean enumeration (false, true) range false to true
--- CHECK-NEXT: unknown 0: the subtype of variable l: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the subtype of variable l is of an access type, which is not lowered (in work.top(rtl))
+-- CHECK-NEXT: type 17: line = std.textio.line access type 13
+-- CHECK-NEXT: type 18: std.standard.bit_vector array (type 2 range 3 downto 2) of type 1
+-- CHECK-NEXT: type 19: std.standard.bit_vector array (type 2 range 1 downto 0) of type 1
+-- CHECK-NEXT: type 20: boolean = std.standard.boolean enumeration (false, true) range false to true
+-- CHECK-NEXT: type 21: std.standard.boolean enumeration (false, true) range false to true
 -- CHECK-NEXT: generic width : type 0 = 4 at
 -- CHECK-NEXT: port clk : in type 1, unresolved at
 -- CHECK-NEXT: port d : in type 3, unresolved at
@@ -44,15 +44,14 @@
 -- CHECK-NEXT: variable later : type 4 = seen at
 -- CHECK-NEXT: file log : type 14, open "log.txt" (1 to 7) in write_mode at
 -- CHECK-NEXT: file other : type 14 at
--- CHECK-NEXT: variable l : unknown 0 at
--- CHECK-NEXT: plain(0) := d(3 downto 2) as type 18(1)
+-- CHECK-NEXT: variable l : type 17 at
+-- CHECK-NEXT: plain(0) := d(3 downto 2) as type 19(1)
 -- CHECK-NEXT: count := both.at
 -- CHECK-NEXT: both.at := later
 -- CHECK-NEXT: process in block 0: process at
--- CHECK-NEXT: variable count : type 19 at
--- CHECK-NEXT: count := (not count) : type 20
+-- CHECK-NEXT: variable count : type 20 at
+-- CHECK-NEXT: count := (not count) : type 21
 -- CHECK-NEXT: wait
--- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0600]: the subtype of variable l is of an access type, which is not lowered (in work.top(rtl))
 -- FILE: t.vhd
 use std.textio.all;
 entity top is

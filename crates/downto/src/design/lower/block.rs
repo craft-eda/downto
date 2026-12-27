@@ -504,6 +504,16 @@ impl<'a> Build<'a> {
         sub: Result<&Sub, Stop>,
         span: SpanId,
     ) -> R<Known<TypeId>> {
+        if let Ok(s) = sub
+            && !is_evaluated(s)
+        {
+            let (source, d) = self.declaration_of(&key.uninstantiated())?;
+            if let Some(DeclData::Object { subtype, .. }) = source.data().get(d.0 as usize)
+                && let Some(t) = self.dynamic(key, *subtype, what, span)?
+            {
+                return Ok(t);
+            }
+        }
         match (sub, self.indication(key)) {
             (Ok(s), Some(d)) => {
                 let mut holder = self.holder(key, what, span);
@@ -607,7 +617,13 @@ impl<'a> Build<'a> {
                 found.unwrap_or(Err(Stop::NotStatic(Why::Instance)))
             }
         };
-        if let Err(stop) = v
+        let stop = match &v {
+            Err(stop) => Some(*stop),
+            // The object it designates is of the evaluation alone.
+            Ok(v) if value(v).is_none() => Some(Stop::NotStatic(Why::Object)),
+            Ok(_) => None,
+        };
+        if let Some(stop) = stop
             && self.reads(key, x, stop)?
         {
             let at = self.at_expr(key.arena, x, span);

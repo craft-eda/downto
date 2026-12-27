@@ -489,6 +489,7 @@ impl<'a> Ev<'a> {
         self.env = env;
         self.types.clear();
         self.recent.clear();
+        self.run.designated.clear();
     }
 
     /// The context of `arena`, built once per evaluator.
@@ -1327,9 +1328,7 @@ impl<'a> Ev<'a> {
                 let at = *element;
                 let element = match self.indication(at) {
                     Err(Stop::NotStatic(_)) if self.shape => match &td.kind {
-                        TypeKind::Array { element, .. } => {
-                            Sub::Other(Arc::new(element.base.clone()))
-                        }
+                        TypeKind::Array { element, .. } => Sub::opaque(element.base.clone()),
                         _ => return Err(Stop::NotStatic(Why::Typing)),
                     },
                     s => s?,
@@ -1384,7 +1383,7 @@ impl<'a> Ev<'a> {
                     levels,
                 })))
             }
-            _ => Ok(Sub::Other(Arc::new(ty))),
+            _ => Ok(Sub::opaque(ty)),
         }
     }
 
@@ -1911,7 +1910,7 @@ impl<'a> Ev<'a> {
         Ok(())
     }
 
-    fn constrain(&mut self, base: Sub, c: &Constraint) -> R<Sub> {
+    pub(super) fn constrain(&mut self, base: Sub, c: &Constraint) -> R<Sub> {
         match (base, c) {
             (Sub::Scalar(s), Constraint::Range(r)) => {
                 let (range, _) = self.range(*r)?;
@@ -1941,7 +1940,7 @@ impl<'a> Ev<'a> {
                 if let Some(el) = element {
                     a.element = match self.constrain(a.element.clone(), el) {
                         Err(Stop::NotStatic(_)) if self.shape => {
-                            Sub::Other(Arc::new(a.element.ty().clone()))
+                            Sub::opaque(a.element.ty().clone())
                         }
                         s => s?,
                     };
@@ -1962,7 +1961,7 @@ impl<'a> Ev<'a> {
                 r.name = None;
                 Ok(Sub::Record(Arc::new(r)))
             }
-            (s @ Sub::Other(_), _) => Ok(s),
+            (Sub::Other(o), c) => Ok(Sub::Other(self.constrain_access(o, c))),
             _ => Err(Stop::NotStatic(Why::Typing)),
         }
     }
@@ -3457,8 +3456,8 @@ impl<'a> Ev<'a> {
             return self.designated_subtype(prefix, &v);
         }
         let s = self.prefix_sub_of(p)?;
-        if let Sub::Other(ty) = &s
-            && self.class_of(ty) == Some(ty::Class::Access)
+        if let Sub::Other(o) = &s
+            && self.class_of(&o.ty) == Some(ty::Class::Access)
         {
             let v = self.expr_in(p, None)?;
             return self.designated_subtype(p, &v);

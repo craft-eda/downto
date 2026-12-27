@@ -9,12 +9,13 @@
 use super::direct::Ev;
 use super::ops::{Fault, code};
 use super::store::{Bad, HEAP, scalars};
-use super::subtype::Sub;
+use super::subtype::{Opaque, Sub};
 use super::value::Value;
 use super::{Loc, Severity, Stop, Why};
-use crate::hir::{DeclData, Expr, ExprId, TypeDef as HirTypeDef};
+use crate::hir::{Constraint, DeclData, Expr, ExprId, TypeDef as HirTypeDef};
+use crate::infer::Via;
 use crate::resolve::DeclKey;
-use crate::ty::{self, Class, Ty, TypeKind};
+use crate::ty::{self, Class, DeclTy, Overload, Ty, TypeKind};
 use std::sync::Arc;
 
 type R<T> = Result<T, Stop>;
@@ -81,15 +82,17 @@ impl Ev<'_> {
     }
 
     /// The designated subtype of the access type `ty` (LRM 5.4.1).
-    pub(super) fn designated_sub(&mut self, ty: &Ty) -> R<Sub> {
-        if let Some(s) = self.run.designated.get(ty) {
+    pub(crate) fn designated_sub(&mut self, ty: &Ty) -> R<Sub> {
+        // The declaration of a package is another type in each instance.
+        let key = (self.inst.cur, ty.clone());
+        if let Some(s) = self.run.designated.get(&key) {
             return s.clone();
         }
         let s = self.compute_designated(ty);
         // The designated subtype of a type declared in a body may depend
         // on the call that elaborated it.
         if matches!(ty, Ty::Decl(k) if matches!(k.arena, crate::resolve::Arena::Unit(_))) {
-            self.run.designated.insert(ty.clone(), s.clone());
+            self.run.designated.insert(key, s.clone());
         }
         s
     }
@@ -124,6 +127,73 @@ impl Ev<'_> {
             return Err(Stop::NotStatic(Why::Typing));
         };
         self.within(k.arena, |ev| ev.indication(x))
+    }
+
+    /// The access subtype `o` with the constraint `c`, which applies to the
+    /// designated subtype (LRM 5.4.1). A fault in it is not reported, and one
+    /// that calls a function is not evaluated but in a call that the design
+    /// stage follows: no other rule reads it here.
+    pub(super) fn constrain_access(&mut self, o: Arc<Opaque>, c: &Constraint) -> Arc<Opaque> {
+        if self.class_of(&o.ty) != Some(Class::Access) {
+            return o;
+        }
+        let designated = if !self.views && self.calls(c) {
+            Err(Stop::NotStatic(Why::Unsupported))
+        } else {
+            let (issues, global) = (self.issues.len(), self.global);
+            let early = self.early.take();
+            let whole = match &o.designated {
+                Some(s) => s.clone(),
+                None => self.designated_sub(&o.ty),
+            };
+            let s = whole.and_then(|s| self.constrain(s, c));
+            self.issues.truncate(issues);
+            (self.global, self.early) = (global, early);
+            s
+        };
+        Arc::new(Opaque {
+            ty: o.ty.clone(),
+            designated: Some(designated),
+        })
+    }
+
+    /// Whether the constraint `c` calls a declared subprogram or reads an
+    /// external name.
+    fn calls(&mut self, c: &Constraint) -> bool {
+        fn ranges(c: &Constraint, out: &mut Vec<ExprId>) {
+            let mut todo = vec![c];
+            while let Some(c) = todo.pop() {
+                match c {
+                    Constraint::Range(x) => out.push(*x),
+                    Constraint::Array { index, element } => {
+                        out.extend(index.iter().flatten());
+                        todo.extend(element.as_deref());
+                    }
+                    Constraint::Record(list) => {
+                        todo.extend(list.iter().filter_map(|f| f.1.as_ref()));
+                    }
+                }
+            }
+        }
+        let mut todo = Vec::new();
+        ranges(c, &mut todo);
+        while let Some(x) = todo.pop() {
+            let e = self.expr(x);
+            if let Expr::Subtype(s) = &e {
+                s.constraint.iter().for_each(|c| ranges(c, &mut todo));
+            }
+            let called = match self.via_ref(x) {
+                Some(Via::Overload(Overload::Decl(k))) => {
+                    !matches!(ty::decl_type(self.db, self.project, k), DeclTy::Literal(_))
+                }
+                _ => false,
+            };
+            if called || matches!(e, Expr::External { .. } | Expr::Allocator(_)) {
+                return true;
+            }
+            crate::hir::expr_children(&e, &mut todo);
+        }
+        false
     }
 
     /// The subtype indication of the access type declaration `k`.
@@ -202,7 +272,7 @@ impl Ev<'_> {
     /// The default value of an object of an access, file or protected
     /// subtype: null for an access type (LRM 6.4.2.4); objects of the
     /// other two are created where they are declared.
-    pub(super) fn opaque_default(&mut self, ty: &Arc<Ty>) -> R<Value> {
+    pub(super) fn opaque_default(&mut self, ty: &Ty) -> R<Value> {
         match self.class_of(ty) {
             Some(Class::Access) => Ok(Value::Access(None)),
             Some(Class::Protected) => Err(Stop::NotStatic(Why::Protected)),

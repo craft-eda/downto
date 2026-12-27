@@ -548,7 +548,7 @@ fn packages<'a>(texts: impl IntoIterator<Item = &'a str>) -> (HashSet<String>, H
 /// What holds of the tables of every design: each reference is to an entry
 /// that is there, and before the entry that names it where the model says
 /// so; each place is named; a declaration, subtype and unit is listed once.
-fn check_tables(design: &Design) {
+pub(crate) fn check_tables(design: &Design) {
     // One that is not given all it needs, or something its instance can
     // declare, is of one instance (DS-2).
     let shared = design.units.iter().filter(|u| {
@@ -635,6 +635,13 @@ fn check_unit(d: &DesignUnit) {
                 ends(r).iter().for_each(|x| used[x.index()] += 1);
             }
             TypeKind::Record { fields } => assert!(fields.iter().all(|f| f.ty.index() < i)),
+            // The one entry that may come later (DS-16).
+            TypeKind::Access { designated } => {
+                known(designated);
+                if designated.known().is_some_and(|t| moving.contains(&t.index())) {
+                    moving.insert(i);
+                }
+            }
             _ => {}
         }
     }
@@ -760,7 +767,9 @@ fn check_unit(d: &DesignUnit) {
                     ends(r).iter().for_each(&mut operand);
                 }
             }
-            ExprKind::Field { prefix, .. } | ExprKind::Convert(prefix) => operand(prefix),
+            ExprKind::Field { prefix, .. }
+            | ExprKind::Convert(prefix)
+            | ExprKind::Dereference(prefix) => operand(prefix),
             ExprKind::Qualify(x) => operand(x),
             ExprKind::Attribute { prefix, argument, .. } => {
                 operand(prefix);
