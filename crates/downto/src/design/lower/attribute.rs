@@ -246,7 +246,7 @@ impl Build<'_> {
         };
         let mut holder = Holder::new(&what, span);
         let known = match s.value.as_ref().unwrap_or(&Err(Stop::Failed)) {
-            Ok(v) => value(v).map(|w| (v, w)).ok_or(Stop::Failed),
+            Ok(v) => value_of_constant(v).map(|w| (v, w)).ok_or(Stop::Failed),
             Err(stop) => Err(*stop),
         };
         match known {

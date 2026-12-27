@@ -1,6 +1,7 @@
 //! Evaluated subtypes: the ranges and index ranges of the subtypes that
 //! static evaluation computes (LRM 5.2, 5.3.2), beside the values they
 //! constrain.
+use super::Stop;
 use super::value::{Bounds, Dir, Packing, Real, Value};
 use crate::base::{FastMap, FastSet};
 use crate::ty::Ty;
@@ -154,7 +155,17 @@ pub enum Sub {
     Record(Arc<RecordSub>),
     /// An access, file or protected subtype: static evaluation produces
     /// no values of these types.
-    Other(Arc<Ty>),
+    Other(Arc<Opaque>),
+}
+
+/// An access, file or protected subtype.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Opaque {
+    pub ty: Ty,
+    /// The designated subtype with the constraint of an access subtype that
+    /// has one, or why it is not evaluated (LRM 5.4.1). No error is reported
+    /// for it.
+    pub designated: Option<Result<Sub, Stop>>,
 }
 
 /// The pairs of composite subtypes that a walk over two subtypes side by side
@@ -323,6 +334,14 @@ impl Sub {
         Sizes::default().of(self)
     }
 
+    /// An access, file or protected subtype without a constraint.
+    pub fn opaque(ty: Ty) -> Self {
+        Sub::Other(Arc::new(Opaque {
+            ty,
+            designated: None,
+        }))
+    }
+
     /// A scalar subtype.
     pub fn of_scalar(s: Scalar) -> Self {
         Sub::Scalar(Arc::new(s))
@@ -333,7 +352,7 @@ impl Sub {
             Sub::Scalar(s) => &s.ty,
             Sub::Array(a) => &a.ty,
             Sub::Record(r) => &r.ty,
-            Sub::Other(t) => t,
+            Sub::Other(o) => &o.ty,
         }
     }
 

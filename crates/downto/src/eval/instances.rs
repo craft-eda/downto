@@ -647,7 +647,8 @@ pub(crate) fn by_uninstantiated(
         at = match (&k.instance, own.arena) {
             (Some(i), _) => match &i.container {
                 Container::Decl(c) => Some(c.clone()),
-                Container::Unit(_) => None,
+                // A generic package given for an instance, which is an error.
+                Container::Unit(u) => return super::packages::generic_unit(db, project, *u),
             },
             (None, Arena::Unit(u)) => return super::packages::generic_unit(db, project, u),
             (None, Arena::Body(_)) if lowered(own.arena) => None,

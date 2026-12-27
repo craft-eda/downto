@@ -22,6 +22,7 @@ macro_rules! modules {
 }
 
 modules!(
+    access_design = "access_design.rs",
     attribute_subtypes = "attribute_subtypes.rs",
     binding = "binding.rs",
     cli = "cli.rs",

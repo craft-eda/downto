@@ -633,17 +633,16 @@ impl Build<'_> {
     pub(super) fn target_sub(&mut self, x: Hir) -> R<Option<Sub>> {
         let arena = self.statement_arena();
         let mut sub = self.object_sub(arena, x)?;
-        let ev = self.replay()?.ev(arena);
         if sub.is_err() {
-            let (root, links) = ev.parts(x);
-            sub = ev.actual_sub(root);
+            let (root, links) = self.steps(arena, x)?;
+            sub = self.replay()?.ev(arena).actual_sub(root);
             for l in links {
-                let Ok(Some(whole)) = &sub else {
-                    break;
-                };
-                sub = match (ev.seen_via(l), whole) {
-                    (Some(Via::Index), Sub::Array(a)) => Ok(Some(a.element.clone())),
-                    (Some(Via::Element(n)), Sub::Record(r)) => {
+                sub = self.prefix_sub(arena, l, sub)?;
+                let via = self.replay()?.ev(arena).seen_via(l);
+                sub = match (via, &sub) {
+                    (Some(Via::Dereference), _) => continue,
+                    (Some(Via::Index), Ok(Some(Sub::Array(a)))) => Ok(Some(a.element.clone())),
+                    (Some(Via::Element(n)), Ok(Some(Sub::Record(r)))) => {
                         Ok(r.field(&n).map(|i| r.fields[i].1.clone()))
                     }
                     // A slice whose bounds have no value.
@@ -651,7 +650,7 @@ impl Build<'_> {
                 };
             }
         }
-        ev.take_issues();
+        self.replay()?.ev(arena).take_issues();
         Ok(sub.ok().flatten())
     }
 

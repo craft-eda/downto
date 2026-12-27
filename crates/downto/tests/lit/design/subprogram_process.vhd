@@ -18,18 +18,14 @@
 -- CHECK-NEXT: type 10: std.standard.string array (type 3 range <>) of type 4
 -- CHECK-NEXT: type 11: std.standard.integer range -2147483648 to 2147483647
 -- CHECK-NEXT: type 12: boolean = std.standard.boolean enumeration (false, true) range false to true
--- CHECK-NEXT: type 13: std.standard.string array (type 3 range 1 to 6) of type 4
--- CHECK-NEXT: type 14: std.standard.string array (type 3 range 1 to 11) of type 4
--- CHECK-NEXT: type 15: std.standard.severity_level enumeration (note, warning, error, failure) range note to failure
--- CHECK-NEXT: type 16: std.textio.side enumeration (right, left) range right to left
--- CHECK-NEXT: type 17: std.standard.integer range 0 to 2147483647
--- CHECK-NEXT: type 18: side = std.textio.side enumeration (right, left) range right to left
--- CHECK-NEXT: type 19: width = std.standard.integer range 0 to 2147483647
--- CHECK-NEXT: unknown 0: the subtype of variable l: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the subtype of variable l is of an access type, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: unknown 1: the subtype of variable l: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the subtype of variable l is of an access type, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: unknown 2: the subtype of parameter l: unsupported, DT0600 at <std>/textio.vhd:{{[0-9.]+}}: the subtype of parameter l is of an access type, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: unknown 3: the subtype of parameter l: unsupported, DT0600 at <std>/textio.vhd:{{[0-9.]+}}: the subtype of parameter l is of an access type, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: unknown 4: the subtype of parameter l: unsupported, DT0600 at <std>/textio.vhd:{{[0-9.]+}}: the subtype of parameter l is of an access type, which is not lowered (in work.top(rtl))
+-- CHECK-NEXT: type 13: line = std.textio.line access type 5
+-- CHECK-NEXT: type 14: std.standard.string array (type 3 range 1 to 6) of type 4
+-- CHECK-NEXT: type 15: std.standard.string array (type 3 range 1 to 11) of type 4
+-- CHECK-NEXT: type 16: std.standard.severity_level enumeration (note, warning, error, failure) range note to failure
+-- CHECK-NEXT: type 17: std.textio.side enumeration (right, left) range right to left
+-- CHECK-NEXT: type 18: std.standard.integer range 0 to 2147483647
+-- CHECK-NEXT: type 19: side = std.textio.side enumeration (right, left) range right to left
+-- CHECK-NEXT: type 20: width = std.standard.integer range 0 to 2147483647
 -- CHECK-NEXT: port clk : in type 0, unresolved at
 -- CHECK-NEXT: port v : in type 2, unresolved at
 -- CHECK-NEXT: signal total : type 1, unresolved at
@@ -51,35 +47,35 @@
 -- CHECK-NEXT: exit 0 when (seen = 8) : type 8
 -- CHECK-NEXT: null
 -- CHECK-NEXT: subprogram 1: procedure std.textio.write[std.textio.line, std.standard.string, std.textio.side, std.standard.integer] at
--- CHECK-NEXT: parameter l : variable inout unknown 2 at
+-- CHECK-NEXT: parameter l : variable inout type 13 at
 -- CHECK-NEXT: parameter value : constant in type 7 at
--- CHECK-NEXT: parameter justified : constant in type 18 at
--- CHECK-NEXT: parameter field : constant in type 19 at
+-- CHECK-NEXT: parameter justified : constant in type 19 at
+-- CHECK-NEXT: parameter field : constant in type 20 at
 -- CHECK-NEXT: foreign "downto:intrinsic std.textio.write [line, string, side, width]"
 -- CHECK-NEXT: subprogram 2: procedure std.textio.writeline[std.textio.text, std.textio.line] at
 -- CHECK-NEXT: parameter f : file type 6 at
--- CHECK-NEXT: parameter l : variable inout unknown 3 at
+-- CHECK-NEXT: parameter l : variable inout type 13 at
 -- CHECK-NEXT: foreign "downto:intrinsic std.textio.writeline [text, line]"
 -- CHECK-NEXT: subprogram 3: procedure work.top(rtl).watch.note[std.standard.string, std.textio.text, std.standard.boolean] in process 0 at
 -- CHECK-NEXT: parameter what : constant in type 7 at
 -- CHECK-NEXT: parameter f : file type 6 at
 -- CHECK-NEXT: parameter once : constant in type 12 at
--- CHECK-NEXT: variable l : unknown 0 at
--- CHECK-NEXT: constant prefix : type 14 = ("note: " (1 to 6) & what) at
+-- CHECK-NEXT: variable l : type 13 at
+-- CHECK-NEXT: constant prefix : type 15 = ("note: " (1 to 6) & what) at
 -- CHECK-NEXT: assert (not once) : type 8 report prefix severity note
 -- CHECK-NEXT: call subprogram 1(l, what, right, 0)
 -- CHECK-NEXT: call subprogram 2(f, l)
 -- CHECK-NEXT: subprogram 4: procedure std.textio.write[std.textio.line, std.standard.string, std.textio.side, std.standard.integer] at
--- CHECK-NEXT: parameter l : variable inout unknown 4 at
+-- CHECK-NEXT: parameter l : variable inout type 13 at
 -- CHECK-NEXT: parameter value : constant in type 5 at
--- CHECK-NEXT: parameter justified : constant in type 18 at
--- CHECK-NEXT: parameter field : constant in type 19 at
+-- CHECK-NEXT: parameter justified : constant in type 19 at
+-- CHECK-NEXT: parameter field : constant in type 20 at
 -- CHECK-NEXT: foreign "downto:intrinsic std.textio.write [line, string, side, width]"
 -- CHECK-NEXT: subprogram 5: procedure work.top(rtl).watch.note[std.standard.string, std.textio.text, std.standard.boolean] in process 0 at
 -- CHECK-NEXT: parameter what : constant in type 5 at
 -- CHECK-NEXT: parameter f : file type 6 at
 -- CHECK-NEXT: parameter once : constant in type 12 at
--- CHECK-NEXT: variable l : unknown 1 at
+-- CHECK-NEXT: variable l : type 13 at
 -- CHECK-NEXT: constant prefix : type 5 = ("note: " (1 to 6) & what) at
 -- CHECK-NEXT: assert (not once) : type 8 report prefix severity note
 -- CHECK-NEXT: call subprogram 4(l, what, right, 0)
@@ -88,9 +84,6 @@
 -- CHECK-NEXT: parameter x : constant in type 1 at
 -- CHECK-NEXT: constant half : type 1 = 4 at
 -- CHECK-NEXT: return value minimum(x, 4) : type 11
--- CHECK: <std>/textio.vhd:{{[0-9.]+}}: warning[DT0600]: the subtype of parameter l is of an access type, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: <std>/textio.vhd:{{[0-9.]+}}: warning[DT0600]: the subtype of parameter l is of an access type, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the subtype of variable l is of an access type, which is not lowered (in work.top(rtl))
 -- FILE: t.vhd
 use std.textio.all;
 entity top is

@@ -1,7 +1,7 @@
 -- What is not lowered of subprograms is unknown, with the reason: the callee of
--- an instance of a generic subprogram, that of a method, that of a subprogram a
--- generic denotes that is declared around the instance, and what is done with
--- access values in a body (DS-12). The rest of the body is there.
+-- an instance of a generic subprogram, that of a method, and that of a
+-- subprogram a generic denotes that is declared around the instance (DS-12).
+-- The rest of the body is there, and so is what it does with access values.
 -- RUN: downto design --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: unit 0: work.leaf(rtl)
 -- CHECK: type 0: integer = std.standard.integer range -2147483648 to 2147483647
@@ -15,12 +15,10 @@
 -- CHECK: type 0: integer = std.standard.integer range -2147483648 to 2147483647
 -- CHECK-NEXT: type 1: bank = work.store.bank protected
 -- CHECK-NEXT: type 2: std.standard.integer range -2147483648 to 2147483647
--- CHECK-NEXT: type 3: std.standard.boolean enumeration (false, true) range false to true
+-- CHECK-NEXT: type 3: cell = work.store.cell access type 0
+-- CHECK-NEXT: type 4: std.standard.boolean enumeration (false, true) range false to true
 -- CHECK-NEXT: unknown 0: subprogram larger_integer: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: subprogram larger_integer is an instance of a generic subprogram, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: unknown 1: the subtype of variable c: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the subtype of variable c is of an access type, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: unknown 2: the subtype of parameter c: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the subtype of parameter c is of an access type, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: unknown 3: a part of a condition of the if statement: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: a part of a condition of the if statement reads or makes an access value, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: unknown 4: subprogram put: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: subprogram put is a method of a protected type, which is not lowered (in work.top(rtl))
+-- CHECK-NEXT: unknown 1: subprogram put: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: subprogram put is a method of a protected type, which is not lowered (in work.top(rtl))
 -- CHECK-NEXT: port i : in type 0, unresolved at
 -- CHECK-NEXT: port o : out type 0, unresolved at
 -- CHECK-NEXT: shared variable b : type 1 at
@@ -31,23 +29,20 @@
 -- CHECK-NEXT: process in block 0: assignment on i at
 -- CHECK-NEXT: q <= unknown 0(i, 3) : type 0
 -- CHECK-NEXT: process in block 0: process on list i at
--- CHECK-NEXT: variable c : unknown 1 at
+-- CHECK-NEXT: variable c : type 3 at
 -- CHECK-NEXT: call subprogram 0(c)
 -- CHECK-NEXT: call subprogram 1(b, i)
 -- CHECK-NEXT: subprogram 0: procedure work.store.drop[work.store.cell] at
--- CHECK-NEXT: parameter c : variable inout unknown 2 at
--- CHECK-NEXT: if (c /= unknown 3) : type 3
+-- CHECK-NEXT: parameter c : variable inout type 3 at
+-- CHECK-NEXT: if (c /= null) : type 4
 -- CHECK-NEXT: call deallocate(c)
 -- CHECK-NEXT: subprogram 1: procedure work.store.fill[work.store.bank, std.standard.integer] at
 -- CHECK-NEXT: parameter b : variable inout type 1 at
 -- CHECK-NEXT: parameter x : constant in type 0 at
--- CHECK-NEXT: call b.unknown 4(x)
--- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0600]: the subtype of parameter c is of an access type, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a part of a condition of the if statement reads or makes an access value, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: subprogram put is a method of a protected type, which is not lowered (in work.top(rtl))
+-- CHECK-NEXT: call b.unknown 1(x)
+-- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0600]: subprogram put is a method of a protected type, which is not lowered (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: subprogram local is declared around an instance of the design entity, which is not followed (in work.leaf(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: subprogram larger_integer is an instance of a generic subprogram, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the subtype of variable c is of an access type, which is not lowered (in work.top(rtl))
 -- FILE: t.vhd
 package store is
   type cell is access integer;

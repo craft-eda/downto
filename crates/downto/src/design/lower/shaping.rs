@@ -286,7 +286,9 @@ fn constraint_parts(c: &hir::Constraint, out: &mut Vec<Hir>) {
 /// elements.
 fn type_parts(t: &hir::TypeDef, out: &mut Vec<Hir>) {
     match t {
-        hir::TypeDef::Range(x) | hir::TypeDef::Physical(x) => out.push(*x),
+        hir::TypeDef::Range(x) | hir::TypeDef::Physical(x) | hir::TypeDef::Access(x) => {
+            out.push(*x);
+        }
         hir::TypeDef::Array { indices, element } => {
             for i in indices {
                 if let hir::Index::Constrained(x) = i {
