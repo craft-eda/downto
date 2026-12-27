@@ -902,7 +902,7 @@ fn expression(ty: Ty, depth: usize, rng: &mut Rng) -> String {
             _ => format!("({x} {word} {y})"),
         },
         Ty::Vector => match rng.below(12) {
-            10 => "(r(0) & r(-1))".into(),
+            10 => "four'(r(0) & r(-1))".into(),
             11 => format!("std_logic_vector({})", expression(Ty::Signed, depth - 1, rng)),
             0 => format!("(not {x})"),
             1 => format!("({x} {word} {l})"),
@@ -929,7 +929,7 @@ fn expression(ty: Ty, depth: usize, rng: &mut Rng) -> String {
             1 => format!("({x} + {number})"),
             2 => format!("signed({vector})"),
             3 => format!("resize(g({k} downto 0), 4)"),
-            4 => format!("resize({x}, 3) & {l}"),
+            4 => format!("(resize({x}, 3) & {l})"),
             5 => format!("to_signed({number}, 4)"),
             6 => format!("({x} {word} {y})"),
             _ => format!("({x} + {y})"),
