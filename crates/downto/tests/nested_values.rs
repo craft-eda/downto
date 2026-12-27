@@ -1,6 +1,6 @@
 //! Random generic packages in each other, in an entity that is instantiated
 //! twice, with the values and bounds of each instance (LRM 1076-2008 4.9,
-//! 6.5.6.2, 14.4.2.9).
+//! 6.5.7.2, 14.4.2.9).
 //!
 //! A source is made as a tree of declarations. A small interpreter elaborates
 //! the tree: an instance starts from what was visible where its uninstantiated
@@ -182,7 +182,7 @@ impl Maker {
                     own.subs.push((name, width, array));
                 }
                 6 if place == Place::Function => {
-                    // A generate parameter has no alias (LRM 6.6.2).
+                    // A generate parameter has no alias (LRM 6.6.1).
                     let of = self.rng.of(&sc.ints).clone();
                     if of == "z" {
                         continue;

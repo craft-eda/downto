@@ -259,7 +259,7 @@ fn bounds(u: &Unit, o: ObjectId) -> Option<(i64, i64)> {
     Some((range.left, range.right))
 }
 
-/// What is not the value or bound that the generic maps give (LRM 6.5.6.2).
+/// What is not the value or bound that the generic maps give (LRM 6.5.7.2).
 /// `n1` is the actual of the first package, `n2` is 1000 more, and `c1` and
 /// `c2` are one more than those.
 fn inexact(u: &Unit, deepest: usize) -> Vec<String> {
