@@ -307,6 +307,9 @@ fn elab_run(text: &str) -> Option<(ElabRequest, Intrinsics, Vec<String>)> {
             }
             "--max-depth" => req.max_depth = words.next()?.parse().ok()?,
             "--max-instances" => req.max_instances = words.next()?.parse().ok()?,
+            // An option of the session, not of the request: both modes run
+            // without the limit.
+            "--max-work" => drop(words.next()?),
             "--arch=last" => req.arch_default = ArchDefault::LastInFileOrder,
             "--no-intrinsics" => intrinsics = Intrinsics::Off,
             "--strict" | "2>&1" => {}

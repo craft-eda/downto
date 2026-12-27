@@ -101,6 +101,10 @@ pub struct Project {
     /// otherwise.
     #[returns(copy)]
     pub max_nesting: u32,
+    /// The most units of work one elaboration may take, if the host bounds it
+    /// ([`crate::api::Session::set_max_work`]).
+    #[returns(copy)]
+    pub max_work: Option<u64>,
 }
 
 /// The default of [`Project::max_nesting`]. Walking a subtype or a value

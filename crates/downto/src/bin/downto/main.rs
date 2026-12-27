@@ -601,7 +601,7 @@ enum Report {
 
 /// `downto elab|design [--std=bundled|none] --top LIB.UNIT[(ARCH)]
 /// [-g NAME=VALUE]... [--format=FORMAT] [--arch=sole|last] [--max-depth N]
-/// [--max-instances N] [--no-intrinsics] [--strict] [--] [LIB=]PATH...`,
+/// [--max-instances N] [--max-work N] [--no-intrinsics] [--strict] [--] [LIB=]PATH...`,
 /// FORMAT being text or facts for `elab`, and text or json for `design`.
 fn elab(args: &[OsString], design: bool) -> Result<ExitCode, String> {
     let mut std = api::StdLibraries::Bundled;
@@ -611,6 +611,7 @@ fn elab(args: &[OsString], design: bool) -> Result<ExitCode, String> {
     let mut arch_default = api::ArchDefault::Sole;
     let mut max_depth = None;
     let mut max_instances = None;
+    let mut max_work = None;
     let mut intrinsics = api::Intrinsics::On;
     let mut strict = false;
     let mut files: Vec<(String, PathBuf)> = Vec::new();
@@ -671,6 +672,8 @@ fn elab(args: &[OsString], design: bool) -> Result<ExitCode, String> {
             max_depth = Some(n.parse().map_err(|_| format!("--max-depth {n}"))?);
         } else if let Some(n) = value_of(text, "--max-instances", &mut args)? {
             max_instances = Some(n.parse().map_err(|_| format!("--max-instances {n}"))?);
+        } else if let Some(n) = value_of(text, "--max-work", &mut args)? {
+            max_work = Some(n.parse().map_err(|_| format!("--max-work {n}"))?);
         } else if options && text == Some("--no-intrinsics") {
             intrinsics = api::Intrinsics::Off;
         } else if text == Some("--strict") {
@@ -715,6 +718,7 @@ fn elab(args: &[OsString], design: bool) -> Result<ExitCode, String> {
     session.set_std(std);
     session.set_strict(strict);
     session.set_intrinsics(intrinsics);
+    session.set_max_work(max_work);
     add_files(&mut session, files)?;
     let (text, diagnostics) = if design {
         let report = session.design(&req)?;
@@ -761,9 +765,11 @@ const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>
        downto exprs [--std=bundled|none] [--unit LIB.NAME] [--strict] [--] [LIB=]PATH...
        downto eval [--std=bundled|none] [--unit LIB.NAME] [--no-intrinsics] [--file NAME=PATH]... [--strict] [--] [LIB=]PATH...
        downto elab [--std=bundled|none] --top LIB.UNIT[(ARCH)] [-g NAME=VALUE]... [--format=text|facts]
-                   [--arch=sole|last] [--max-depth N] [--max-instances N] [--no-intrinsics] [--strict] [--] [LIB=]PATH...
+                   [--arch=sole|last] [--max-depth N] [--max-instances N] [--max-work N] [--no-intrinsics]
+                   [--strict] [--] [LIB=]PATH...
        downto design [--std=bundled|none] --top LIB.UNIT[(ARCH)] [-g NAME=VALUE]... [--format=text|json]
-                   [--arch=sole|last] [--max-depth N] [--max-instances N] [--no-intrinsics] [--strict] [--] [LIB=]PATH...
+                   [--arch=sole|last] [--max-depth N] [--max-instances N] [--max-work N] [--no-intrinsics]
+                   [--strict] [--] [LIB=]PATH...
        downto static [--std=bundled|none] [--unit LIB.NAME] [--strict] [--] [LIB=]PATH...
        downto lsp [--std=bundled|none] [--assume-lib LIB]... [--strict] [--] [LIB=]PATH...";
 

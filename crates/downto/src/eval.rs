@@ -61,7 +61,7 @@ pub(crate) use direct::{Cx, Ev, arena_names_query, generated_processes_query};
 pub(crate) use env::NEVER_GIVE_UP;
 pub(crate) use env::{
     Contexts, Env, ExtBind, ExtKey, ExtMap, ExtWhat, GenChoice, HomeName, LibValues, Library,
-    Local, LocalObjects, Need, NeedKind, Part, Target, fill, left_to_elaboration,
+    Local, LocalObjects, Meter, Need, NeedKind, Part, Target, fill, left_to_elaboration,
     needs_elaboration, needs_instance, waits_for_object,
 };
 pub(crate) use held::held_query;
