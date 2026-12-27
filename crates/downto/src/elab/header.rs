@@ -40,6 +40,7 @@ use super::block::{Generic, mode_word};
 use super::show::Show;
 use super::typed::{Names, Scope, SubActual, TypeActual, TypeScope};
 use super::{ElabIssue, code};
+use crate::base::FastSet;
 use crate::db::{Db, Project};
 use crate::eval::subtype::Pairs;
 use crate::eval::{Const, DeclVal, Ev, PackageActual, Severity, Stop, Sub, Why, fill};
@@ -50,6 +51,7 @@ use crate::hir::{
 use crate::index::UnitSource;
 use crate::ir::FastMap;
 use crate::resolve::{Arena, Container, DeclKey, Def, Res, Table};
+use crate::ty;
 use std::sync::Arc;
 
 type R<T> = Result<T, Stop>;
@@ -258,6 +260,27 @@ pub(super) fn names_no_formal(
     })
 }
 
+/// The names that several generic subprograms of `formals` share, as those of
+/// different profiles can (LRM 12.3).
+pub(super) fn shared_names(
+    db: &dyn Db,
+    formals: &[(DeclId, DeclKey)],
+) -> FastSet<crate::base::Name> {
+    let mut met = FastSet::default();
+    let mut out = FastSet::default();
+    for (_, k) in formals {
+        if !met.insert(&k.name)
+            && matches!(
+                ty::decl_kind(db, k),
+                Some(DeclKind::InterfaceSubprogram { .. })
+            )
+        {
+            out.insert(k.name.clone());
+        }
+    }
+    out
+}
+
 /// Whether every association of the map `map` that names one of the generic
 /// subprograms `same`, which have one designator, is known to be for one of
 /// them: typing chose it by the profile of the actual (LRM 12.5).
@@ -277,7 +300,8 @@ fn told(
 }
 
 /// The association of each formal with the map, by position or by name
-/// (LRM 6.5.7.1). A name shared by generic subprograms leaves them unknown. A fault in the map was reported by typing; a formal it
+/// (LRM 6.5.7.1). A name of `shared`, which generic subprograms have in common,
+/// leaves them unknown. A fault in the map was reported by typing; a formal it
 /// touches is left unknown. With `local`, the actuals of a binding
 /// indication: an actual that names one of `locals` as a whole is
 /// associated with that local, and any other is the whole actual, which
@@ -288,6 +312,7 @@ pub(super) fn associate(
     formals: &[(DeclId, DeclKey)],
     map: Option<&[Assoc]>,
     locals: Option<&[Local]>,
+    shared: &FastSet<crate::base::Name>,
 ) -> Vec<Slot> {
     let mut slots = vec![Slot::Open; formals.len()];
     let Some(map) = map else {
@@ -298,10 +323,6 @@ pub(super) fn associate(
         .enumerate()
         .map(|(i, (_, k))| (k, i))
         .collect();
-    let mut names: FastMap<&crate::base::Name, u32> = FastMap::default();
-    for (_, k) in formals {
-        *names.entry(&k.name).or_default() += 1;
-    }
     for (i, a) in map.iter().enumerate() {
         let (actual, inertial) = match a.actual {
             Actual::Expr(x) => (Some(x), false),
@@ -326,7 +347,7 @@ pub(super) fn associate(
             continue;
         };
         let name = &formals[j].1.name;
-        if a.formal.is_some() && whole && names.get(name).is_some_and(|n| *n > 1) {
+        if a.formal.is_some() && whole && shared.contains(name) {
             if actual.is_some() {
                 for (slot, (_, k)) in slots.iter_mut().zip(formals) {
                     if k.name == *name && matches!(slot, Slot::Open) {
@@ -540,8 +561,15 @@ pub(super) fn elaborate(
                     + port_map.map_or(0, <[Assoc]>::len),
             );
             (
-                associate(exprs, res, &generics, *generic_map, None),
-                associate(exprs, res, &ports, *port_map, None),
+                associate(
+                    exprs,
+                    res,
+                    &generics,
+                    *generic_map,
+                    None,
+                    &shared_names(db, &generics),
+                ),
+                associate(exprs, res, &ports, *port_map, None, &FastSet::default()),
             )
         }
         Actuals::Host(_) => (

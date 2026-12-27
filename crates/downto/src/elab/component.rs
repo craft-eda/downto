@@ -831,6 +831,7 @@ impl<'a> Elab<'a> {
             formals,
             Some(map),
             Some(locals),
+            &header::shared_names(self.db, formals),
         ))
     }
 
@@ -1541,25 +1542,19 @@ fn by_name(
     formals: &[(DeclId, DeclKey)],
     locals: &[Local],
 ) -> Vec<Slot> {
-    let named = |n: &Name| {
-        (0..locals.len())
-            .filter(|&i| locals[i].key.name == *n)
-            .collect()
-    };
+    let shared = header::shared_names(db, formals);
     let params = |k: &DeclKey| match ty::decl_type(db, project, k) {
         DeclTy::Subprogram(p) => Some(p.params.len()),
         _ => None,
     };
-    let mut names: FastMap<&Name, u32> = FastMap::default();
-    for (_, k) in formals {
-        *names.entry(&k.name).or_default() += 1;
-    }
     formals
         .iter()
         .map(|(_, k)| {
-            let mut found: Vec<usize> = named(&k.name);
-            let single = names.get(&k.name).is_none_or(|n| *n == 1);
-            if found.is_empty() || (single && found.len() == 1) {
+            let mut found: Vec<usize> = (0..locals.len())
+                .filter(|&i| locals[i].key.name == k.name)
+                .collect();
+            let single = !shared.contains(&k.name) && (found.len() < 2 || params(k).is_none());
+            if single || found.is_empty() {
                 return found.first().map_or(Slot::Open, |&i| Slot::Local(i));
             }
             let n = params(k);
