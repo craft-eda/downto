@@ -1610,21 +1610,33 @@ impl<'a> Build<'a> {
     /// The way to a declaration from its library: through the package
     /// instance it is seen through, if any, and then the regions around it.
     fn path(&mut self, k: &DeclKey) -> R<(Name, Vec<Segment>)> {
-        let ((library, mut path), from) = match (&k.instance, k.arena) {
-            (Some(i), _) => {
-                let mut outer = match &i.container {
-                    Container::Unit(u) => self.unit_path(*u)?,
-                    Container::Decl(c) => self.path(c)?,
-                };
-                let from = i.depth as usize;
-                if self.in_body(k, from) {
-                    outer.1.push(Segment::Body);
-                }
-                (outer, from)
+        // The instances around the declaration, innermost first. They nest as
+        // deep as the source does, so they are walked and not recursed into.
+        let mut within = vec![k];
+        let (library, mut path) = loop {
+            let k = within[within.len() - 1];
+            match (&k.instance, k.arena) {
+                (Some(i), _) => match &i.container {
+                    Container::Unit(u) => break self.unit_path(*u)?,
+                    Container::Decl(c) => within.push(c),
+                },
+                (None, Arena::Unit(u)) => break self.unit_path(u)?,
+                (None, Arena::Body(b)) => break self.body_path(b)?,
             }
-            (None, Arena::Unit(u)) => (self.unit_path(u)?, 0),
-            (None, Arena::Body(b)) => (self.body_path(b)?, 0),
         };
+        while let Some(k) = within.pop() {
+            self.steps_to(k, &mut path)?;
+        }
+        Ok((library, path))
+    }
+
+    /// The steps to a declaration from the package instance it is seen
+    /// through, or else from its unit or body.
+    fn steps_to(&mut self, k: &DeclKey, path: &mut Vec<Segment>) -> R<()> {
+        let from = k.instance.as_ref().map_or(0, |i| i.depth as usize);
+        if k.instance.is_some() && self.in_body(k, from) {
+            path.push(Segment::Body);
+        }
         // The regions around the declaration, then the declaration, each as
         // the uninstantiated package declares it.
         for (i, seg) in k.region.iter().enumerate().skip(from) {
@@ -1637,14 +1649,13 @@ impl<'a> Build<'a> {
                         which: which.clone(),
                         instance: None,
                     },
-                    &mut path,
+                    path,
                 )?,
-                RegionSeg::Ast(ast) => self.block_step(k.arena, *ast, &mut path)?,
+                RegionSeg::Ast(ast) => self.block_step(k.arena, *ast, path)?,
                 _ => return broken(format!("{} is local to a statement", k.name)),
             }
         }
-        self.step(&k.uninstantiated(), &mut path)?;
-        Ok((library, path))
+        self.step(&k.uninstantiated(), path)
     }
 
     /// The way to the process or subprogram with the body `b`, whose

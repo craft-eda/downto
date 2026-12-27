@@ -205,6 +205,8 @@ struct Render<'a> {
     names: FastMap<DeclKey, (String, String)>,
     /// The base type of each type printed, in words.
     bases: FastMap<DeclKey, String>,
+    /// Which subtypes are unconstrained, of those asked about.
+    unconstrained: super::element::Unconstrained,
     metrics: TypeMetrics,
 }
 
@@ -224,6 +226,7 @@ impl<'a> Render<'a> {
             text: unit.file.text(db),
             names: FastMap::default(),
             bases: FastMap::default(),
+            unconstrained: Default::default(),
             metrics: TypeMetrics::default(),
         }
     }
@@ -329,7 +332,8 @@ impl<'a> Render<'a> {
             mark: Some(k.clone()),
             ..Subtype::of(t.clone())
         };
-        if !super::unconstrained(&named, &mut |k| super::decl_type(db, project, k)) {
+        let known = &mut self.unconstrained;
+        if !super::unconstrained(&named, known, &mut |k| super::decl_type(db, project, k)) {
             out.push_str("'base");
         }
         self.bases.insert(k.clone(), out.clone());

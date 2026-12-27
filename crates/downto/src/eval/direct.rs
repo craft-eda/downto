@@ -29,6 +29,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod ahead;
 mod chain;
 mod names;
 
@@ -371,6 +372,9 @@ pub(crate) struct Ev<'a> {
     /// that waits for another part can be undone; in a block, since a
     /// package instance was last elaborated.
     pub(super) journal: Vec<u32>,
+    /// How many declarations of this arena are being evaluated, each read by
+    /// the one before it (`direct/ahead.rs`).
+    declaring: u32,
     /// The design unit whose arenas the evaluator reads one declaration at
     /// a time: that of an instantiation in a subprogram, which the
     /// evaluation of the arena that declares the subprogram may call.
@@ -443,6 +447,7 @@ impl<'a> Ev<'a> {
             alias_reads: Vec::new(),
             library: None,
             journal: Vec::new(),
+            declaring: 0,
             apart: None,
             early: None,
             given: Vec::new(),
@@ -985,6 +990,11 @@ impl<'a> Ev<'a> {
     /// The evaluated declaration `d` of this arena.
     pub(super) fn own_decl(&mut self, d: DeclId) -> DeclVal {
         let i = d.0 as usize;
+        if self.declaring >= ahead::DEEP
+            && matches!(&self.own, Own::Lazy(s) if matches!(s.get(i), Some(Slot::Todo)))
+        {
+            self.ahead(d);
+        }
         match &mut self.own {
             Own::Done(v) => return v.decls.get(i).cloned().unwrap_or(DeclVal::None),
             Own::Lazy(slots) => match slots.get(i) {
@@ -1008,7 +1018,9 @@ impl<'a> Ev<'a> {
         let scope = std::mem::replace(&mut self.inst.cur, self.inst.root);
         let run = self.run.enter_decl(d);
         let failures = self.issues.len();
+        self.declaring += 1;
         let v = kept(self.compute_decl(d));
+        self.declaring -= 1;
         // A read without a name of its own, as of the type of a value, is
         // reported at the declaration.
         if let Some(k) = self.early.take() {
@@ -1279,7 +1291,8 @@ impl<'a> Ev<'a> {
                         }
                     }
                 }
-                let element = match self.indication(*element) {
+                let at = *element;
+                let element = match self.indication(at) {
                     Err(Stop::NotStatic(_)) if self.shape => match &td.kind {
                         TypeKind::Array { element, .. } => {
                             Sub::Other(Arc::new(element.base.clone()))
@@ -1288,12 +1301,14 @@ impl<'a> Ev<'a> {
                     },
                     s => s?,
                 };
+                let levels = self.nested(at, &element)?;
                 Ok(Sub::Array(Arc::new(ArraySub {
                     name: None,
                     ty,
                     index,
                     bounds: constrained.then_some(bounds),
                     element,
+                    levels,
                 })))
             }
             (TypeKind::Record { .. }, HirTypeDef::Record) => {
@@ -1315,6 +1330,7 @@ impl<'a> Ev<'a> {
                     })
                     .unwrap_or_default();
                 let mut fields = Vec::new();
+                let mut levels = 1;
                 for f in entries {
                     let decl = self.cx.src.tree().decl(f).clone();
                     let (DeclKind::Field, Some(name)) = (&decl.kind, decl.name) else {
@@ -1324,16 +1340,38 @@ impl<'a> Ev<'a> {
                     else {
                         return Err(Stop::NotStatic(Why::Typing));
                     };
-                    fields.push((name, self.indication(subtype)?));
+                    let element = self.indication(subtype)?;
+                    levels = levels.max(self.nested(subtype, &element)?);
+                    fields.push((name, element));
                 }
                 Ok(Sub::Record(Arc::new(RecordSub {
                     name: None,
                     ty,
                     fields,
+                    levels,
                 })))
             }
             _ => Ok(Sub::Other(Arc::new(ty))),
         }
+    }
+
+    /// How many levels deep a composite type with elements of the subtype
+    /// `element`, written at `at`, nests. A type past the limit has no first
+    /// subtype, and so none of those made of it have one: every walk over a
+    /// subtype or value recurses at most as often as the limit says.
+    fn nested(&mut self, at: ExprId, element: &Sub) -> R<u32> {
+        let limit = self.project.max_nesting(self.db);
+        let levels = element.levels().saturating_add(1);
+        if levels > limit {
+            return self.limit(
+                at,
+                format!(
+                    "this type nests more than {limit} array and record types, so it and the \
+                     types made of it have no value"
+                ),
+            );
+        }
+        Ok(levels)
     }
 
     // ---------------------------------------------------------------
@@ -3132,6 +3170,7 @@ impl<'a> Ev<'a> {
                     name: r.name.clone(),
                     ty: r.ty.clone(),
                     fields: subs,
+                    levels: r.levels,
                 }));
                 Ok((Value::Record(Arc::new(out)), sub))
             }

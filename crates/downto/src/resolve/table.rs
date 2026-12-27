@@ -560,7 +560,7 @@ fn build(
         if list.is_empty() {
             continue;
         }
-        open.clear();
+        empty(&mut open, list.len());
         for &d in &list {
             let decl = tree.decl(d);
             let Some(name) = &decl.name else {
@@ -578,8 +578,8 @@ fn build(
                 _ => {}
             }
         }
-        counts.clear();
-        same.clear();
+        empty(&mut counts, list.len());
+        empty(&mut same, list.len());
         for &d in &list {
             home[d.0 as usize] = lookup;
             let Some(name) = &tree.decl(d).name else {
@@ -831,6 +831,17 @@ fn build(
         rt.aliases.sort_by_key(|(pos, _)| *pos);
     }
     t
+}
+
+/// Empty `map` for about `n` entries. Clearing a map costs its capacity, so
+/// one that a larger region filled is replaced: a design unit can have as many
+/// record types as declarations.
+fn empty<K, V>(map: &mut FastMap<K, V>, n: usize) {
+    if map.capacity() > 8 * n + 64 {
+        *map = FastMap::default();
+    } else {
+        map.clear();
+    }
 }
 
 /// Declarations of a region in entry order, interface lists flattened.

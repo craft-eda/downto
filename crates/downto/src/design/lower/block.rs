@@ -17,6 +17,8 @@ struct Declaring {
     package: Option<Package>,
     /// The package instance it is seen through.
     instance: Option<Arc<Instance>>,
+    /// How many package instances it lies in, each declared in the next.
+    depth: u32,
 }
 
 /// What an object of a package names as its package.
@@ -78,7 +80,9 @@ impl<'a> Build<'a> {
             next: 0,
             package: None,
             instance: None,
+            depth: 0,
         }];
+        let deepest = self.project.max_nesting(self.db);
         while let Some(top) = stack.last_mut() {
             let source = top.source.clone();
             let entry = source.tree().region(top.region).entries.get(top.next);
@@ -88,12 +92,14 @@ impl<'a> Build<'a> {
             };
             top.next += 1;
             let (package, instance) = (top.package.clone(), top.instance.clone());
+            let depth = top.depth;
             let inside = |region, package| Declaring {
                 source: source.clone(),
                 region,
                 next: 0,
                 package,
                 instance: instance.clone(),
+                depth,
             };
             let d = match entry.kind {
                 EntryKind::Decl(d) => d,
@@ -149,23 +155,31 @@ impl<'a> Build<'a> {
                     let within = inside(r, Some(Package::Declared(key)));
                     stack.push(within);
                 }
-                (DeclKind::PackageInstance, _) if self.instantiated == MAX_PACKAGES => {
+                (DeclKind::PackageInstance, _)
+                    if self.instantiated == MAX_PACKAGES || depth >= deepest =>
+                {
                     if self.regions[self.region.index()].undeclared.is_none() {
                         let span = self.span(&key);
-                        let what = format!(
-                            "what package instance {} and any after it declare",
-                            key.name
-                        );
-                        let gap = Gap::Unsupported(
-                            "is beyond the limit of 65536 package instances in a design unit",
-                        );
+                        let name = &key.name;
+                        let (what, why) = if depth >= deepest {
+                            (
+                                format!("what package instance {name} and any as deep declare"),
+                                "is beyond the limit on how deep package instances nest",
+                            )
+                        } else {
+                            (
+                                format!("what package instance {name} and any after it declare"),
+                                "is beyond the limit of 65536 package instances in a design unit",
+                            )
+                        };
+                        let gap = Gap::Unsupported(why);
                         let u = self.unknown(gap, what, span);
                         self.regions[self.region.index()].undeclared = Some(u);
                     }
                 }
                 (DeclKind::PackageInstance, _) => {
                     self.instantiated += 1;
-                    let parts = self.instance_parts(&key)?;
+                    let parts = self.instance_parts(&key, depth + 1)?;
                     // An instance that leads to another of its own package
                     // has no end; its values are not known (LRM 4.9).
                     let endless = parts.iter().any(|p| {
@@ -193,7 +207,7 @@ impl<'a> Build<'a> {
 
     /// The declaration and the body of the package instance `key`, the one
     /// to lower first last.
-    fn instance_parts(&mut self, key: &DeclKey) -> R<Vec<Declaring>> {
+    fn instance_parts(&mut self, key: &DeclKey, depth: u32) -> R<Vec<Declaring>> {
         let site = Container::Decl(key.clone());
         let types = ty::instance_types(self.db, self.project, site.clone());
         // An instantiation with an error names no package.
@@ -250,6 +264,7 @@ impl<'a> Build<'a> {
                     false => Package::Declared(key.clone()),
                 }),
                 instance: Some(shape.inst.clone()),
+                depth,
             });
         }
         Ok(parts)

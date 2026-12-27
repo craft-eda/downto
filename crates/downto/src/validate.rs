@@ -16,7 +16,7 @@
 //! interface declarations, and a default is evaluated only where the
 //! interface object is left unassociated (LRM 6.5.6.2, 6.5.6.3, 14.3.3.1,
 //! 14.6), which elaboration and calls decide.
-use crate::base::{Diagnostic, Span};
+use crate::base::{Diagnostic, FastMap, Span};
 use crate::db::{Db, Origin, Project};
 use crate::eval::{
     self, ArenaValues, Const, DeclVal, Ev, Kind, Stop, Sub, Value, Why, arena_values,
@@ -259,6 +259,8 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                 let (file, ast, key) = crate::infer::split(arena);
                 let effects_of: BTreeMap<DeclId, &Arc<[eval::Effect]>> =
                     values.effects.iter().map(|(d, l)| (*d, l)).collect();
+                let shape_of: FastMap<DeclId, &Sub> =
+                    values.shapes.iter().map(|(d, s)| (*d, s)).collect();
                 let table = resolve::table_query(db, file, ast, key);
                 for (i, v) in values.decls.iter().enumerate() {
                     let Some(k) = table.key(DeclId(i as u32)) else {
@@ -304,11 +306,7 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                                     // The index ranges, when only the
                                     // element subtype is unknown.
                                     let d = DeclId(i as u32);
-                                    let shape = values
-                                        .shapes
-                                        .iter()
-                                        .find(|(x, _)| *x == d)
-                                        .and_then(|(_, s)| printer.sub(s));
+                                    let shape = shape_of.get(&d).and_then(|s| printer.sub(s));
                                     match shape {
                                         Some(text) => format!("{kind} {p} = {text}"),
                                         None => format!("{kind} {p} : deferred ({})", w.word()),
