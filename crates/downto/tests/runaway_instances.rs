@@ -39,6 +39,8 @@ struct Item {
     items: Vec<usize>,
     /// What the name in the declaration of the others denotes.
     names: Option<usize>,
+    /// The name it is written with, where that is not left to chance.
+    written: Option<String>,
 }
 
 /// The declarations of a source: item `n` is named `n` with a letter before.
@@ -50,7 +52,7 @@ struct Maker {
 impl Maker {
     fn item(&mut self, kind: Kind, parent: Option<usize>) -> usize {
         let n = self.items.len();
-        self.items.push(Item { kind, parent, items: Vec::new(), names: None });
+        self.items.push(Item { kind, parent, items: Vec::new(), names: None, written: None });
         if let Some(p) = parent {
             self.items[p].items.push(n);
         }
@@ -80,6 +82,32 @@ impl Maker {
         p
     }
 
+    /// Let the item `n` name `to`, the declaration that `path` ends in.
+    fn write(&mut self, n: usize, path: &[usize], to: usize) {
+        let path: Vec<String> = path.iter().map(|i| self.name(*i)).collect();
+        self.items[n].written = Some(path.join("."));
+        self.items[n].names = Some(to);
+    }
+
+    /// In `p`, which holds the instance `own` of itself, a package with an
+    /// interface package that is named through `own` and through an instance
+    /// that `p` declares later, so that it leads to itself. Gives that
+    /// instance and the package.
+    fn ahead(&mut self, p: usize, own: usize) -> (usize, usize) {
+        let around = self.item(Kind::Package, Some(p));
+        let through = self.item(Kind::Instance, Some(around));
+        let last = self.package(Some(around), 0);
+        let formal = self.item(Kind::Generic, Some(last));
+        if self.rng.below(2) == 0 {
+            self.package(Some(p), 1);
+        }
+        let later = self.item(Kind::Instance, Some(p));
+        self.write(later, &[around], around);
+        self.write(through, &[own, later], later);
+        self.write(formal, &[through, last], last);
+        (later, last)
+    }
+
     /// The package whose declarations a name selects from the item `n`.
     fn holds(&self, mut n: usize) -> Option<usize> {
         // As many steps as there are items leave every cycle of names.
@@ -105,6 +133,11 @@ impl Maker {
     /// A name for a declaration visible at the item `at`, or for one that is
     /// reached from there through instances, of a package if `package`.
     fn path(&mut self, at: usize, package: bool) -> (String, usize) {
+        if let (Some(w), Some(n)) = (&self.items[at].written, self.items[at].names)
+            && package
+        {
+            return (w.clone(), n);
+        }
         let mut seen = Vec::new();
         let mut outer = self.items[at].parent;
         while let Some(p) = outer {
@@ -161,7 +194,8 @@ impl Maker {
             Kind::Generic => {
                 let (path, to) = self.path(n, true);
                 self.items[n].names = Some(to);
-                format!("package {name} is new {path} generic map (<>)")
+                let map = ["<>", "<>", "default"][self.rng.below(3)];
+                format!("package {name} is new {path} generic map ({map})")
             }
             Kind::Alias => {
                 let (path, to) = self.path(n, false);
@@ -195,6 +229,7 @@ fn source(seed: u64) -> String {
     let form = m.rng.below(6);
     let count = 1 + m.rng.below(2);
     let mut out = String::new();
+    let mut ahead = None;
     for _ in 0..count {
         // Its first declaration is the instance of itself. What the others
         // name can go through it.
@@ -209,6 +244,10 @@ fn source(seed: u64) -> String {
         };
         let i = m.item(Kind::Instance, Some(p));
         m.items[i].names = Some(to);
+        if form == 2 && ahead.is_none() {
+            let (later, last) = m.ahead(p, i);
+            ahead = Some((p, later, last));
+        }
         for _ in 0..1 + m.rng.below(3) {
             match m.rng.below(3) {
                 0 => {
@@ -241,15 +280,31 @@ fn source(seed: u64) -> String {
     let mut last = String::new();
     let mut header = String::new();
     let mut map = String::new();
+    let mut given = None;
+    if let Some((p, later, inner)) = ahead {
+        let holder = m.item(Kind::Instance, None);
+        m.write(holder, &[p], p);
+        let actual = m.item(Kind::Instance, None);
+        m.write(actual, &[holder, later, inner], inner);
+        last += &(m.text(holder) + &m.text(actual));
+        given = Some((actual, vec![holder, later, inner]));
+    }
     for _ in 0..3 {
         let i = m.item(Kind::Instance, None);
         last += &m.text(i);
     }
     for _ in 0..2 {
         let q = m.item(Kind::Generic, None);
+        let given = given.take();
+        if let Some((_, path)) = &given {
+            m.write(q, path, path[2]);
+        }
         let text = m.text(q);
         let _ = write!(header, "{}{text}", if header.is_empty() { "" } else { ";\n" });
-        let (actual, _) = m.path(q, false);
+        let actual = match given {
+            Some((actual, _)) => m.name(actual),
+            None => m.path(q, false).0,
+        };
         let _ = write!(map, "{}{actual}", if map.is_empty() { "" } else { ", " });
     }
     let held = if library {
@@ -319,6 +374,68 @@ fn part_of_the_runaway_instances() {
     };
     let run = move || println!("\nresult {}", fault(seed).unwrap_or_else(|| "none".to_owned()));
     let thread = std::thread::Builder::new().stack_size(4 << 20).spawn(run);
+    thread.expect("a thread").join().expect("no panic");
+}
+
+/// A package with `n` declarations that each name the next one through an
+/// instance of the package in itself, and the last the first: interface
+/// packages, or the actuals of generic maps if `maps`.
+fn ring(maps: bool, n: usize) -> String {
+    let (before, formal, actual) = match maps {
+        false => ("package g is\ngeneric (k : integer := 1);\npackage i is new g;\n", "m0", ""),
+        true => (
+            "package h is\ngeneric (z : integer := 1);\nend package;\npackage w is new h;\n\
+             package g is\ngeneric (package q is new h generic map (<>));\n\
+             package i is new g generic map (q => q);\n",
+            "m0.q",
+            " generic map (q => w)",
+        ),
+    };
+    let mut out = format!("package p is\n{before}");
+    for x in 0..n {
+        let next = (x + 1) % n;
+        let _ = match maps {
+            false => writeln!(
+                out,
+                "package m{x} is\ngeneric (package q{x} is new i.m{next} generic map (<>));\nend package;"
+            ),
+            true => writeln!(out, "package m{x} is new g generic map (q => i.m{next}.q);"),
+        };
+    }
+    let (of, last) = match maps {
+        false => ("gg.m0", "package mm is new gg.m0;"),
+        true => ("h", ""),
+    };
+    let given = if maps { format!("gg.{formal}") } else { "mm".to_owned() };
+    format!(
+        "{out}end package;\npackage gg is new g{actual};\n{last}\nend package;\nuse work.p.all;\n\
+         entity sub is\ngeneric (package a is new {of} generic map (<>));\nend entity;\n\
+         architecture a of sub is\nbegin\nend architecture;\nuse work.p.all;\n\
+         entity top is\nend entity;\narchitecture x of top is\nbegin\n\
+         s : entity work.sub generic map ({given});\nend architecture;\n"
+    )
+}
+
+/// The errors of a ring take work linear in its length, and are those at the
+/// instance and, for interface packages, at the one without an actual.
+#[test]
+fn rings_through_an_instance_of_the_package_take_linear_work() {
+    let run = || {
+        for (maps, codes) in [(false, &["DT0218", "DT0351"][..]), (true, &["DT0218"][..])] {
+            let work = |n| {
+                let s = session(&ring(maps, n));
+                s.count_steps();
+                let r = s.elab(&ElabRequest::new("work", "top")).expect("a root");
+                let mut found: Vec<&str> = r.diagnostics.iter().map(|(_, d)| d.code).collect();
+                found.dedup();
+                assert_eq!(found, codes, "{maps} {n}");
+                s.take_steps().values().sum::<usize>() + s.take_executions().values().sum::<usize>()
+            };
+            let (a, b) = (work(50), work(200));
+            assert!(a >= 50 && b <= a * 5, "{maps}: {a} for 50, {b} for 200");
+        }
+    };
+    let thread = std::thread::Builder::new().stack_size(16 << 20).spawn(run);
     thread.expect("a thread").join().expect("no panic");
 }
 

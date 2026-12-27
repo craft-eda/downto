@@ -502,7 +502,7 @@ fn ends(body: &str, most: u64) {
 const TASK: &str = "DOWNTO_WORK_TASK";
 
 /// The package of issue 301, which instantiates itself by way of an instance
-/// in itself: each instance names a longer one.
+/// in itself: its errors end it, not the limit.
 const ENDLESS: &str = "package inner is
   package h is
     generic (k : integer := 1);
@@ -568,8 +568,12 @@ fn child() {
     s.set_max_work(Some(most));
     let (elab, _) = all(&s, &top());
     let errors = codes(&elab);
+    if task == "endless" {
+        assert_eq!(errors, ["DT0218", "DT0354", "DT0351"]);
+        return;
+    }
     assert_eq!(errors.iter().filter(|c| **c == WORK).count(), 1, "{errors:?}");
-    assert_eq!(errors.contains(&"DT0218"), task == "endless", "{errors:?}");
+    assert!(!errors.contains(&"DT0218"), "{errors:?}");
 }
 
 /// The resident memory of a process in KiB, where `ps` tells.
@@ -603,10 +607,10 @@ fn watched(task: &str, mib: u64) {
     }
 }
 
-/// An elaboration that would go on without end stops at the limit, in a
-/// bounded time and memory.
+/// A package that leads back to itself ends with its own errors, in a bounded
+/// time and memory, and never reaches the limit.
 #[test]
-fn an_endless_elaboration_ends_at_the_limit() {
+fn a_package_that_leads_back_ends_with_its_errors() {
     watched("endless", 1024);
 }
 
