@@ -329,32 +329,78 @@ fn declaring(
     k: &DeclKey,
     outer: Option<&Container>,
 ) -> Option<Arc<Instance>> {
-    let named = k.instance.as_ref().map(|i| match &i.container {
-        Container::Decl(c) => {
-            let container = Container::Decl(DeclKey {
-                instance: declaring(db, project, c, outer),
-                ..c.clone()
-            });
-            Arc::new(Instance::new(container, i.depth))
+    let known = |k: &DeclKey| {
+        let i = k.instance.as_ref();
+        i.is_some_and(|i| Some(&i.container) == outer || matches!(i.container, Container::Unit(_)))
+    };
+    // What `outer` itself is seen through is known.
+    let mut names = Vec::new();
+    for k in super::packages::around(k) {
+        names.push(k);
+        if known(k) {
+            break;
         }
-        Container::Unit(_) => i.clone(),
-    });
-    let k = k.uninstantiated();
+    }
+    let mut last: Option<(&DeclKey, Option<Arc<Instance>>)> = None;
+    for k in names.into_iter().rev() {
+        let named = match (&k.instance, last) {
+            (Some(i), Some((of, seen))) if seen != of.instance => {
+                let container = Container::Decl(DeclKey {
+                    instance: seen,
+                    ..of.clone()
+                });
+                Some(Arc::new(Instance::new(container, i.depth)))
+            }
+            (i, _) => i.clone(),
+        };
+        last = Some((k, seen_through(db, project, k, named, outer)));
+    }
+    last?.1
+}
+
+/// [`declaring`] for `k` alone, which typing sees through `named`.
+fn seen_through(
+    db: &dyn Db,
+    project: Project,
+    k: &DeclKey,
+    named: Option<Arc<Instance>>,
+    outer: Option<&Container>,
+) -> Option<Arc<Instance>> {
+    let k = &k.uninstantiated();
+    let shape_of = |c: &Container| {
+        let types = ty::instance_types(db, project, c.clone());
+        shape(db, project, c, types.of.as_ref()?)
+    };
+    let known = match &named {
+        // Its package declares `k`, and no generic package in it does.
+        Some(i) => shape_of(&i.container).is_some_and(|s| {
+            let (file, ast, key) = crate::infer::split(k.arena);
+            let d = table_query(db, file, ast, key).find(k);
+            let nested = |d: DeclId| InNested::new(db, project, k.arena, &s).has(d.0 as usize);
+            s.inside(k) && d.is_some_and(|d| !nested(d))
+        }),
+        None => !super::instances::in_uninstantiated(db, project, k),
+    };
+    if known {
+        return named;
+    }
     // The instances whose declarations the code of `outer` sees, from the
     // innermost. One that is not among them is the one that is meant.
-    let around = std::iter::successors(outer.cloned(), |c| {
-        within_query(db, project, c.clone()).or_else(|| outer_of(c).cloned())
-    });
     let mut found = None;
-    for c in around {
+    let mut next = outer.cloned();
+    while let Some(c) = next {
         if named.as_ref().is_some_and(|n| n.container == c) {
             return found.or(named);
         }
+        let shape = shape_of(&c);
+        // The code of a library package sees nothing around the instance.
+        let library =
+            (shape.as_ref()).is_some_and(|s| s.prefix.is_empty() && s.subprogram.is_none());
         if found.is_none() {
-            let types = ty::instance_types(db, project, c.clone());
-            let of = types.of.as_ref().and_then(|of| shape(db, project, &c, of));
-            found = of.filter(|s| s.inside(&k)).map(|s| s.inst);
+            found = shape.filter(|s| s.inside(k)).map(|s| s.inst);
         }
+        next = within_query(db, project, c.clone())
+            .or_else(|| outer_of(&c).filter(|_| !library).cloned());
     }
     named.or(found)
 }

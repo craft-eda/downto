@@ -160,6 +160,18 @@ const WAITS: &str = "package i is new work.p0 generic map (k => g); constant s :
 
 const PACKAGES: &[Packages] = &[
     Packages {
+        name: "instances of a package of the instance before",
+        body: false,
+        actual: "k + 1",
+        member: (
+            "package h is generic (v : integer); constant c : integer := v + k; end package; \
+             package j is new i.h generic map (v => 1); constant c : integer := j.c;",
+            "package h is generic (v : integer); constant c : integer := v + k; end package; \
+             constant c : integer := k;",
+        ),
+        top: WAITS,
+    },
+    Packages {
         name: "instances in bodies",
         body: true,
         actual: "k + 1",
