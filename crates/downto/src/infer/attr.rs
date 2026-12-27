@@ -25,7 +25,7 @@
 //! array attributes like any array value (LRM 8.1).
 use super::code;
 use super::engine::{Engine, Meaning, Set, Want};
-use super::model::{DeclIssue, Deferral, Fact, Via};
+use super::model::{DeclIssue, Decoration, Deferral, Fact, Via};
 use crate::base::Name;
 use crate::base::strict;
 use crate::hir::{
@@ -1652,6 +1652,35 @@ struct Decorations {
     closed_classes: HashSet<EntityClass>,
 }
 
+/// The named entities that `others` and `all` can decorate, by declarative
+/// part and class.
+type Members = HashMap<(RegionId, EntityClass), Vec<(DeclId, Def)>>;
+
+/// The declarations of an arena, for its attribute specifications.
+struct Parts<'t> {
+    tree: &'t ItemTree,
+    /// Subprogram bodies that complete a declaration: a body without
+    /// one is the declaration of its subprogram (LRM 4.3).
+    completing: HashSet<crate::resolve::DeclKey>,
+    /// Made for the first specification with `others` or `all`.
+    members: Option<Members>,
+}
+
+impl Parts<'_> {
+    /// Whether `d` with the key `k` is a subprogram body that completes a
+    /// declaration.
+    fn completes(&self, d: DeclId, k: Option<&crate::resolve::DeclKey>) -> bool {
+        let body = matches!(
+            self.tree.decl(d).kind,
+            DeclKind::Subprogram {
+                form: crate::hir::SubprogramForm::Body,
+                ..
+            }
+        );
+        body && k.is_none_or(|k| self.completing.contains(k))
+    }
+}
+
 impl Engine<'_> {
     fn decl_issue(&mut self, code: &'static str, decl: DeclId, message: String) {
         self.out.decl_issues.push(DeclIssue {
@@ -1669,9 +1698,11 @@ impl Engine<'_> {
         let mut items: HashMap<(DeclId, u32), Res> = HashMap::new();
         let mut specs: HashMap<DeclId, Def> = HashMap::new();
         let mut keys: HashMap<crate::resolve::DeclKey, DeclId> = HashMap::new();
-        // Subprogram bodies that complete a declaration: a body without
-        // one is the declaration of its subprogram (LRM 4.3).
-        let mut completing: HashSet<crate::resolve::DeclKey> = HashSet::new();
+        let mut declared = Parts {
+            tree,
+            completing: HashSet::new(),
+            members: None,
+        };
         let interesting = tree.decls.iter().any(|d| {
             matches!(
                 d.kind,
@@ -1687,7 +1718,8 @@ impl Engine<'_> {
                 }
             }
             let resolved = ty::narrowed(self.db, self.project, self.arena);
-            completing.extend(resolved.specs.iter().map(|(body, _)| body.clone()));
+            let bodies = resolved.specs.iter().map(|(body, _)| body.clone());
+            declared.completing.extend(bodies);
             for u in &resolved.uses {
                 match &u.site {
                     Site::Item(a, d, i) if *a == self.arena => {
@@ -1713,8 +1745,23 @@ impl Engine<'_> {
                     };
                     let part = parts.entry(region).or_default();
                     let mut part = std::mem::take(part);
-                    self.attribute_spec(d, &attribute, *class, entities, &items, &mut part);
+                    let decorated = self.attribute_spec(
+                        d,
+                        &attribute,
+                        *class,
+                        entities,
+                        &items,
+                        &mut part,
+                        &mut declared,
+                    );
                     parts.insert(region, part);
+                    if let (Def::Decl(attribute), false) = (attribute, decorated.is_empty()) {
+                        self.out.decorations.push(Decoration {
+                            spec: d,
+                            attribute,
+                            entities: decorated,
+                        });
+                    }
                 }
                 DeclKind::GroupTemplate { entries } => {
                     // A box follows only the last entry (LRM 6.9).
@@ -1738,13 +1785,7 @@ impl Engine<'_> {
                     if decl.sub == 0
                         && let Some(c) = class_of_kind(kind)
                         && !matches!(kind, DeclKind::Label(_))
-                        && !(matches!(
-                            kind,
-                            DeclKind::Subprogram {
-                                form: crate::hir::SubprogramForm::Body,
-                                ..
-                            }
-                        ) && self.table.key(d).is_none_or(|k| completing.contains(k)))
+                        && !declared.completes(d, self.table.key(d))
                         && parts
                             .get(&region)
                             .is_some_and(|p| p.closed_classes.contains(&c))
@@ -1763,6 +1804,35 @@ impl Engine<'_> {
                 }
             }
         }
+    }
+
+    /// The named entities of each class that each declarative part declares:
+    /// all but interface objects, which `others` and `all` do not reach (LRM
+    /// 7.2). A declaration and what completes it are one of them.
+    fn members(&self, declared: &Parts<'_>) -> Members {
+        use crate::hir::TypeKind as T;
+        let mut out = Members::new();
+        for (i, decl) in declared.tree.decls.iter().enumerate() {
+            let d = DeclId(i as u32);
+            let (Some(&(region, _)), Some(k)) = (self.table.at.get(i), self.table.key(d)) else {
+                continue;
+            };
+            let other = matches!(
+                decl.kind,
+                DeclKind::InterfaceObject { .. }
+                    | DeclKind::InterfaceType
+                    | DeclKind::InterfaceSubprogram { .. }
+                    | DeclKind::Type(T::Incomplete | T::ProtectedBody)
+            );
+            if other || declared.completes(d, Some(k)) {
+                continue;
+            }
+            if let Some(c) = class_of_kind(&decl.kind) {
+                let list = out.entry((region, c)).or_default();
+                list.push((d, Def::Decl(k.clone())));
+            }
+        }
+        out
     }
 
     /// The profile of an overloadable named entity, for a signature to
@@ -1795,6 +1865,9 @@ impl Engine<'_> {
         Some(ty::Signature { params, result })
     }
 
+    /// Check the attribute specification `d` against LRM 7.2, and give the
+    /// named entities it decorates.
+    #[allow(clippy::too_many_arguments)]
     fn attribute_spec(
         &mut self,
         d: DeclId,
@@ -1803,8 +1876,10 @@ impl Engine<'_> {
         entities: &Entities,
         items: &HashMap<(DeclId, u32), Res>,
         part: &mut Decorations,
-    ) {
-        let Some(class) = class else { return };
+        declared: &mut Parts<'_>,
+    ) -> Vec<Def> {
+        let mut out = Vec::new();
+        let Some(class) = class else { return out };
         let attr_name = match attribute {
             Def::Decl(k) => k.name.clone(),
             _ => Name::new(""),
@@ -1827,6 +1902,7 @@ impl Engine<'_> {
                             class_word(class)
                         ),
                     );
+                    return out;
                 } else if word == "all" && part.classes.contains(&key) {
                     // `all` decorates the entities named before too.
                     self.decl_issue(
@@ -1840,7 +1916,22 @@ impl Engine<'_> {
                 }
                 part.closed.insert(key, word);
                 part.closed_classes.insert(class);
-                return;
+                if declared.members.is_none() {
+                    declared.members = Some(self.members(declared));
+                }
+                let region = self.table.at.get(d.0 as usize).map(|&(r, _)| r);
+                let members = (declared.members.as_ref()).zip(region);
+                let members = members.and_then(|(m, region)| m.get(&(region, class)));
+                for (m, def) in members.into_iter().flatten() {
+                    // Labels are declared at the start of the declarative
+                    // part (LRM 10.1, 11.1).
+                    let before = *m < d || class == EntityClass::Label;
+                    let entity = Entity::Def(def.clone());
+                    if before && !part.named.contains(&(attribute.clone(), entity)) {
+                        out.push(def.clone());
+                    }
+                }
+                return out;
             }
         };
         let signatures: Vec<Option<crate::hir::Signature>> = match self.src.decl(d) {
@@ -1851,11 +1942,22 @@ impl Engine<'_> {
             let Some(designator) = designator else {
                 continue;
             };
-            let defs: Vec<Def> = match items.get(&(d, i as u32)) {
+            let mut defs: Vec<Def> = match items.get(&(d, i as u32)) {
                 Some(Res::Def(def)) => vec![def.clone()],
                 Some(Res::Overloaded(defs)) => defs.to_vec(),
                 _ => continue,
             };
+            // Of the entities of an overloaded name, those of another class
+            // are not meant (LRM 7.2). The class of an alias is that of what
+            // it denotes. A body that completes a declaration is no entity
+            // of its own.
+            defs.retain(|def| {
+                let body = matches!(def, Def::Decl(k) if declared.completing.contains(k));
+                !body && self.def_class(def).is_none_or(|c| c == class)
+            });
+            if defs.is_empty() {
+                continue;
+            }
             if let Some(prev) = part.closed.get(&(attribute.clone(), class)) {
                 self.decl_issue(
                     code::SPECIFICATION,
@@ -2057,9 +2159,15 @@ impl Engine<'_> {
                         d,
                         format!("{what} already has a value of attribute {attr_name}"),
                     );
+                } else if let Entity::Def(def) = entity {
+                    // An alias can denote an entity of another class.
+                    if self.def_class(&def).is_none_or(|c| c == class) {
+                        out.push(def);
+                    }
                 }
             }
         }
+        out
     }
 
     /// Whether the entity that declares the port or generic `f` also gives

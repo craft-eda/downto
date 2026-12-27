@@ -3,7 +3,7 @@
 //! not depend on the order of the files, and a unit is shared across edits
 //! that only move text.
 use downto::api::{ArchDefault, DesignReport, ElabRequest, Session};
-use downto::design::{Body, Call, Callee, ParameterClass, Scope, Subprogram, SubprogramKind, 
+use downto::design::{Attributed, Body, Call, Callee, ParameterClass, Scope, Subprogram, SubprogramKind, 
     BaseType, Binding, BlackBoxGenericKind, Bounds, Choice, Delay, Design, DesignUnit,
     DynamicRange, ExprId, ExprKind, Generic, GenericKind, GlobalOrigin, IndexRange, Init, Known,
     ObjectId, Object, ObjectKind, PackageActual, Segment, Part, ProcessOrigin, Reason, RegionKind, Scheme, Resolution,
@@ -905,6 +905,20 @@ fn check_unit(d: &DesignUnit) {
             StmtKind::Null | StmtKind::Unknown(_) => {}
         }
     }
+    for a in &u.attributes {
+        at(a.span);
+        known(&a.ty);
+        assert!(a.declaration.index() < u.declarations.len());
+        assert!(match a.of {
+            Attributed::Entity | Attributed::Architecture => true,
+            Attributed::Object(o) => o.index() < u.objects.len(),
+            Attributed::Instance(i) => i.index() < u.instances.len(),
+            Attributed::Process(p) => p.index() < u.processes.len(),
+            Attributed::Region(r) => r.index() < u.regions.len(),
+            Attributed::Statement(s) => u.stmts[s.index()].label.is_some(),
+            Attributed::Declaration(d) => d.index() < u.declarations.len(),
+        });
+    }
     check_exits(u);
     assert!(run.iter().all(|n| *n == 1), "each statement has one user: {run:?}");
     assert!(used.iter().all(|n| *n == 1), "each expression has one user: {used:?}");
@@ -1135,7 +1149,7 @@ fn corpus_tops_have_designs() {
     let results = pool::map(&designs, |d| d.name.clone(), Reused::new, |r, design| {
         let s = r.load(&files_of(&design.files));
         let mut problems = Vec::new();
-        let mut counts = [0usize; 8];
+        let mut counts = [0usize; 10];
         let mut sum = 0;
         for (n, top) in design.tops.iter().enumerate() {
             let req = request(top, ArchDefault::LastInFileOrder);
@@ -1225,6 +1239,9 @@ fn corpus_tops_have_designs() {
                 counts[4] += unit.unit.unknowns.len();
                 counts[6] += unit.unit.stmts.len();
                 counts[7] += unit.unit.subprograms.len();
+                let attributes = &unit.unit.attributes;
+                counts[8] += attributes.len();
+                counts[9] += attributes.iter().filter(|a| a.value.known().is_none()).count();
             }
             if own.len() > explained {
                 problems.push(format!("{name}: a warning is of no unknown"));
@@ -1233,7 +1250,7 @@ fn corpus_tops_have_designs() {
         counts[5] = sum;
         (problems, counts)
     });
-    let mut total = [0usize; 8];
+    let mut total = [0usize; 10];
     let mut failures = Vec::new();
     for (problems, counts) in results {
         failures.extend(problems);
@@ -1241,9 +1258,9 @@ fn corpus_tops_have_designs() {
             *t += c;
         }
     }
-    let [tops, generics, ports, types, unknowns, processes, statements, subprograms] = total;
+    let [tops, generics, ports, types, unknowns, processes, statements, subprograms, attributes, unvalued] = total;
     println!(
-        "design: {tops} tops, {generics} generics, {ports} ports, {types} types, {processes} processes, {statements} statements, {subprograms} subprograms, {unknowns} unknowns"
+        "design: {tops} tops, {generics} generics, {ports} ports, {types} types, {processes} processes, {statements} statements, {subprograms} subprograms, {attributes} attributes ({unvalued} without a value), {unknowns} unknowns"
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(tops > 400 && ports > 0 && generics > 0);
@@ -1981,4 +1998,95 @@ fn faults_are_cited_where_they_are_the_cause() {
         }
     }
     assert!(problems.is_empty(), "{} problems\n{}", problems.len(), problems.join("\n"));
+}
+
+/// Every entity of a class has the value that the last word on it gives, for
+/// each class, form of the entity name list and specialisation: written as a
+/// list of names, `others` after some names, or `all` (DS-5, LRM 7.2). The value
+/// is one more in the unit with the greater generic.
+#[test]
+fn attributes_reach_what_their_specifications_name() {
+    // The class, a declaration of the entity `NAME`, and the text of the
+    // entity in the dump.
+    let classes = [
+        ("signal", "signal NAME : bit;", "signal NAME"),
+        ("constant", "constant NAME : bit := '0';", "constant NAME"),
+        ("file", "file NAME : numbers;", "file NAME"),
+        ("type", "type NAME is (NAMEl);", "work.leaf(rtl).NAME"),
+        ("subtype", "type NAME is range 0 to 1;", "work.leaf(rtl).NAME"),
+        ("subtype", "subtype NAME is bit;", "work.leaf(rtl).NAME"),
+        ("literal", "type NAMEt is (NAME);", "work.leaf(rtl).NAME[return work.leaf(rtl).NAMEt]"),
+        ("units", "type NAMEt is range 0 to 9 units NAME; end units;", "work.leaf(rtl).NAME"),
+        ("component", "component NAME is end component;", "work.leaf(rtl).NAME"),
+        ("function", "function NAME return bit;", "work.leaf(rtl).NAME[return std.standard.bit]"),
+        ("procedure", "procedure NAME;", "work.leaf(rtl).NAME[]"),
+        ("package", "package NAME is end package;", "work.leaf(rtl).NAME"),
+        ("label", "", "process NAME"),
+    ];
+    let names = ["e0", "e1", "e2", "e3"];
+    type Form<'a> = (&'a [(&'a str, usize)], [usize; 4]);
+    let forms: [Form; 3] = [
+        (&[("e2, e0", 10), ("e1", 20), ("e3", 30)], [10, 20, 10, 30]),
+        (&[("e3", 10), ("others", 20)], [20, 20, 20, 10]),
+        (&[("all", 10)], [10; 4]),
+    ];
+    for (class, declaration, shown) in classes {
+        for (specs, values) in &forms {
+            let of = |text: &str, n: &str| text.replace("NAME", n);
+            let declared: String =
+                names.iter().map(|n| format!("  {}\n", of(declaration, n))).collect();
+            let specs: String = specs
+                .iter()
+                .map(|(list, v)| format!("  attribute a of {list} : {class} is g + {v};\n"))
+                .collect();
+            let processes: String =
+                names.iter().map(|n| format!("  {n} : process begin wait; end process;\n")).collect();
+            let processes = if class == "label" { processes } else { String::new() };
+            let numbers = if class == "file" { "type numbers is file of integer;\n" } else { "" };
+            // Bodies complete what is declared, and are decorated by nothing.
+            let bodies: String = match class {
+                "function" => names
+                    .iter()
+                    .map(|n| {
+                        format!("  function {n} return bit is begin return '0'; end function;\n")
+                    })
+                    .collect(),
+                "procedure" => names
+                    .iter()
+                    .map(|n| format!("  procedure {n} is begin end procedure;\n"))
+                    .collect(),
+                _ => String::new(),
+            };
+            let text = format!(
+                "entity leaf is\n  generic (g : integer);\nend entity;\n\
+                 architecture rtl of leaf is\n  attribute a : integer;\n  \
+                 {numbers}{declared}{bodies}{specs}begin\n{processes}\
+                 end architecture;\nentity top is\nend entity;\narchitecture rtl of top is\nbegin\n  \
+                 x : entity work.leaf generic map (0);\n  y : entity work.leaf generic map (1);\n\
+                 end architecture;\n"
+            );
+            let s = session(&[("t.vhd", "work", &text)]);
+            let report = s.design(&ElabRequest::new("work", "top")).unwrap();
+            assert!(report.diagnostics.is_empty(), "{text}{:?}", report.diagnostics);
+            check_report(&report, [text.as_str()]);
+            let dump = dump::design(&report);
+            let mut seen: Vec<String> = dump
+                .lines()
+                .filter_map(|l| l.strip_prefix("  attribute work.leaf(rtl).a of "))
+                .map(|l| {
+                    let (of, rest) = l.split_once(" : ").unwrap();
+                    let value = rest.split_once(" = ").unwrap().1;
+                    format!("{of} {}", value.split_once(" at ").unwrap().0)
+                })
+                .collect();
+            let mut expected: Vec<String> = [0, 1]
+                .iter()
+                .flat_map(|g| names.iter().zip(values).map(move |(n, v)| (n, v + g)))
+                .map(|(n, v)| format!("{} {v}", of(shown, n)))
+                .collect();
+            seen.sort();
+            expected.sort();
+            assert_eq!(seen, expected, "{text}");
+        }
+    }
 }

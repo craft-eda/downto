@@ -352,7 +352,9 @@ impl<'a> Build<'a> {
     /// Add the statement `id`, which `s` is lowered to, to the list being
     /// lowered.
     fn finished(&mut self, run: &mut Run<'_>, s: HirStmt, id: StmtId) -> R<()> {
-        self.stmts[id.index()].label = run.body.stmt(s).label.clone();
+        let label = &run.body.stmt(s).label;
+        self.labels(label.as_ref(), Attributed::Statement(id));
+        self.stmts[id.index()].label = label.clone();
         match run.levels.last_mut() {
             Some(l) => l.out.push(id),
             None => return broken("a statement is in no list"),
