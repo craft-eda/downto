@@ -63,6 +63,7 @@ modules!(
     syntax = "syntax.rs",
     types = "types.rs",
     typing = "typing.rs",
+    work = "work.rs",
 );
 
 /// Test files that the package declares as binaries of their own, with the

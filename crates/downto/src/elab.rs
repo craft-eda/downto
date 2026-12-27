@@ -191,6 +191,8 @@ pub mod code {
     /// An internal error: the elaboration of library packages made no
     /// progress, at the declaration being elaborated; it stops there.
     pub const LIBRARY_STALLED: &str = "DT0469";
+    /// The elaboration takes more work than the limit.
+    pub const WORK: &str = "DT0471";
 }
 
 /// How an architecture is chosen for an entity named without one, where
@@ -262,6 +264,12 @@ pub struct ElabMetrics {
     pub bound_externals: usize,
     /// Items left to later slices, by kind.
     pub pending: std::collections::BTreeMap<&'static str, usize>,
+    /// The units of work of the elaboration, as [`Session::set_max_work`]
+    /// counts them: the least limit that gives the hierarchy. Zero where the
+    /// limit left it out.
+    ///
+    /// [`Session::set_max_work`]: crate::api::Session::set_max_work
+    pub work: u64,
     pub diagnostics: usize,
 }
 
@@ -348,6 +356,7 @@ pub(crate) fn report_with(
 ) -> Result<ElabReport, String> {
     let root = root_unit(db, project, req)?;
     let eval = crate::validate::report(db, project, false);
+    let meter = eval::Meter::new(project.max_work(db).unwrap_or(u64::MAX));
     // The hierarchy is walked once, and again while binding its external
     // names changes what an instance's header holds: the value of an
     // external constant can change the hierarchy beneath it, and a driver
@@ -378,13 +387,16 @@ pub(crate) fn report_with(
     let mut last_lib = crate::eval::LibValues::default();
     let mut out = loop {
         round += 1;
-        let mut walk = walk::Walk::new(db, project, req);
+        let mut walk = walk::Walk::new(db, project, req, meter.clone());
         walk.inputs = std::mem::take(&mut inputs);
         walk.nodes = nodes.then(Vec::new);
         // The library packages are elaborated, each part after those it
         // depends on, and read the values they were elaborated with (LRM
         // 14.2).
-        let lib = external::library_blocks(db, project, &libs, &walk.inputs);
+        let lib = external::library_blocks(db, project, &libs, &walk.inputs, &meter);
+        if meter.over() {
+            break not_elaborated(db, project, &root);
+        }
         walk.lib_aliases = Arc::from(lib.aliases);
         let lib_issues = lib.issues;
         let lib_blocks = lib.blocks;
@@ -397,8 +409,14 @@ pub(crate) fn report_with(
         for (path, p, b) in lib_blocks {
             walk.index.library(path, p, b);
         }
+        // What is elaborated by then is no part of the whole result: a walk
+        // to come may bind its names, give it values or find it at fault.
+        if meter.over() {
+            break not_elaborated(db, project, &root);
+        }
         let next = external::library_packages(db, project, &walk.index);
-        if !walk.index.any() && next == libs {
+        let settled = !walk.index.any() && next == libs;
+        if settled {
             walk.external_issues(lib_issues);
             break walk.finish();
         }
@@ -425,17 +443,21 @@ pub(crate) fn report_with(
         }
         inputs = bound.inputs;
     };
+    meter.note(db);
     let mut all = eval.exprs.types.diagnostics.clone();
     all.append(&mut out.diagnostics);
-    all.extend(
-        last_lib
-            .instance_issues(db, project)
-            .into_iter()
-            .map(|(arena, i)| {
-                let path = external::library_path(db, arena.unit());
-                ElabIssue::of(arena, i).diagnostic(db, &path)
-            }),
-    );
+    if !meter.over() {
+        out.metrics.work = meter.spent();
+        all.extend(
+            last_lib
+                .instance_issues(db, project)
+                .into_iter()
+                .map(|(arena, i)| {
+                    let path = external::library_path(db, arena.unit());
+                    ElabIssue::of(arena, i).diagnostic(db, &path)
+                }),
+        );
+    }
     all.sort_by(|(pa, a), (pb, b)| {
         (pa, a.span.range.start, a.span.range.end, a.code, &a.message).cmp(&(
             pb,
@@ -452,6 +474,37 @@ pub(crate) fn report_with(
         r.configuration = crate::resolve::unit_id(db, *unit).map(|i| i.primary);
     }
     Ok(out)
+}
+
+/// The report of a hierarchy of which nothing is elaborated, as its work is
+/// beyond the limit.
+fn not_elaborated(db: &dyn Db, project: Project, root: &Root) -> ElabReport {
+    let (Root::Entity(unit) | Root::Configuration(unit)) = *root;
+    let name =
+        crate::resolve::unit_id(db, unit).map_or_else(String::new, |i| walk::segment(&i.primary));
+    let span = Span {
+        source: unit.file.id(db),
+        range: unit_name(db, unit).unwrap_or(0..0),
+    };
+    let most = project.max_work(db).unwrap_or(u64::MAX);
+    let message = format!(
+        "nothing of the hierarchy is elaborated: the elaboration takes more than the limit of {most} units of work"
+    );
+    ElabReport {
+        diagnostics: vec![(
+            unit.file.path(db),
+            Diagnostic::error(code::WORK, span, message),
+        )],
+        lines: vec![Line {
+            depth: 0,
+            text: format!("{name}: not elaborated"),
+        }],
+        metrics: ElabMetrics {
+            diagnostics: 1,
+            ..ElabMetrics::default()
+        },
+        ..ElabReport::default()
+    }
 }
 
 /// One offset-free diagnostic of elaboration, at an expression or a
@@ -584,6 +637,18 @@ fn region_node(
         .unwrap_or_else(|| node.clone());
     let range = spec.text_range();
     Some((range.start, range.end, spec.kind()))
+}
+
+/// The defining name of a design unit.
+pub(crate) fn unit_name(db: &dyn Db, unit: UnitSource) -> Option<std::ops::Range<usize>> {
+    let name = crate::syntax::ast::LibraryUnit::cast(unit_node(db, unit)?)?.name()?;
+    Some(name.text_range())
+}
+
+pub(crate) fn unit_node(db: &dyn Db, unit: UnitSource) -> Option<crate::syntax::SyntaxNode> {
+    index::ast_id_map(db, unit.file)
+        .ptr(unit.ast)?
+        .to_node(&crate::db::parse(db, unit.file).tree)
 }
 
 /// The declaration `d` of `unit`.

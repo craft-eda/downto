@@ -10,7 +10,7 @@ use crate::base::FastSet;
 use crate::base::Name;
 use crate::db::{Db, Project};
 use crate::eval::{
-    Const, Contexts, DeclVal, Env, Ev, PackageActual, Severity, Stop, Sub, needs_elaboration,
+    Const, Contexts, DeclVal, Env, Ev, Meter, PackageActual, Severity, Stop, Sub, needs_elaboration,
 };
 use crate::hir::{
     self, BodyId, DeclData, DeclId, DeclKind, EntryKind, InstantiatedUnit, ItemTree, Mode,
@@ -232,10 +232,13 @@ pub(super) struct Through {
 }
 
 /// A design entity elaborated for one header.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
 pub struct Block {
     pub region: Region,
     pub unknown_generics: usize,
+    /// The units of work its elaboration took. One that took more than the
+    /// limit allows a whole hierarchy holds nothing else.
+    pub work: u64,
     /// The signals and ports of the block and of the blocks within it, as
     /// the drives of its processes name them.
     pub roots: Vec<super::drivers::Root>,
@@ -284,6 +287,8 @@ pub(super) struct Elab<'a> {
     pub(super) generated: usize,
     pub(super) show: Show<'a>,
     pub(super) cxs: Contexts,
+    /// The work done so far, and the limit on it.
+    pub(super) meter: Rc<Meter>,
     pub(super) arch: UnitSource,
     pub(super) tree: Arc<ItemTree>,
     pub(super) data: Arc<hir::DeclExprs>,
@@ -443,11 +448,13 @@ impl Maps {
 
 fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: usize) -> Block {
     let show = Show::new(db, project);
-    let mut cxs = Contexts::default();
+    let meter = Meter::new(project.max_work(db).unwrap_or(u64::MAX));
+    meter.spend(1);
+    let mut cxs = Contexts::metered(meter.clone());
     let mut env = Env::default();
     let mut rec = super::external::Rec::new(db, project, h);
     env.ext = rec.map("");
-    rec.local = super::external::LocalState::new(project, policy, limit, h.ext.as_ref());
+    rec.local = super::external::LocalState::new(project, policy, limit, h.ext.as_ref(), &meter);
     // The values elaboration gave the declarations of library packages
     // (LRM 14.2).
     if let Some(x) = &h.ext
@@ -728,6 +735,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         generated: 0,
         show,
         cxs,
+        meter: meter.clone(),
         arch,
         tree,
         data,
@@ -776,7 +784,15 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
     el.externals(ItemTree::ROOT, &mut region);
     let show = Show::new(db, project);
     el.sigs.leave(db, project, &show, 0, &mut region.issues);
+    meter.note(db);
+    if meter.over() {
+        return Block {
+            work: meter.spent(),
+            ..Block::default()
+        };
+    }
     Block {
+        work: meter.spent(),
         region,
         unknown_generics,
         roots: std::mem::take(&mut el.sigs.roots),
@@ -874,6 +890,10 @@ fn process<'a>(
             let Some(key) = table.key(d) else {
                 continue;
             };
+            ev.spend(1);
+            if ev.spent() {
+                break;
+            }
             locals.package(db, project, &mut ev, (d, key));
             let data = body.decl_data.get(d.0 as usize);
             let again = anew
@@ -1024,6 +1044,7 @@ fn process<'a>(
         }
     }
     db.note_steps("elab driver", drives.len());
+    cev.spend(1 + (drives.len() + remote.len()) as u64);
     drives.sort_by_key(|d| (d.root, d.lo, d.hi));
     let mut merged: Vec<super::drivers::Drive> = Vec::with_capacity(drives.len());
     for d in drives {
@@ -1435,6 +1456,7 @@ impl PackagePart<'_> {
         if body && self.bodies.generic.contains(&d) {
             return;
         }
+        ev.spend(tree.region(region).entries.len() as u64);
         for e in &tree.region(region).entries {
             let EntryKind::Decl(d) = e.kind else {
                 continue;
@@ -1521,6 +1543,10 @@ fn declarations(
         let Some(key) = table.key(d) else {
             continue;
         };
+        ev.spend(1);
+        if ev.spent() {
+            break;
+        }
         let stat = statics.decls.get(d.0 as usize);
         // An object alias of a signal: the subtype it views the signal
         // with, for its use as a port actual (LRM 6.6.2 c, 14.4.2.6).
@@ -1875,6 +1901,11 @@ impl<'a> Elab<'a> {
         let body = self.body.clone();
         let cc_bound = std::mem::take(&mut self.cc_bound);
         for &s in stmts {
+            // What is elaborated is given up once the limit on work is passed.
+            self.meter.spend(1);
+            if self.meter.over() {
+                break;
+            }
             self.ext.tick += 1;
             let tick = self.ext.tick;
             let st = body.stmt(s);

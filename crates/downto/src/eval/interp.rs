@@ -193,6 +193,10 @@ pub(crate) struct Run {
     pub(super) frames: Vec<Frame>,
     pub(super) site: Option<Site>,
     pub(super) steps: u64,
+    /// The steps that the budget of the elaboration has counted, and the most
+    /// that the call under way may take: [`STEPS`], or what the budget leaves.
+    counted: u64,
+    pub(super) most: Most,
     pub(super) elements: u64,
     /// While library packages are elaborated, how many reads and calls
     /// lacked a value because of a need; debug builds check that no
@@ -233,6 +237,16 @@ pub(crate) struct Run {
     pub(super) bodies: FastMap<DeclKey, Option<Arc<IrBody>>>,
     /// The native subprogram of each called declaration, if it has one.
     pub(super) natives: FastMap<DeclKey, Option<super::native::Native>>,
+}
+
+/// A limit on the steps of a call.
+#[derive(Clone, Copy)]
+pub(super) struct Most(pub(super) u64);
+
+impl Default for Most {
+    fn default() -> Self {
+        Self(STEPS)
+    }
 }
 
 /// What [`Run::enter_decl`] set aside.
@@ -706,6 +720,72 @@ impl Ev<'_> {
         None
     }
 
+    /// Start a call evaluated from a declaration, with limits of its own.
+    pub(super) fn open_site(&mut self, site: Site) {
+        self.run.site = Some(site);
+        self.run.steps = 0;
+        self.run.counted = 0;
+        self.run.elements = 0;
+        self.meet_budget();
+    }
+
+    /// End the call under way.
+    pub(super) fn close_site(&mut self) {
+        self.count_steps();
+        self.run.site = None;
+    }
+
+    /// Count the steps the call under way took since they were last counted in
+    /// the budget of the elaboration.
+    #[inline]
+    pub(super) fn count_steps(&mut self) {
+        if self.run.site.is_some()
+            && let Some(m) = &self.meter
+        {
+            m.spend(self.run.steps.saturating_sub(self.run.counted));
+            self.run.counted = self.run.steps;
+        }
+    }
+
+    /// Let the call under way, whose steps are counted, take no more steps
+    /// than the budget leaves: past them the budget is used up, and what is
+    /// elaborated is given up.
+    #[inline]
+    pub(super) fn meet_budget(&mut self) {
+        if let Some(m) = &self.meter {
+            self.run.most = Most(STEPS.min(self.run.steps.saturating_add(m.left())));
+        }
+    }
+
+    /// Count the steps of the call under way as a declaration it reads is
+    /// evaluated.
+    #[cold]
+    pub(super) fn pause_budget(&mut self) {
+        self.count_steps();
+    }
+
+    /// Go on with that call, whose steps are counted, with what the
+    /// declaration left of the budget.
+    #[cold]
+    pub(super) fn resume_budget(&mut self) {
+        self.run.counted = self.run.steps;
+        self.meet_budget();
+    }
+
+    /// Count `n` units of work in the budget of the elaboration.
+    #[inline]
+    pub(crate) fn spend(&self, n: u64) {
+        if let Some(m) = &self.meter {
+            m.spend(n);
+        }
+    }
+
+    /// Whether the budget of the elaboration is used up.
+    #[inline]
+    pub(crate) fn spent(&self) -> bool {
+        self.meter.as_ref().is_some_and(|m| m.over())
+    }
+
     /// Stop at a limit, with a warning at `at` or at the call under way.
     pub(super) fn limit<T>(&mut self, at: ExprId, what: String) -> R<T> {
         self.report(
@@ -717,14 +797,14 @@ impl Ev<'_> {
     }
 
     /// Charge `n` steps for the array elements an operation at `at` reads,
-    /// before it reads them, when a call evaluated from a declaration is
-    /// under way; outside one no step is counted.
+    /// before it reads them. Outside a call evaluated from a declaration they
+    /// count in the budget of the elaboration alone.
     pub(super) fn charge(&mut self, at: ExprId, n: u64) -> R<()> {
         if self.run.site.is_none() {
-            return Ok(());
+            return self.count(at, n);
         }
         self.run.steps = self.run.steps.saturating_add(n);
-        if self.run.steps > STEPS {
+        if self.run.steps > self.run.most.0 {
             return self.limit(at, format!("more than {STEPS} steps"));
         }
         Ok(())
@@ -740,7 +820,39 @@ impl Ev<'_> {
             );
         }
         self.run.elements = total as u64;
+        self.count(at, n as u64)
+    }
+
+    /// Count `n` elements or values that `at` reads or creates in the budget of
+    /// the elaboration, with the steps taken so far, before it does.
+    #[inline]
+    pub(super) fn count(&mut self, at: ExprId, n: u64) -> R<()> {
+        // Static evaluation has no budget: the rest is kept out of its way.
+        if self.meter.is_none() || n == 0 {
+            return Ok(());
+        }
+        self.count_metered(at, n)
+    }
+
+    #[inline(never)]
+    fn count_metered(&mut self, at: ExprId, n: u64) -> R<()> {
+        self.count_steps();
+        self.spend(n);
+        if self.spent() {
+            return self.limit(at, "the work of the elaboration is at its limit".to_owned());
+        }
+        self.meet_budget();
         Ok(())
+    }
+
+    /// Go back to `steps` steps of the call under way, for work that is done
+    /// again in another way. The budget of the elaboration keeps the steps
+    /// given up: they were taken.
+    pub(super) fn give_up_steps(&mut self, steps: u64) {
+        self.count_steps();
+        self.run.steps = steps;
+        self.run.counted = steps;
+        self.meet_budget();
     }
 
     /// What a call of the declared operator `key` at `e` in a chain of
@@ -783,9 +895,7 @@ impl Ev<'_> {
             None if self.intrinsic_of(key).is_some() => key.name.clone(),
             None => return false,
         };
-        self.run.site = Some(Site { expr: e, callee });
-        self.run.steps = 0;
-        self.run.elements = 0;
+        self.open_site(Site { expr: e, callee });
         true
     }
 
@@ -876,12 +986,10 @@ impl Ev<'_> {
         let top = self.run.site.is_none();
         if top {
             let name = self.ir(body).name.clone();
-            self.run.site = Some(Site {
+            self.open_site(Site {
                 expr: e,
                 callee: name,
             });
-            self.run.steps = 0;
-            self.run.elements = 0;
         }
         let base = self.run.frames.len();
         let saved_cx = self.cx.clone();
@@ -904,7 +1012,7 @@ impl Ev<'_> {
         self.cx = saved_cx;
         self.inst.cur = saved_scope;
         if top {
-            self.run.site = None;
+            self.close_site();
         }
         match r? {
             Some(v) => Ok(v),
@@ -1065,7 +1173,11 @@ impl Ev<'_> {
                 let sub = shape_of(&fsub, &value);
                 (self.default_value(&sub)?, sub)
             } else {
-                self.within(caller, |ev| ev.bind(at, value, fsub))?
+                let bound = self.within(caller, |ev| ev.bind(at, value, fsub))?;
+                if self.meter.is_some() && p.mode == hir::Mode::Inout {
+                    self.count(e, super::direct::elements(&bound.0))?;
+                }
+                bound
             };
             slots[i] = Slot::Object {
                 value,
@@ -1192,7 +1304,7 @@ impl Ev<'_> {
             }
             let pc = self.run.frames[fi].pc;
             self.run.steps += 1;
-            if self.run.steps > STEPS {
+            if self.run.steps > self.run.most.0 {
                 return self.limit(self.run.frames[fi].call, format!("more than {STEPS} steps"));
             }
             if self.cx.arena != ir.arena {
@@ -1755,6 +1867,10 @@ impl Ev<'_> {
                 let (value, sub) = match (init, &sub) {
                     (Some(x), _) => {
                         let v = self.expr_in(*x, Some(&sub))?;
+                        // A variable holds a copy of its own.
+                        if self.meter.is_some() && matches!(decl.kind, DeclKind::Variable { .. }) {
+                            self.count(*x, super::direct::elements(&v))?;
+                        }
                         self.convert_to(*x, v, &sub)?
                     }
                     // An object of a protected type is created by
@@ -1921,6 +2037,7 @@ impl Ev<'_> {
                 }))
             }
             Sub::Record(r) => {
+                self.count(ExprId(u32::MAX), r.fields.len() as u64)?;
                 let mut fields = Vec::with_capacity(r.fields.len());
                 for (_, s) in &r.fields {
                     fields.push(self.default_value(s)?);
@@ -2262,6 +2379,7 @@ impl Ev<'_> {
             v = match (step, &v) {
                 (Step::Elem(o), Value::Array(a)) => a.data.get(*o),
                 (Step::Slice { from, len }, Value::Array(a)) => {
+                    self.spend(*len as u64);
                     let b = a.dims[0];
                     let start = match b.dir {
                         Dir::To => b.left + *from as i64,

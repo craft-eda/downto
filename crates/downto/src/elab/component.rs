@@ -717,6 +717,7 @@ impl<'a> Elab<'a> {
                         &site,
                         self.typing.types.as_ref(),
                         &self.typing.subs,
+                        &self.cev,
                     );
                     let other = super::block::Generic::Other;
                     let g = p.map_or(other, super::block::Generic::Package);

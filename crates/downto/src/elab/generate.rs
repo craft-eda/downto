@@ -114,6 +114,11 @@ impl Elab<'_> {
         };
         let mut v = b.left;
         for i in 0..n {
+            // What is elaborated is given up once the limit on work is passed.
+            self.meter.spend(1);
+            if self.meter.over() {
+                break;
+            }
             // Otherwise the walk counts every block against the limit with
             // the instances around it and reports the first one beyond it,
             // at its statement; one block beyond the limit is enough.
@@ -228,6 +233,7 @@ impl Elab<'_> {
         if self.budget(1).is_none() {
             return ChildKind::Failed;
         }
+        self.meter.spend(1);
         let env = self.copy_env();
         let label = self.alternative_label(region);
         let rel = format!("{}:{}", self.rel, super::walk::segment(statement));
