@@ -1036,7 +1036,12 @@ impl<'a> Ev<'a> {
         // interpreted call reads it first: its errors are its own.
         let cx = std::mem::replace(&mut self.cx, self.root_cx.clone());
         let scope = std::mem::replace(&mut self.inst.cur, self.inst.root);
-        self.count_steps();
+        // The steps of a call that reads it are counted before its own are, and
+        // the call goes on with what it leaves of the budget.
+        let calling = self.meter.is_some() && self.run.site.is_some();
+        if calling {
+            self.pause_budget();
+        }
         let run = self.run.enter_decl(d);
         let apart = self.set_apart(d);
         let failures = self.issues.len();
@@ -1072,7 +1077,9 @@ impl<'a> Ev<'a> {
             *g = true;
         }
         self.run.leave_decl(run);
-        self.meet_budget();
+        if calling {
+            self.resume_budget();
+        }
         self.cx = cx;
         self.inst.cur = scope;
         self.global = outer;
@@ -3139,9 +3146,11 @@ impl<'a> Ev<'a> {
                         x.dims.clone()
                     }
                 };
-                let kept = matches!(a.element, Sub::Scalar(_) | Sub::Other(_)) && dims == x.dims;
-                if !kept {
-                    self.count(e, x.data.len() as u64)?;
+                if self.meter.is_some() {
+                    let same = matches!(a.element, Sub::Scalar(_) | Sub::Other(_));
+                    if !same || dims != x.dims {
+                        self.count(e, x.data.len() as u64)?;
+                    }
                 }
                 let mut data = None;
                 match &a.element {

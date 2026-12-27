@@ -254,8 +254,6 @@ pub(super) struct Saved {
     frames: Vec<Frame>,
     site: Option<Site>,
     steps: u64,
-    counted: u64,
-    most: Most,
     elements: u64,
     store: super::store::Store,
     objects: Vec<Option<Frame>>,
@@ -299,8 +297,6 @@ impl Run {
             frames: std::mem::take(&mut self.frames),
             site: self.site.take(),
             steps: std::mem::take(&mut self.steps),
-            counted: std::mem::take(&mut self.counted),
-            most: std::mem::take(&mut self.most),
             elements: std::mem::take(&mut self.elements),
             store: std::mem::take(&mut self.store),
             objects: std::mem::take(&mut self.objects),
@@ -313,8 +309,6 @@ impl Run {
         self.frames = saved.frames;
         self.site = saved.site;
         self.steps = saved.steps;
-        self.counted = saved.counted;
-        self.most = saved.most;
         self.elements = saved.elements;
         self.store = saved.store;
         self.objects = saved.objects;
@@ -741,10 +735,13 @@ impl Ev<'_> {
         self.run.site = None;
     }
 
-    /// Count the steps taken since they were last counted in the budget of
-    /// the elaboration.
+    /// Count the steps the call under way took since they were last counted in
+    /// the budget of the elaboration.
+    #[inline]
     pub(super) fn count_steps(&mut self) {
-        if let Some(m) = &self.meter {
+        if self.run.site.is_some()
+            && let Some(m) = &self.meter
+        {
             m.spend(self.run.steps.saturating_sub(self.run.counted));
             self.run.counted = self.run.steps;
         }
@@ -753,13 +750,30 @@ impl Ev<'_> {
     /// Let the call under way, whose steps are counted, take no more steps
     /// than the budget leaves: past them the budget is used up, and what is
     /// elaborated is given up.
+    #[inline]
     pub(super) fn meet_budget(&mut self) {
-        self.run.most = Most(self.meter.as_ref().map_or(STEPS, |m| {
-            STEPS.min(self.run.steps.saturating_add(m.left()))
-        }));
+        if let Some(m) = &self.meter {
+            self.run.most = Most(STEPS.min(self.run.steps.saturating_add(m.left())));
+        }
+    }
+
+    /// Count the steps of the call under way as a declaration it reads is
+    /// evaluated.
+    #[cold]
+    pub(super) fn pause_budget(&mut self) {
+        self.count_steps();
+    }
+
+    /// Go on with that call, whose steps are counted, with what the
+    /// declaration left of the budget.
+    #[cold]
+    pub(super) fn resume_budget(&mut self) {
+        self.run.counted = self.run.steps;
+        self.meet_budget();
     }
 
     /// Count `n` units of work in the budget of the elaboration.
+    #[inline]
     pub(crate) fn spend(&self, n: u64) {
         if let Some(m) = &self.meter {
             m.spend(n);
@@ -767,6 +781,7 @@ impl Ev<'_> {
     }
 
     /// Whether the budget of the elaboration is used up.
+    #[inline]
     pub(crate) fn spent(&self) -> bool {
         self.meter.as_ref().is_some_and(|m| m.over())
     }
@@ -810,10 +825,17 @@ impl Ev<'_> {
 
     /// Count `n` elements or values that `at` reads or creates in the budget of
     /// the elaboration, with the steps taken so far, before it does.
+    #[inline]
     pub(super) fn count(&mut self, at: ExprId, n: u64) -> R<()> {
+        // Static evaluation has no budget: the rest is kept out of its way.
         if self.meter.is_none() || n == 0 {
             return Ok(());
         }
+        self.count_metered(at, n)
+    }
+
+    #[inline(never)]
+    fn count_metered(&mut self, at: ExprId, n: u64) -> R<()> {
         self.count_steps();
         self.spend(n);
         if self.spent() {
@@ -1152,7 +1174,7 @@ impl Ev<'_> {
                 (self.default_value(&sub)?, sub)
             } else {
                 let bound = self.within(caller, |ev| ev.bind(at, value, fsub))?;
-                if p.mode == hir::Mode::Inout {
+                if self.meter.is_some() && p.mode == hir::Mode::Inout {
                     self.count(e, super::direct::elements(&bound.0))?;
                 }
                 bound
@@ -1846,7 +1868,7 @@ impl Ev<'_> {
                     (Some(x), _) => {
                         let v = self.expr_in(*x, Some(&sub))?;
                         // A variable holds a copy of its own.
-                        if matches!(decl.kind, DeclKind::Variable { .. }) {
+                        if self.meter.is_some() && matches!(decl.kind, DeclKind::Variable { .. }) {
                             self.count(*x, super::direct::elements(&v))?;
                         }
                         self.convert_to(*x, v, &sub)?
