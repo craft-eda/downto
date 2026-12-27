@@ -425,7 +425,7 @@ fn region_exports(db: &dyn Db, project: Project, arena: Arena, region: RegionId)
     for (name, list) in t.region(lookup).sorted_names() {
         let mut plain = false;
         // The predefined operators of every type share their names, so a list
-        // can be as long as the region.
+        // can be as long as the region. Only a long one is worth hashing.
         let mut met: FastSet<Def> = FastSet::default();
         for item in list {
             if matches!(item.def, ItemDef::Library(_) | ItemDef::Unit) {
@@ -442,7 +442,11 @@ fn region_exports(db: &dyn Db, project: Project, arena: Arena, region: RegionId)
             if let Some(def) = item_def_in(db, &t, arena, item) {
                 // An incomplete type and its full declaration are one.
                 let defs = out.names.entry(name.clone()).or_default();
-                if list.len() == 1 || met.insert(def.clone()) {
+                let new = match list.len() {
+                    0..=64 => !defs.contains(&def),
+                    _ => met.insert(def.clone()),
+                };
+                if new {
                     defs.push(def);
                 }
             }

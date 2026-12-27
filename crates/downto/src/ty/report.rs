@@ -190,7 +190,8 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool, probe: &[Name]) -> T
 /// The primary units of the host, each after those it names. A type or value
 /// can be made of a chain of others, each of another unit: typing and
 /// evaluation would nest once for each where the source has the units in the
-/// other order, and so would finding what an edit leaves valid.
+/// other order, and so would finding what an edit leaves valid. None
+/// where they are too few for that to matter.
 pub(crate) fn units_in_order(db: &dyn Db, project: Project) -> Vec<UnitSource> {
     let mut units = Vec::new();
     for &file in project.files(db).iter() {
@@ -200,6 +201,9 @@ pub(crate) fn units_in_order(db: &dyn Db, project: Project) -> Vec<UnitSource> {
         let stubs = file_units(db, file);
         let primary = stubs.units().iter().filter(|s| resolve::is_primary(s.kind));
         units.extend(primary.map(|s| UnitSource { file, ast: s.ast }));
+    }
+    if units.len() <= resolve::CHAIN {
+        return Vec::new();
     }
     let at: FastMap<UnitSource, usize> = units.iter().enumerate().map(|(i, u)| (*u, i)).collect();
     let edges: Vec<Vec<usize>> = units

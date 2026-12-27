@@ -170,6 +170,9 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
     };
     for unit in ty::units_in_order(db, project) {
         let _ = arena_values(db, project, Arena::Unit(unit));
+        if resolve::unit_id(db, unit).is_some_and(|u| u.kind == UnitKind::PackageInstance) {
+            let _ = eval::instance_issues(db, project, Arena::Unit(unit));
+        }
     }
     let mut keyed = Vec::new();
     for &file in project.files(db).iter() {
