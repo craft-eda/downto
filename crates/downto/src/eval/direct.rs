@@ -1411,6 +1411,40 @@ impl<'a> Ev<'a> {
     // Types and subtypes
 
     pub(super) fn info(&mut self, ty: &Ty) -> R<Arc<TypeInfo>> {
+        let i = self.first_info(ty)?;
+        // Each call elaborates the types of its subprogram (LRM 14.6), whose
+        // ranges can be those of its parameters: what is kept of such a type
+        // can be of another call.
+        if let Ty::Decl(k) = ty
+            && matches!(k.arena, Arena::Body(_))
+            && !self.run.frames.is_empty()
+            && let Some(of_call) = self.frame_decl(k)
+        {
+            let first = match of_call {
+                DeclVal::Subtype(Ok(s)) => s,
+                // Its own declaration is being elaborated.
+                DeclVal::Deferred(Why::Order) => return Ok(i),
+                _ => return Err(Stop::NotStatic(Why::Need)),
+            };
+            if i.first.as_ref() == Some(&first) {
+                return Ok(i);
+            }
+            let base = match (i.kind, first.scalar()) {
+                (Some(Kind::Int), Some(s)) => integer_base(s),
+                _ => i.base,
+            };
+            return Ok(Arc::new(TypeInfo {
+                base,
+                first: Some(first),
+                ..(*i).clone()
+            }));
+        }
+        Ok(i)
+    }
+
+    /// What is known of the type `ty`: of one a subprogram declares, as the
+    /// first call that asked had it.
+    fn first_info(&mut self, ty: &Ty) -> R<Arc<TypeInfo>> {
         // A type of an instance's uninstantiated unit, as the instance has
         // it (LRM 4.9, 6.5.3).
         if let Ty::Decl(k) = ty
@@ -1494,15 +1528,7 @@ impl<'a> Ev<'a> {
                         Some(Kind::Enum(literals.len() as u32)),
                         (0, literals.len() as i64 - 1),
                     ),
-                    (TypeKind::Integer, Some(s)) => {
-                        let fits = |n: Num| matches!(n, Num::I(i) if i32::try_from(i).is_ok());
-                        let base = if fits(s.range.left) && fits(s.range.right) {
-                            ops::I32
-                        } else {
-                            ops::I64
-                        };
-                        (Some(Kind::Int), base)
-                    }
+                    (TypeKind::Integer, Some(s)) => (Some(Kind::Int), integer_base(s)),
                     (TypeKind::Physical { .. }, _) => (Some(Kind::Phys), ops::I64),
                     (TypeKind::Floating, _) => (Some(Kind::Real), ops::I64),
                     _ => (None, ops::I64),
@@ -1579,8 +1605,14 @@ impl<'a> Ev<'a> {
             }
         }
         // An object can be the prefix of `'SUBTYPE` and `'ELEMENT` alone.
-        let object = matches!(chain.last(), Some(SubtypeOf::Object | SubtypeOf::Element))
-            && !self.names_subtype(at);
+        let named = self.names_subtype(at);
+        let object = matches!(chain.last(), Some(SubtypeOf::Object | SubtypeOf::Element)) && !named;
+        // `'SUBTYPE` is of an object, which no other of them denotes (LRM
+        // 16.2.2): typing reported it.
+        let objects = chain.iter().filter(|of| **of == SubtypeOf::Object).count();
+        if objects > usize::from(object && chain.last() == Some(&SubtypeOf::Object)) {
+            return Err(Stop::NotStatic(Why::Typing));
+        }
         let mut s = if object {
             self.object_named(at)?
         } else {
@@ -1697,7 +1729,8 @@ impl<'a> Ev<'a> {
     }
 
     /// Whether the arguments of the name of an array are the discrete range of
-    /// a slice (LRM 8.5).
+    /// a slice: a range, or a subtype indication, which an attribute can give
+    /// (LRM 5.3.2.1, 8.5).
     fn is_range(&mut self, args: &[Assoc]) -> bool {
         let [
             Assoc {
@@ -1713,7 +1746,10 @@ impl<'a> Ev<'a> {
             Expr::Attribute {
                 designator: Some(d),
                 ..
-            } => matches!(d.as_str(), "range" | "reverse_range"),
+            } => matches!(
+                d.as_str(),
+                "range" | "reverse_range" | "subtype" | "element" | "base"
+            ),
             Expr::Apply { prefix, .. } => matches!(
                 self.expr(prefix),
                 Expr::Attribute { designator: Some(d), .. }
@@ -1785,7 +1821,7 @@ impl<'a> Ev<'a> {
                 if let Some(c) = &ind.constraint {
                     self.fitting(ind.mark, c)?;
                 }
-                let base = self.mark(ind.mark)?;
+                let base = self.type_mark(ind.mark)?;
                 match &ind.constraint {
                     None => Ok(base),
                     Some(c) => self.constrain(base, c),
@@ -1803,11 +1839,36 @@ impl<'a> Ev<'a> {
                     return Err(Stop::NotStatic(Why::Typing));
                 };
                 self.fitting(mark, &c)?;
-                let base = self.mark(mark)?;
+                let base = self.type_mark(mark)?;
                 self.constrain(base, &c)
             }
-            _ => self.mark(e),
+            _ => self.type_mark(e),
         }
+    }
+
+    /// The subtype the type mark `e` of a subtype indication denotes. Of an
+    /// attribute that denotes a subtype the type stage reads `'ELEMENT` alone:
+    /// any other mark of that form has no type, for an error in it or not.
+    fn type_mark(&mut self, e: ExprId) -> R<Sub> {
+        let mut at = e;
+        while let Expr::Attribute {
+            prefix,
+            designator: Some(d),
+            ..
+        } = self.expr(at)
+        {
+            if d.as_str() != "element"
+                && matches!(
+                    self.expr(prefix),
+                    Expr::Attribute { designator: Some(p), .. }
+                        if SubtypeOf::named(p.as_str()).is_some()
+                )
+            {
+                return Err(Stop::NotStatic(Why::Typing));
+            }
+            at = prefix;
+        }
+        self.mark(e)
     }
 
     /// Refuse the constraint `c` of the type mark `mark` when typing
@@ -3855,6 +3916,16 @@ impl<'a> Ev<'a> {
             r.dir.word(),
             self.show_num(r.right, ty)?
         ))
+    }
+}
+
+/// The range of the base type of an integer type with the range of `s`.
+fn integer_base(s: &Scalar) -> (i64, i64) {
+    let fits = |n: Num| matches!(n, Num::I(i) if i32::try_from(i).is_ok());
+    if fits(s.range.left) && fits(s.range.right) {
+        ops::I32
+    } else {
+        ops::I64
     }
 }
 

@@ -13,6 +13,7 @@ use downto::design::{
 use downto::{SourceId, base::Severity};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 mod common;
 use common::mutate::Rng;
@@ -370,7 +371,7 @@ const TYPES: &str = "  type words is array (natural range <>) of bit_vector;
 /// The source, what is to be found, and the values of its two instances.
 fn source(seed: u64) -> (String, Vec<Wanted>, [Env; 2]) {
     let mut m = Maker {
-        rng: Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
+        rng: rng(seed),
         next: 0,
         wanted: Vec::new(),
     };
@@ -543,14 +544,289 @@ fn subtypes_of_random_objects_and_elements() {
     if let Some(seed) = number("SUBTYPE_SHOW") {
         println!("{}", source(seed).0);
     }
-    let seeds: Vec<u64> = (1..=number("SUBTYPE_SEEDS").unwrap_or(300)).collect();
-    let all = pool::map(&seeds, |s| format!("seed {s}"), || (), |(), s| (*s, check(*s)));
-    let compared: usize = all.iter().map(|(_, (n, _))| n).sum();
-    let wrong: Vec<String> = (all.iter())
+    assert!(all(check) > 40 * seeds().len());
+}
+
+fn seeds() -> Vec<u64> {
+    let some = std::env::var("SUBTYPE_SEEDS").ok().and_then(|v| v.parse().ok());
+    (1..=some.unwrap_or(300)).collect()
+}
+
+fn rng(seed: u64) -> Rng {
+    Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+}
+
+/// Check the sources of all seeds: how many comparisons, and what is wrong.
+fn all(check: impl Fn(u64) -> (usize, Vec<String>) + Sync) -> usize {
+    let list = pool::map(&seeds(), |s| format!("seed {s}"), || (), |(), s| (*s, check(*s)));
+    let compared = list.iter().map(|(_, (n, _))| n).sum();
+    let wrong: Vec<String> = (list.iter())
         .filter(|(_, (_, w))| !w.is_empty())
         .map(|(s, (_, w))| format!("seed {s}\n  {}", w.join("\n  ")))
         .collect();
-    println!("{} sources, {compared} subtypes and values; {} sources are wrong", seeds.len(), wrong.len());
+    println!("{} sources, {compared} compared; {} are wrong", list.len(), wrong.len());
     assert!(wrong.is_empty(), "{}", wrong[..wrong.len().min(5)].join("\n"));
-    assert!(compared > 40 * seeds.len());
+    compared
+}
+
+/// The unit of `top`, and the errors of the source.
+fn design(text: &str) -> (Vec<Arc<Unit>>, Vec<(String, String)>) {
+    let mut s = Session::default();
+    s.set_file(SourceId(0), "t.vhd", "work", text);
+    let report = s.design(&ElabRequest::new("work", "top")).unwrap();
+    let errors = (report.diagnostics.iter())
+        .filter(|(_, d)| d.severity == Severity::Error)
+        .map(|(_, d)| {
+            let at = text.get(d.span.range.clone()).unwrap_or_default();
+            (d.code.to_string(), format!("{} {} at {at:?}", d.code, d.message))
+        })
+        .collect();
+    (report.design.units.iter().map(|u| u.unit.clone()).collect(), errors)
+}
+
+/// A type that a function declares, over its parameters 0 and 1.
+#[derive(Clone)]
+enum Local {
+    /// The subtype of a parameter.
+    Of(usize),
+    /// An array as long as a parameter or a number says.
+    Array(Result<usize, i64>, Box<Local>),
+    /// A record of one element `a`.
+    Record(Box<Local>),
+}
+
+/// Each call of a function elaborates its types (LRM 14.6): one function is
+/// called with parameters of several sizes, and calls itself with others before
+/// it uses its types.
+#[test]
+fn types_of_subprograms_are_those_of_the_call() {
+    let compared = all(|seed| {
+        let mut r = rng(seed);
+        let mut types: Vec<(String, Local)> = Vec::new();
+        let mut held = String::new();
+        let mut objects = String::new();
+        let mut uses = String::new();
+        // The lengths that the result has, each a digit to the base 11.
+        let mut digits: Vec<Result<usize, i64>> = Vec::new();
+        for i in 0..2 + r.below(5) {
+            let p = r.below(2);
+            let x = ["x", "y"][p];
+            let (element, of) = match r.below(4) {
+                0 => (format!("{x}'subtype"), Local::Of(p)),
+                1 => (format!("bit_vector({x}'range)"), Local::Of(p)),
+                2 => (format!("bit_vector(1 to {x}'length)"), Local::Of(p)),
+                _ if types.is_empty() => (format!("bit_vector({x}'reverse_range)"), Local::Of(p)),
+                _ => types[r.below(types.len())].clone(),
+            };
+            let q = r.below(2);
+            let y = ["x", "y"][q];
+            let n = 1 + r.below(4) as i64;
+            let (text, ty) = match r.below(6) {
+                0 => (format!("type t{i} is array (1 to {n}) of {element}"), Local::Array(Err(n), of.into())),
+                1 => (format!("type t{i} is array ({y}'range) of {element}"), Local::Array(Ok(q), of.into())),
+                2 => (
+                    format!("type t{i} is array (integer range 1 to {y}'length) of {element}"),
+                    Local::Array(Ok(q), of.into()),
+                ),
+                3 => (format!("type t{i} is record a : {element}; end record"), Local::Record(of.into())),
+                4 => (
+                    format!("type u{i} is array (natural range <>) of {element};\n  subtype t{i} is u{i}({y}'range)"),
+                    Local::Array(Ok(q), of.into()),
+                ),
+                _ => (format!("subtype t{i} is {element}"), of),
+            };
+            let _ = writeln!(held, "  {text};");
+            let _ = writeln!(objects, "  variable v{i} : t{i};");
+            types.push((format!("t{i}"), ty.clone()));
+            let (mut path, mut at) = (format!("v{i}"), &ty);
+            loop {
+                match at {
+                    Local::Of(p) => {
+                        let x = ["x", "y"][*p];
+                        let _ = writeln!(uses, "    {path} := {x};");
+                        digits.push(Ok(*p));
+                        let _ = writeln!(uses, "    n := (n * 11 + {path}'length) mod 1000003;");
+                        break;
+                    }
+                    Local::Array(l, e) => {
+                        digits.push(*l);
+                        let _ = writeln!(uses, "    n := (n * 11 + {path}'length) mod 1000003;");
+                        path = format!("{path}({path}'right)");
+                        at = e;
+                    }
+                    Local::Record(e) => {
+                        path += ".a";
+                        at = e;
+                    }
+                }
+            }
+        }
+        // In a package with a generic, or not.
+        let function = "function f(x, y : bit_vector; depth : natural) return natural";
+        let body = format!(
+            "{function} is\n{held}{objects}  variable n : natural := 0;\nbegin\n\
+             \x20 if depth > 0 then\n    n := f(y, x, depth - 1) + f(\"10\", x, depth - 1);\n    n := 0;\n  end if;\n\
+             {uses}  return n;\nend function;\n"
+        );
+        let packed = r.below(2) == 0;
+        let mut text = format!(
+            "package gp is generic (w : natural); {function}; end package;\n\
+             package body gp is\n{body}end package body;\n\
+             entity top is end entity;\narchitecture rtl of top is\n"
+        );
+        text += &if packed { "package gi is new work.gp generic map (1);\n".into() } else { body };
+        let mut wanted = Vec::new();
+        for c in 0..5 {
+            let mut actual = |name: &str| {
+                let (low, n) = (r.below(4), 1 + r.below(6));
+                let high = low + n - 1;
+                let range = if r.below(2) == 0 { format!("{low} to {high}") } else { format!("{high} downto {low}") };
+                let _ = writeln!(text, "constant {name}{c} : bit_vector({range}) := (others => '0');");
+                n as i64
+            };
+            let sizes = [actual("x"), actual("y")];
+            let f = if packed { "gi.f" } else { "f" };
+            let _ = writeln!(text, "constant r{c} : natural := {f}(x{c}, y{c}, {});", r.below(3));
+            let length = |d: &Result<usize, i64>| d.map_or_else(|n| n, |p| sizes[p]);
+            wanted.push((format!("r{c}"), digits.iter().fold(0, |n, d| (n * 11 + length(d)) % 1_000_003)));
+        }
+        text += "begin\nend architecture;\n";
+        let (units, errors) = design(&text);
+        let mut wrong: Vec<String> = errors.into_iter().map(|(_, m)| m).collect();
+        for (name, right) in &wanted {
+            let has = units.iter().flat_map(|u| &u.objects).find(|o| o.name.as_str() == name).and_then(integer);
+            if has != Some(*right) {
+                wrong.push(format!("{name} is {has:?}, not {right}"));
+            }
+        }
+        if !wrong.is_empty() {
+            wrong.push(text);
+        }
+        (wanted.len(), wrong)
+    });
+    assert!(compared >= 5 * seeds().len());
+}
+
+/// A slice by each form of a discrete range (LRM 5.3.2.1, 8.5) is no error, and
+/// its subtype is unknown or has that range; that of an element is known.
+#[test]
+fn slices_by_every_form_of_a_range() {
+    let compared = all(|seed| {
+        let mut r = rng(seed);
+        let low = r.below(4);
+        let high = low + 1 + r.below(4);
+        let (first, last) = (r.below(3), high + r.below(3));
+        let first = first.min(low);
+        let up = r.below(2) == 0;
+        let range = |a: usize, b: usize, up: bool| if up { format!("{a} to {b}") } else { format!("{b} downto {a}") };
+        let of = range(low, high, up);
+        let mut text = format!(
+            "entity top is end entity;\narchitecture rtl of top is\n\
+             type words is array (integer range <>) of bit_vector(1 downto 0);\n\
+             subtype sub is integer range {of};\nsubtype wide is integer range {};\n\
+             type subs is array (0 to 1) of sub;\nsignal k : sub;\nsignal ks : subs;\n\
+             signal same : bit_vector({of});\nsignal back : bit_vector({});\n\
+             signal two : words({of});\nconstant m : words({}) := (others => \"01\");\n",
+            range(first, last, up),
+            range(low, high, !up),
+            range(first, last, up),
+        );
+        let forms = [
+            "k'subtype".into(),
+            "ks'element".into(),
+            "ks(0)'subtype".into(),
+            "ks'subtype'element".into(),
+            "sub".into(),
+            "same'range".into(),
+            "same'range(1)".into(),
+            "back'reverse_range".into(),
+            "back'reverse_range(1)".into(),
+            "same'subtype'range".into(),
+            "two'range".into(),
+            of.clone(),
+            format!("sub range {of}"),
+            format!("wide range {of}"),
+            "integer range same'range".into(),
+        ];
+        let right = format!("[{of}][1 downto 0]bit");
+        let length = (high - low + 1) as i64;
+        for (i, f) in forms.iter().enumerate() {
+            let _ = writeln!(
+                text,
+                "signal s{i} : m({f})'subtype;\nsignal e{i} : m({f})'element;\n\
+                 signal d{i} : m({f})({low})'subtype;\n\
+                 constant l{i} : natural := m({f})'length;\n\
+                 constant c{i} : m({f})'subtype := (others => \"10\");"
+            );
+        }
+        text += "begin\nend architecture;\n";
+        let (units, errors) = design(&text);
+        let mut wrong: Vec<String> = errors.into_iter().map(|(_, m)| m).collect();
+        let mut compared = 0;
+        for (i, f) in forms.iter().enumerate() {
+            for (letter, right) in [('s', &*right), ('c', &*right), ('e', "[1 downto 0]bit"), ('d', "[1 downto 0]bit")] {
+                let name = format!("{letter}{i}");
+                let found = units.iter().find_map(|u| Some((u, u.objects.iter().find(|o| o.name.as_str() == name)?)));
+                let has = found.map_or("none".into(), |(u, o)| known(u, &o.ty));
+                compared += 1;
+                if has != right && has != "unknown" {
+                    wrong.push(format!("{name}, by {f}, is {has}, not {right}"));
+                }
+            }
+            let name = format!("l{i}");
+            let l = units.iter().flat_map(|u| &u.objects).find(|o| o.name.as_str() == name);
+            compared += 1;
+            if l.and_then(integer).is_some_and(|n| n != length) {
+                wrong.push(format!("the length by {f} is not {length}"));
+            }
+        }
+        if !wrong.is_empty() {
+            wrong.push(text);
+        }
+        (compared, wrong)
+    });
+    assert!(compared >= 75 * seeds().len());
+}
+
+/// Attributes that follow each other on any prefix, an error or not, leave a
+/// design: DT0601 is an error of the tool.
+#[test]
+fn attributes_in_a_row_leave_a_design() {
+    let compared = all(|seed| {
+        let mut r = rng(seed);
+        let mut text = String::from(
+            "entity top is end entity;\narchitecture rtl of top is\n\
+             type words is array (natural range <>) of bit_vector(1 to 2);\n\
+             type pair is record a : words(1 to 2); k : natural; end record;\n\
+             subtype sub is words(0 to 3);\nsignal s : bit_vector(1 to 2);\nsignal w : sub;\n\
+             signal p : pair;\nsignal k : integer range 0 to 3;\nalias al : words(1 to 4) is w;\n",
+        );
+        let prefixes = ["s", "w", "p", "p.a", "k", "al", "sub", "words", "natural", "w(0)", "w(k'subtype)", "missing"];
+        let some = 6;
+        for i in 0..some {
+            let mut mark = prefixes[r.below(prefixes.len())].to_string();
+            for _ in 0..1 + r.below(4) {
+                mark += ["'subtype", "'subtype", "'element", "'element", "'base"][r.below(5)];
+            }
+            let _ = match r.below(6) {
+                0 => writeln!(text, "constant c{i} : natural := {mark}'length;"),
+                1 => writeln!(text, "subtype t{i} is {mark};\nsignal c{i} : t{i};"),
+                2 => writeln!(text, "type t{i} is array (1 to 2) of {mark};\nsignal c{i} : t{i};"),
+                3 => writeln!(text, "signal c{i} : {mark}(1 to 2);"),
+                4 => writeln!(text, "function f{i}(x : {mark}) return {mark} is\n  variable v : {mark};\nbegin\n  return v;\nend function;"),
+                _ => writeln!(text, "signal c{i} : {mark};"),
+            };
+        }
+        text += "begin\nend architecture;\n";
+        let (units, errors) = design(&text);
+        let mut wrong: Vec<String> = errors.into_iter().filter(|(c, _)| c == "DT0601").map(|(_, m)| m).collect();
+        if units.is_empty() {
+            wrong.push("no design".into());
+        }
+        if !wrong.is_empty() {
+            wrong.push(text);
+        }
+        (some, wrong)
+    });
+    assert!(compared > 0);
 }
