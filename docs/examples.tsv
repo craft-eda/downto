@@ -402,6 +402,11 @@ DS-14	long_expressions_are_lowered_on_a_small_stack
 DT-06	a_table_of_every_clause_is_counted_by_status
 DS-10	lit::design
 DS-10	corpus_tops_have_designs
+DS-3	three_packages_in_each_other
+DS-3	four_packages_in_each_other
+DS-9	values_of_random_nested_instances
+DS-12	values_of_random_nested_instances
+DS-14	packages_inside_themselves_have_designs_that_end
 DS-10	subprograms_are_lowered_in_linear_work
 DS-14	subprograms_are_lowered_in_linear_work
 DS-14	chains_of_calls_are_lowered_on_a_small_stack

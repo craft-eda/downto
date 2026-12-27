@@ -20,9 +20,7 @@
 -- CHECK-NEXT: port i : in type 0, unresolved at
 -- CHECK-NEXT: port o : out type 0, unresolved at
 -- CHECK-NEXT: global 0 work.pi.gs : type 0, unresolved = 1 at
--- CHECK-NEXT: global 1 work.pi.w : type 2 = 3 at
--- CHECK-NEXT: global 2 work.pj.gs : type 0, unresolved = 1 at
--- CHECK-NEXT: global 3 work.pj.w : type 2 = 8 at
+-- CHECK-NEXT: global 1 work.pj.gs : type 0, unresolved = 1 at
 -- CHECK-NEXT: process in block 0: process on i at
 -- CHECK-NEXT: o <= (subprogram 3(i) + subprogram 7(i)) : type 1
 -- CHECK-NEXT: subprogram 0: impure function work.pi(body).outer[std.standard.integer return std.standard.integer].mid[std.standard.integer return std.standard.integer].l1.inner.df[std.standard.integer, work.pi(body).outer[std.standard.integer return std.standard.integer].mid[std.standard.integer return std.standard.integer].lp.u, work.pi(body).outer[std.standard.integer return std.standard.integer].mid[std.standard.integer return std.standard.integer].lp.e return std.standard.integer] return type 0 in subprogram 2 at
@@ -33,7 +31,7 @@
 -- CHECK-NEXT: variable cc : type 6 = c at
 -- CHECK-NEXT: if (cc = red) : type 8
 -- CHECK-NEXT: return value unknown 1
--- CHECK-NEXT: return value ((((((a + y) + z) + global 0) + global 1) + n) + m) : type 1
+-- CHECK-NEXT: return value ((((((a + 7) + 9) + global 0) + 3) + n) + m) : type 1
 -- CHECK-NEXT: subprogram 1: impure function work.pi(body).outer[std.standard.integer return std.standard.integer].mid[std.standard.integer return std.standard.integer].l1.lf[std.standard.integer, work.pi(body).outer[std.standard.integer return std.standard.integer].mid[std.standard.integer return std.standard.integer].lp.u return std.standard.integer] return type 0 in subprogram 2 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
 -- CHECK-NEXT: parameter x : constant in type 5 at
@@ -56,7 +54,7 @@
 -- CHECK-NEXT: variable cc : type 11 = c at
 -- CHECK-NEXT: if (cc = red) : type 8
 -- CHECK-NEXT: return value unknown 3
--- CHECK-NEXT: return value ((((((a + y) + z) + global 2) + global 3) + n) + m) : type 1
+-- CHECK-NEXT: return value ((((((a + 7) + 9) + global 1) + 8) + n) + m) : type 1
 -- CHECK-NEXT: subprogram 5: impure function work.pj(body).outer[std.standard.integer return std.standard.integer].mid[std.standard.integer return std.standard.integer].l1.lf[std.standard.integer, work.pj(body).outer[std.standard.integer return std.standard.integer].mid[std.standard.integer return std.standard.integer].lp.u return std.standard.integer] return type 0 in subprogram 6 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
 -- CHECK-NEXT: parameter x : constant in type 10 at

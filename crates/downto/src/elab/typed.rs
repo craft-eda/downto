@@ -678,6 +678,7 @@ impl<'a> Replay<'a> {
         let (db, project) = (self.db, self.project);
         let mut env = Env::inside(self.env.clone());
         env.decls.extend(parameters);
+        env.holder = site.as_ref().map(|(c, _)| (arena, (*c).clone()));
         let env = Rc::new(env);
         let mut ev = match site {
             None => Ev::elaborating(db, project, arena, env, &mut self.cxs),

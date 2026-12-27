@@ -693,6 +693,11 @@ impl Ev<'_> {
         if !subprogram_site(site) {
             return None;
         }
+        // An uninstantiated one is elaborated with the instances of the package
+        // around it, not with the subprogram (LRM 14.4.2.9).
+        if super::instances::in_nested_uninstantiated(self.db, self.project, k) {
+            return None;
+        }
         if !self.inst.called.contains_key(&k.arena) {
             let found = self.subprogram_instances(k.arena, env.clone());
             self.inst.called.insert(k.arena, found);
@@ -1098,6 +1103,7 @@ impl<'a> Ev<'a> {
         ev.inst.root = root;
         ev.inst.cur = root;
         ev.give_enclosing();
+        ev.elaborate_around();
         for (d, v) in &info.values {
             if !matches!(open_stop(v), Some(w) if w != Why::Limit) {
                 ev.set_own(*d, v.clone());
@@ -1382,6 +1388,7 @@ impl<'a> Part<'a> {
         ev.inst.root = root;
         ev.inst.cur = root;
         ev.give_enclosing();
+        ev.elaborate_around();
         Self {
             ev,
             arena,
@@ -1529,6 +1536,22 @@ impl Ev<'_> {
                 .is_some_and(|k| shape.inside(&k))
             {
                 self.conditional[i] = None;
+            }
+        }
+    }
+
+    /// [`Self::elaborate_inside`] for the instances around the root one: the
+    /// block or call that elaborates it elaborates those too (LRM 14.4.2.9).
+    fn elaborate_around(&mut self) {
+        let mut at = self.inst.root;
+        while let Some(s) = self.inst.get(at)
+            && s.parent < at
+        {
+            at = s.parent;
+            if let Some(s) = self.inst.get(at)
+                && let Some(shape) = s.shape()
+            {
+                self.elaborate_inside(shape);
             }
         }
     }

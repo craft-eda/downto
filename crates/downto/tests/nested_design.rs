@@ -6,11 +6,12 @@
 //! it, and so is its instance, `i2` to `i4`. The first is in a library, an
 //! architecture, a block, a generate statement, a process or a function, with
 //! two instances `i1` and `j1`. Every name has the number of the package that
-//! declares it, so what a design names is checked from the names alone.
+//! declares it, so what a design names is checked from the names alone. Each
+//! value and bound follows from the number and the actual of `i1` or `j1`.
 use downto::api::{ElabRequest, Session};
 use downto::design::{
-    BaseType, Body, Call, Callee, DeclarationId, ExprKind, GlobalOrigin, ObjectKind, Segment, StmtKind,
-    Unit,
+    BaseType, Body, Bounds, Call, Callee, DeclarationId, ExprKind, GlobalOrigin, IndexRange, Init, Known, ObjectId, ObjectKind, Segment, StmtKind,
+    TypeKind, Unit, Value,
 };
 use downto::{SourceId, base::Severity, dump};
 use std::fmt::Write as _;
@@ -72,14 +73,15 @@ fn package(k: usize, steps: &[(At, At)], signals: bool) -> (String, String) {
          function m{k}(q{k} : integer) return integer);\n type t{k} is (u{k}, v{k});\n \
          type r{k} is record d{k} : integer; end record;\n \
          subtype a{k} is bit_vector(0 to 3);\n \
-         {class} s{k} : integer := 1;\n constant c{k} : integer := n{k} + 1;\n \
+        {class} s{k} : integer := 1;\n constant c{k} : integer := n{k} + 1;\n \
+         subtype sa{k} is integer range n{k} to c{k};\n \
          impure function f{k}(b{k} : integer) return integer;\n"
     );
     let mut body = format!(
         "package body g{k} is\n impure function h{k}(e{k} : integer) return integer is\n \
          begin\n  return e{k} + s{k} + c{k} + n{k};\n end;\n"
     );
-    let mut local = String::new();
+    let mut local = format!("  variable va{k} : sa{k};\n");
     let mut result = format!("w{k} + m{k}(b{k})");
     let mut early = format!("x{k} = u{k}");
     if k > 1 {
@@ -87,7 +89,16 @@ fn package(k: usize, steps: &[(At, At)], signals: bool) -> (String, String) {
         let o = k - 1;
         let _ = write!(
             spec,
-            " {class} y{k} : t{o} := v{o};\n impure function p{k}(z{k} : t{o}) return t{o};\n"
+            " {class} y{k} : t{o} := v{o};\n impure function p{k}(z{k} : t{o}) return t{o};\n \
+             subtype sb{k} is integer range n{o} to c{k};\n \
+             subtype sc{k} is sb{k} range c{o} to n{k};\n \
+             subtype sd{k} is bit_vector(n{o} to c{o});\n"
+        );
+        let _ = write!(
+            local,
+            "  constant cb{k} : integer := c{o} + 1000;\n  constant cc{k} : integer := sc{k}'left;\n  \
+             variable vb{k} : sb{k};\n  variable vc{k} : sc{k};\n  variable vd{k} : sd{k};\n  \
+             variable ve{k} : integer range c{o} to n{k};\n"
         );
         let _ = write!(
             body,
@@ -203,6 +214,8 @@ struct Found {
     values: usize,
     /// Those that name a type of the other instance of the first package.
     foreign_types: usize,
+    /// Those with a value or bound that is not what the generic maps give.
+    inexact: usize,
     /// Those with something unknown, and with an unknown callee.
     unknown: usize,
     uncalled: usize,
@@ -232,7 +245,87 @@ fn of_type(u: &Unit, t: usize) -> Option<&str> {
     ways.find_map(|w| w.into_iter().find(|n| ACTUALS.iter().any(|(i, _)| i == n)))
 }
 
-fn check(outer: Outer, steps: &[(At, At)], out: &mut Found) {
+/// The bounds of the subtype of an object, or of its index subtype.
+fn bounds(u: &Unit, o: ObjectId) -> Option<(i64, i64)> {
+    let ty = u.objects[o.index()].ty.known()?;
+    let range = match &u.types[ty.index()].kind {
+        TypeKind::Integer { range: Bounds::Static(range) } => range,
+        TypeKind::Array { indexes, .. } => match &indexes[0].range {
+            IndexRange::Static(range) => range,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some((range.left, range.right))
+}
+
+/// What is not the value or bound that the generic maps give (LRM 6.5.7.2).
+/// `n1` is the actual of the first package, `n2` is 1000 more, and `c1` and
+/// `c2` are one more than those.
+fn inexact(u: &Unit, deepest: usize) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let (mut due, mut functions) = (Vec::new(), 0);
+    for s in &u.subprograms {
+        let way = way(u, s.declaration);
+        let Some((letter @ ("f" | "h"), k)) = way.last().and_then(|n| numbered(n)) else { continue };
+        let Some((_, first)) = ACTUALS.iter().find(|(i, _)| way.contains(i)) else {
+            wrong.push(format!("{way:?} is of no instance"));
+            continue;
+        };
+        let n = |k: u32| i64::from(*first) + 1000 * (i64::from(k) - 1);
+        let c = |k: u32| n(k) + 1;
+        if letter == "h" {
+            due.extend([c(k), n(k)]);
+            continue;
+        }
+        functions += 1;
+        due.extend((1..=k).flat_map(|j| [c(j), n(j)]));
+        let mut objects = 0;
+        for &l in &s.locals {
+            let name = u.objects[l.index()].name.as_str();
+            let o = k.saturating_sub(1);
+            let (found, right) = match name.get(..2) {
+                Some("va") => (bounds(u, l), (n(k), c(k))),
+                Some("vb") => (bounds(u, l), (n(o), c(k))),
+                Some("vc" | "ve") => (bounds(u, l), (c(o), n(k))),
+                Some("vd") => (bounds(u, l), (n(o), c(o))),
+                Some("cb" | "cc") => {
+                    let value = match &u.objects[l.index()].init {
+                        Some(Init::Value(Known::Known(Value::Integer(v)))) => Some((*v, *v)),
+                        _ => None,
+                    };
+                    let right = if name.starts_with("cb") { c(k) } else { c(o) };
+                    (value, (right, right))
+                }
+                _ => continue,
+            };
+            objects += 1;
+            if found != Some(right) {
+                wrong.push(format!("{name} of {way:?} has {found:?} and not {right:?}"));
+            }
+        }
+        if objects != if k == 1 { 1 } else { 7 } {
+            wrong.push(format!("{objects} objects of {way:?} have bounds and values"));
+        }
+    }
+    if functions != ACTUALS.len() * deepest {
+        wrong.push(format!("{functions} functions and not {} for each instance", deepest));
+    }
+    let mut read: Vec<i64> = (u.exprs.iter())
+        .filter_map(|x| match x.kind {
+            ExprKind::Value(Value::Integer(v)) if v >= 100 => Some(v),
+            _ => None,
+        })
+        .collect();
+    read.sort_unstable();
+    due.sort_unstable();
+    if read != due {
+        wrong.push(format!("the bodies read {read:?} and not {due:?}"));
+    }
+    wrong
+}
+
+fn check(outer: Outer,steps: &[(At, At)], out: &mut Found) {
     let text = source(outer, steps);
     let mut s = Session::default();
     s.set_file(SourceId(0), "t.vhd", "work", text.as_str());
@@ -310,6 +403,9 @@ fn check(outer: Outer, steps: &[(At, At)], out: &mut Found) {
             lost.push(format!("{read} reads of parameters and not {due}"));
         }
         note(&mut out.parameters, lost);
+        let unknowns = u.unknowns.iter().map(|x| format!("unknown: {}", x.what)).collect();
+        note(&mut out.unknown, unknowns);
+        note(&mut out.inexact, inexact(u, deepest));
         // Each `f` calls what its generic function denotes, through the actuals
         // of the instances around it.
         let calls = || {
@@ -336,7 +432,6 @@ fn check(outer: Outer, steps: &[(At, At)], out: &mut Found) {
         out.uncalled += usize::from(
             calls().chain(stmts).any(|c| matches!(c.callee, Callee::Unknown(_))),
         );
-        out.unknown += usize::from(!u.unknowns.is_empty());
     }
     // A value and a type are of the instance that the callee, global or type is
     // of: those of two instances are distinct (LRM 4.9, 6.2).
@@ -390,7 +485,8 @@ fn check_all(cases: &[Case]) {
     let sum = |of: fn(&Found) -> usize| all.iter().map(of).sum::<usize>();
     println!(
         "{} sources: {} errors, {} DT0601, wrong: {} objects, {} types, {} callees, \
-         {} parameters, {} values, {} types of the other instance; {} with an unknown, {} with an unknown callee",
+         {} parameters, {} values, {} types of the other instance, \
+         {} inexact values; {} with an unknown, {} with an unknown callee",
         cases.len(),
         sum(|f| f.errors),
         sum(|f| f.internal),
@@ -400,6 +496,7 @@ fn check_all(cases: &[Case]) {
         sum(|f| f.parameters),
         sum(|f| f.values),
         sum(|f| f.foreign_types),
+        sum(|f| f.inexact),
         sum(|f| f.unknown),
         sum(|f| f.uncalled),
     );

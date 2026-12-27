@@ -10,6 +10,7 @@
 //! they are neither evaluated nor reported again, so an error that static
 //! evaluation found is reported once, by the eval stage.
 use super::direct::{Cx, Ev, Own, Slot};
+use super::instance::InNested;
 use super::subtype::{Pairs, Sub};
 use super::value::Value;
 use super::{DeclVal, Issue, Stop, Why, arena_values};
@@ -53,6 +54,9 @@ pub(crate) struct Env {
     /// The package instances elaborated here, and what each generic package
     /// denotes (LRM 14.3.3.5, 14.4.2.9).
     pub(crate) packages: FastMap<crate::resolve::Container, super::packages::PackageActual>,
+    /// For the body of a subprogram of a package instance that is entered,
+    /// the instance: what the body declares is of it too (LRM 4.9).
+    pub(crate) holder: Option<(Arena, crate::resolve::Container)>,
     /// Whether one of them has a home ([`super::home`]).
     pub(crate) homes: bool,
     /// For code that runs in the home of a package, the blocks there,
@@ -408,6 +412,18 @@ impl Env {
             match env.parent.as_deref() {
                 Some(p) => env = p,
                 None => return env.around.as_ref()?.decl(key),
+            }
+        }
+    }
+
+    /// The package instance that the body `arena` of a subprogram is of,
+    /// where the call entered is of one.
+    pub(crate) fn holder(&self, arena: Arena) -> Option<&crate::resolve::Container> {
+        let mut env = self;
+        loop {
+            match &env.holder {
+                Some((a, c)) if *a == arena => return Some(c),
+                _ => env = env.parent.as_deref()?,
             }
         }
     }
@@ -1246,7 +1262,10 @@ impl Ev<'_> {
     /// here, but those without a value.
     pub(crate) fn declared(&mut self) -> Vec<(DeclKey, DeclVal)> {
         let mut out = Vec::new();
-        for i in 0..self.decl_count() {
+        // The declarations of a generic package are elaborated with each of
+        // its instances alone (LRM 14.4.2.9).
+        let nested = InNested::of(self.db, self.project, self.root_arena());
+        for i in (0..self.decl_count()).filter(|&i| !nested.has(i)) {
             let Some(k) = self.root_cx.table_key(DeclId(i as u32)) else {
                 continue;
             };

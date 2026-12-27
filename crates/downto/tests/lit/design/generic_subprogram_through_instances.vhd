@@ -12,7 +12,7 @@
 -- CHECK-NEXT: return value (a + 1) : type 1
 -- CHECK-NEXT: subprogram 1: function work.top(rtl).pa(body).outer[std.standard.integer return std.standard.integer].l1.lf[std.standard.integer return std.standard.integer] return type 0 in subprogram 2 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
--- CHECK-NEXT: return value (subprogram 0(a) + w) : type 1
+-- CHECK-NEXT: return value (subprogram 0(a) + 3) : type 1
 -- CHECK-NEXT: subprogram 2: function work.top(rtl).pa.outer[std.standard.integer return std.standard.integer] return type 0 in block 0 at
 -- CHECK-NEXT: parameter n : constant in type 0 at
 -- CHECK-NEXT: return value subprogram 1(n) : type 0
