@@ -1,0 +1,1825 @@
+//! The words of a unit: the items of its concurrent signal assignments, and
+//! the refusals of its other processes.
+//!
+//! A process is looked at first and lowered after. [`Lower::plan`] executes
+//! its statement and finds the reasons against items for it. Only where there
+//! is none are its expressions copied and its items made, so nothing is left
+//! of a process that is refused.
+use super::activity::{Observed, Reader, is_edge};
+use super::expr::{operands, renamed};
+use super::model::{
+    Alternative, Arm, Delay, Driven, Expr, ExprKind, Item, ItemId, ItemKind, Mechanism, Outcome,
+    Part, Process, Reason, Refusal, RefusalId, Refused, Start, Target, WordUnit,
+};
+use super::names::{
+    Difference, End, Name, Shape, Types, at, length, name, overlap, position, shown,
+};
+use crate::base::{FastMap, FastSet};
+use crate::design::{
+    self, BaseType, Body, Bounds, Call, Callee, Choice, DeclarationId, DesignUnit, Elements,
+    ExprId, GlobalOrigin, IndexRange, Init, Known, Mode, ObjectId, ObjectKind, Operation,
+    ParameterClass, ProcessId, ProcessOrigin, Range, RegionKind, Scope, Segment, Selector,
+    Sensitivity, SpanId, StmtId, StmtKind, Type, TypeId, TypeKind, Unit, UnknownId, Value,
+};
+use std::borrow::Cow;
+
+/// The most parts of one signal in an aggregate target that are compared one
+/// by one with a name assigned to it. With more, any part counts as kept.
+const PARTS: usize = 16;
+
+/// A reason against items for a process.
+struct Fault {
+    reason: Reason,
+    span: SpanId,
+    message: String,
+    unknown: Option<UnknownId>,
+}
+
+/// The first of the reasons found so far, in the order of WS-12.
+struct Faults<'a> {
+    of: &'a DesignUnit,
+    first: Option<Fault>,
+}
+
+impl Faults<'_> {
+    fn add(&mut self, reason: Reason, span: SpanId, message: impl Into<String>) {
+        self.put(reason, span, None, || message.into());
+    }
+
+    /// Something the design does not know.
+    fn unknown(&mut self, u: UnknownId, span: SpanId) {
+        let unit = &*self.of.unit;
+        self.put(Reason::Unknown, span, Some(u), || unknown_message(unit, u));
+    }
+
+    fn put(
+        &mut self,
+        reason: Reason,
+        span: SpanId,
+        unknown: Option<UnknownId>,
+        message: impl FnOnce() -> String,
+    ) {
+        let key = |reason: Reason, span: SpanId| (reason, self.of.span(span));
+        if let Some(f) = &self.first
+            && key(f.reason, f.span) <= key(reason, span)
+        {
+            return;
+        }
+        self.first = Some(Fault {
+            reason,
+            span,
+            message: message(),
+            unknown,
+        });
+    }
+}
+
+/// What a subtype is made of, as far as it matters to an expression.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    /// Discrete types, and arrays and records of such.
+    Discrete,
+    /// With an access, file or protected type.
+    Access,
+    /// With a range that has a value only when the design runs.
+    Dynamic,
+    Unknown(UnknownId),
+}
+
+impl Class {
+    fn rank(self) -> u32 {
+        match self {
+            Self::Discrete => 0,
+            Self::Access => 2,
+            Self::Dynamic => 3,
+            Self::Unknown(_) => 4,
+        }
+    }
+}
+
+/// Whether each type is physical or floating-point or has an element that is.
+fn numeric(types: &[Type]) -> Vec<bool> {
+    let mut out: Vec<bool> = Vec::with_capacity(types.len());
+    for t in types {
+        let of = |t: TypeId| out.get(t.index()).copied().unwrap_or(false);
+        let numeric = match &t.kind {
+            TypeKind::Physical { .. } | TypeKind::Floating { .. } => true,
+            TypeKind::Array { element, .. } => of(*element),
+            TypeKind::Record { fields } => fields.iter().any(|f| of(f.ty)),
+            _ => false,
+        };
+        out.push(numeric);
+    }
+    out
+}
+
+fn classes(types: &[Type]) -> Vec<Class> {
+    let mut out: Vec<Class> = Vec::with_capacity(types.len());
+    for t in types {
+        let of = |t: TypeId| out.get(t.index()).copied().unwrap_or(Class::Dynamic);
+        let class = match &t.kind {
+            TypeKind::Enumeration { range, .. } | TypeKind::Integer { range } => match range {
+                Bounds::Static(_) => Class::Discrete,
+                Bounds::Dynamic(_) => Class::Dynamic,
+            },
+            TypeKind::Physical { .. } | TypeKind::Floating { .. } => Class::Discrete,
+            TypeKind::Array { indexes, element } => {
+                let ranges = indexes.iter().map(|i| match i.range {
+                    IndexRange::Static(_) | IndexRange::Open => Class::Discrete,
+                    IndexRange::Dynamic(_) => Class::Dynamic,
+                    IndexRange::Unknown(u) => Class::Unknown(u),
+                });
+                ranges
+                    .chain([of(*element)])
+                    .max_by_key(|c| c.rank())
+                    .unwrap_or(Class::Discrete)
+            }
+            TypeKind::Record { fields } => (fields.iter().map(|f| of(f.ty)))
+                .max_by_key(|c| c.rank())
+                .unwrap_or(Class::Discrete),
+            TypeKind::Access { .. } | TypeKind::File { .. } | TypeKind::Protected => Class::Access,
+        };
+        out.push(class);
+    }
+    out
+}
+
+const NOT_STATIC: &str = "a physical or floating-point value is not static";
+
+/// What an assignment that is executed does to the drivers of its target.
+struct Leaf {
+    span: SpanId,
+    value: ExprId,
+    /// None with a fault.
+    delay: Option<Option<Delay>>,
+}
+
+/// The execution of a process whose one statement assigns each part of its
+/// target once on every path.
+struct Paths<'a> {
+    form: Form<'a>,
+    /// In the order of the source.
+    leaves: Vec<Leaf>,
+}
+
+/// How the path through a statement is chosen. A path is the number of its
+/// leaf.
+enum Form<'a> {
+    Simple,
+    /// The conditions of all leaves but the last one.
+    Select(Vec<ExprId>),
+    Case {
+        matching: bool,
+        selector: ExprId,
+        /// The choices of each leaf.
+        choices: Vec<&'a [Choice]>,
+    },
+}
+
+/// A signal of the target of an assignment, with its place in the value
+/// assigned where the target is an aggregate.
+struct Piece {
+    name: Name,
+    path: Vec<Selector>,
+}
+
+/// What a process that has items does.
+struct Plan<'a> {
+    paths: Paths<'a>,
+    /// The subtype of the whole target.
+    target: TypeId,
+    pieces: Vec<Piece>,
+}
+
+/// A value assigned, or a part of one.
+#[derive(Clone)]
+enum Data<'a> {
+    /// A constant, whose elements are at the index values of the shape: its
+    /// own ranges do not count.
+    Value(Cow<'a, Value>, Shape),
+    Expr(ExprId, Shape),
+}
+
+/// Whether the elements of a value of a logic type are `'Z'`.
+#[derive(Clone, Copy, Default)]
+struct Off {
+    some: bool,
+    /// Whether one is another value, or not a literal.
+    other: bool,
+}
+
+pub(super) struct Lower<'a> {
+    of: &'a DesignUnit,
+    unit: &'a Unit,
+    number: usize,
+    observed: &'a Observed,
+    /// Why no statement of the unit has items, if that is so.
+    without: Option<(Reason, &'static str)>,
+    max_steps: u64,
+    types: Types<'a>,
+    classes: Vec<Class>,
+    numeric: Vec<bool>,
+    /// The declaration of STD_ULOGIC, if the unit names it.
+    logic: Option<DeclarationId>,
+    /// The mode of each port.
+    modes: FastMap<ObjectId, Mode>,
+    /// The implicit signals GUARD.
+    guards: FastSet<ObjectId>,
+    /// The constants looked at for `'Z'`.
+    off: FastMap<Driven, Off>,
+    /// The subprograms that each process declares, at any depth.
+    declared: FastMap<ProcessId, Vec<u32>>,
+    out: WordUnit,
+}
+
+/// The expressions of one process.
+#[derive(Default)]
+struct Entries {
+    /// By form.
+    known: FastMap<(TypeId, ExprKind), ExprId>,
+    /// By expression of the design.
+    copied: FastMap<ExprId, ExprId>,
+}
+
+/// The words of the unit `number` of a design.
+pub(super) fn unit(
+    of: &DesignUnit,
+    number: usize,
+    observed: &Observed,
+    without: Option<(Reason, &'static str)>,
+    max_steps: u64,
+) -> WordUnit {
+    let unit = &*of.unit;
+    let mut modes = FastMap::default();
+    let mut guards = FastSet::default();
+    modes.extend(unit.ports.iter().map(|p| (p.object, p.mode)));
+    for r in &unit.regions {
+        if let RegionKind::Block { guard, ports, .. } = &r.kind {
+            modes.extend(ports.iter().map(|p| (p.object, p.mode)));
+            guards.extend(guard.map(|g| g.signal));
+        }
+    }
+    let mut lower = Lower {
+        of,
+        unit,
+        number,
+        observed,
+        without,
+        max_steps,
+        types: Types::new(&unit.types),
+        classes: classes(&unit.types),
+        numeric: numeric(&unit.types),
+        logic: logic(unit),
+        modes,
+        guards,
+        off: FastMap::default(),
+        declared: declared(unit),
+        out: WordUnit {
+            pending: vec![Part::Signals],
+            ..WordUnit::default()
+        },
+    };
+    for i in 0..unit.processes.len() as u32 {
+        lower.process(ProcessId(i));
+    }
+    lower.out.types = lower.types.added;
+    lower.out
+}
+
+/// The steps of a value that parts of a target take, from the first to the one
+/// after the last, by the array the parts are elements of and by how far they
+/// are moved in it.
+type Placed<'a> = FastMap<(Driven, &'a [Selector], i128), Vec<(i128, i128)>>;
+
+/// The type of the logic package that has the value `'Z'` (LRM 16.7).
+fn logic(unit: &Unit) -> Option<DeclarationId> {
+    let is = |s: &Segment, n: &str| matches!(s, Segment::Name { name, .. } if name.as_str() == n);
+    let at = unit.declarations.iter().position(|d| {
+        d.library.as_str() == "ieee"
+            && matches!(d.path.as_slice(), [p, t] if is(p, "std_logic_1164") && is(t, "std_ulogic"))
+    })?;
+    Some(DeclarationId(at as u32))
+}
+
+/// The position number of `'Z'` in it.
+const HIGH_IMPEDANCE: i64 = 4;
+
+/// The subprograms that each process declares: only these can assign to a
+/// signal that is no parameter (LRM 10.5.2.2).
+fn declared(unit: &Unit) -> FastMap<ProcessId, Vec<u32>> {
+    let mut found: Vec<Option<Option<ProcessId>>> = vec![None; unit.subprograms.len()];
+    let mut out: FastMap<ProcessId, Vec<u32>> = FastMap::default();
+    for i in 0..unit.subprograms.len() {
+        let mut way = Vec::new();
+        let mut next = i;
+        let process = loop {
+            if let Some(p) = found[next] {
+                break p;
+            }
+            way.push(next);
+            match unit.subprograms[next].within {
+                Some(Scope::Subprogram(s)) if way.len() <= unit.subprograms.len() => {
+                    next = s.index();
+                }
+                Some(Scope::Process(p)) => break Some(p),
+                _ => break None,
+            }
+        };
+        way.iter().for_each(|w| found[*w] = Some(process));
+        if let Some(p) = process {
+            out.entry(p).or_default().push(i as u32);
+        }
+    }
+    out
+}
+
+/// Whether two values are equal by the predefined equality (LRM 9.2.3), which
+/// does not compare index ranges.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Array(a), Value::Array(b)) => a.elements == b.elements,
+        _ => a == b,
+    }
+}
+
+impl<'a> Lower<'a> {
+    fn process(&mut self, id: ProcessId) {
+        let p = &self.unit.processes[id.index()];
+        let mut faults = Faults {
+            of: self.of,
+            first: None,
+        };
+        let plan = match self.without {
+            Some((reason, why)) => {
+                faults.add(reason, p.span, why);
+                None
+            }
+            None => self.plan(p, &mut faults),
+        };
+        let outcome = match (faults.first, plan) {
+            (None, Some(plan)) => match self.items(id, &plan) {
+                Ok(items) => Ok(items),
+                Err(fault) => Err(fault),
+            },
+            (None, None) => Ok(Vec::new()),
+            (Some(fault), _) => Err(fault),
+        };
+        let outcome = match outcome {
+            Ok(items) => Outcome::Items(items),
+            Err(fault) => {
+                let refusal = RefusalId(self.out.refusals.len() as u32);
+                let drivers = self.drivers(id);
+                self.out.refusals.push(Refusal {
+                    of: Refused::Process(id),
+                    reason: fault.reason,
+                    span: fault.span,
+                    message: fault.message,
+                    unknown: fault.unknown,
+                    drivers,
+                });
+                Outcome::Refused(refusal)
+            }
+        };
+        self.out.processes.push(Process {
+            outcome,
+            assertions: Vec::new(),
+        });
+    }
+
+    /// Execute the process, if it is of a form that has items. None where it
+    /// drives nothing, or where there is a fault.
+    fn plan(&mut self, p: &'a design::Process, faults: &mut Faults<'_>) -> Option<Plan<'a>> {
+        if p.postponed {
+            let message = "the process is postponed, and runs in the last delta cycle of a time \
+                           alone (LRM 11.3, 14.7.5.3)";
+            faults.add(Reason::Postponed, p.span, message);
+        }
+        let kind = match p.origin {
+            ProcessOrigin::Assignment => None,
+            ProcessOrigin::Process => Some("a process statement"),
+            ProcessOrigin::Call => Some("a concurrent procedure call"),
+            ProcessOrigin::Assertion => Some("a concurrent assertion"),
+            ProcessOrigin::Psl => Some("a PSL directive"),
+        };
+        let [s] = p.body.as_slice() else {
+            if !p.postponed {
+                later(faults, p.span, kind.unwrap_or("a process of this form"));
+            }
+            return None;
+        };
+        let stmt = &self.unit.stmts[s.index()];
+        if let (StmtKind::Unknown(u), true) = (&stmt.kind, p.origin != ProcessOrigin::Process) {
+            faults.unknown(*u, stmt.span);
+            return None;
+        }
+        if let Some(kind) = kind {
+            if !p.postponed {
+                later(faults, p.span, kind);
+            }
+            return None;
+        }
+        let Some(target) = self.assignments(*s, faults) else {
+            // Without an assignment there is no driver (LRM 11.6, note 2),
+            // and nothing to do.
+            return None;
+        };
+        let pieces = self.pieces(target, faults);
+        let paths = self.paths(stmt, pieces.len() as u64, faults);
+        let mut reads = Vec::new();
+        match &paths.form {
+            Form::Simple => {}
+            Form::Select(conditions) => {
+                conditions
+                    .iter()
+                    .for_each(|c| self.check(*c, &mut reads, faults));
+            }
+            Form::Case { selector, .. } => self.check(*selector, &mut reads, faults),
+        }
+        for l in &paths.leaves {
+            self.check(l.value, &mut reads, faults);
+        }
+        self.numeric(&paths, faults);
+        self.kept(target, &pieces, &paths, faults);
+        self.switched_off(&paths, faults);
+        self.waits_for(p, reads, faults);
+        let x = &self.unit.exprs[target.index()];
+        for p in &pieces {
+            self.driven(&p.name, x.span, faults);
+        }
+        // In the order of the parts, two with an element in common have
+        // neighbours that have one.
+        let mut order: Vec<usize> = (0..pieces.len()).collect();
+        order.retain(|i| !pieces[*i].name.is_null());
+        order.sort_by_key(|i| (pieces[*i].name.of, &pieces[*i].name.order));
+        for w in order.windows(2) {
+            let (a, b) = (&pieces[w[0]].name, &pieces[w[1]].name);
+            if a.of == b.of && overlap(&a.part, &b.part) {
+                let message = format!(
+                    "the target names an element of {} twice, which is an error (LRM 10.5.2.1)",
+                    shown(self.unit, a.of, &[])
+                );
+                faults.add(Reason::Unknown, x.span, message);
+            }
+        }
+        let target = match x.ty {
+            Known::Known(t) => t,
+            Known::Unknown(u) => {
+                faults.unknown(u, x.span);
+                return None;
+            }
+        };
+        match self.classes[target.index()] {
+            Class::Discrete | Class::Access => {}
+            Class::Dynamic => later(faults, x.span, "a subtype with a range that is not static"),
+            Class::Unknown(u) => faults.unknown(u, x.span),
+        }
+        Some(Plan {
+            paths,
+            target,
+            pieces,
+        })
+    }
+
+    /// The target of the assignments of the statement `s` of a concurrent
+    /// signal assignment, which they share; none where all of them are
+    /// `unaffected`.
+    fn assignments(&self, s: StmtId, faults: &mut Faults<'_>) -> Option<ExprId> {
+        let mut todo = vec![s];
+        while let Some(s) = todo.pop() {
+            let stmt = &self.unit.stmts[s.index()];
+            match &stmt.kind {
+                StmtKind::Unknown(u) => faults.unknown(*u, stmt.span),
+                StmtKind::SignalAssign {
+                    target, waveform, ..
+                } if !waveform.is_empty() => return Some(*target),
+                StmtKind::If {
+                    branches,
+                    otherwise,
+                } => {
+                    todo.extend(otherwise);
+                    todo.extend(branches.iter().flat_map(|b| &b.body));
+                }
+                StmtKind::Case { alternatives, .. } => {
+                    todo.extend(alternatives.iter().flat_map(|a| &a.body));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Execute the statement of a concurrent signal assignment whose target
+    /// has `parts` parts. A condition or selector with a value decides now
+    /// (LRM 10.8, 10.9).
+    fn paths(&self, stmt: &'a design::Stmt, parts: u64, faults: &mut Faults<'_>) -> Paths<'a> {
+        // A constant of a composite type is named, not replaced.
+        let constant = |kind: &ObjectKind, init: &'a Option<Init>| match (kind, init) {
+            (ObjectKind::Constant, Some(Init::Value(Known::Known(v)))) => Some(v),
+            _ => None,
+        };
+        let value = |e: ExprId| match &self.unit.exprs[e.index()].kind {
+            design::ExprKind::Value(v) => Some(v),
+            design::ExprKind::Object(o) => {
+                let o = &self.unit.objects[o.index()];
+                constant(&o.kind, &o.init)
+            }
+            design::ExprKind::Global(g) => {
+                let g = &self.unit.globals[g.index()];
+                constant(&g.kind, &g.init)
+            }
+            _ => None,
+        };
+        let mut lists: Vec<&'a [StmtId]> = Vec::new();
+        let form = match &stmt.kind {
+            StmtKind::If {
+                branches,
+                otherwise,
+            } => {
+                let mut conditions = Vec::new();
+                let mut last = otherwise.as_slice();
+                for b in branches {
+                    match value(b.condition) {
+                        Some(Value::Integer(0)) => {}
+                        Some(_) => {
+                            last = &b.body;
+                            break;
+                        }
+                        None => {
+                            conditions.push(b.condition);
+                            lists.push(&b.body);
+                        }
+                    }
+                }
+                lists.push(last);
+                match conditions.is_empty() {
+                    true => Form::Simple,
+                    false => Form::Select(conditions),
+                }
+            }
+            StmtKind::Case {
+                matching,
+                selector,
+                alternatives,
+            } => {
+                let chosen = value(*selector).filter(|_| !matching).and_then(|v| {
+                    let is = |c: &Choice| match (c, v) {
+                        (Choice::Others, _) => true,
+                        (Choice::Value(c), v) => same(c, v),
+                        (Choice::Range(r), Value::Integer(i)) => {
+                            (r.left.min(r.right)..=r.left.max(r.right)).contains(i) && length(r) > 0
+                        }
+                        _ => false,
+                    };
+                    alternatives.iter().find(|a| a.choices.iter().any(is))
+                });
+                match chosen {
+                    Some(a) => {
+                        lists.push(&a.body);
+                        Form::Simple
+                    }
+                    None => {
+                        lists.extend(alternatives.iter().map(|a| a.body.as_slice()));
+                        Form::Case {
+                            matching: *matching,
+                            selector: *selector,
+                            choices: alternatives.iter().map(|a| a.choices.as_slice()).collect(),
+                        }
+                    }
+                }
+            }
+            _ => Form::Simple,
+        };
+        let one: Vec<&design::Stmt> = match &stmt.kind {
+            StmtKind::If { .. } | StmtKind::Case { .. } => {
+                let mut out = Vec::with_capacity(lists.len());
+                for l in lists {
+                    let [s] = l else {
+                        let message = "the target keeps its value where no condition of the \
+                                       assignment holds, which this version of the stage does \
+                                       not lower";
+                        faults.add(Reason::Unknown, stmt.span, message);
+                        continue;
+                    };
+                    out.push(&self.unit.stmts[s.index()]);
+                }
+                out
+            }
+            _ => vec![stmt],
+        };
+        let joined = if one.len() > 1 { parts } else { 0 };
+        let mut steps = 0u64;
+        let mut leaves = Vec::with_capacity(one.len());
+        for (i, s) in one.into_iter().enumerate() {
+            // Each choice stands in the value of each part.
+            let choices = match &form {
+                Form::Case { choices, .. } => choices.get(i).map_or(1, |c| c.len() as u64),
+                _ => 1,
+            };
+            steps = steps.saturating_add(1 + joined.saturating_mul(choices));
+            if steps > self.max_steps {
+                let message = format!(
+                    "the assignment takes more than {} steps to execute",
+                    self.max_steps
+                );
+                faults.add(Reason::Limit, s.span, message);
+                break;
+            }
+            leaves.extend(self.leaf(s, faults));
+        }
+        if let Some(l) = leaves.iter().find(|l| l.delay != leaves[0].delay)
+            && leaves.iter().all(|l| l.delay.is_some())
+        {
+            let message = "the paths of the assignment have different delays";
+            faults.add(
+                Reason::Delay,
+                self.unit.exprs[l.value.index()].span,
+                message,
+            );
+        }
+        Paths { form, leaves }
+    }
+
+    /// What the assignment `s` does; none where it assigns no value.
+    fn leaf(&self, s: &design::Stmt, faults: &mut Faults<'_>) -> Option<Leaf> {
+        let (mechanism, waveform) = match &s.kind {
+            StmtKind::SignalAssign {
+                delay, waveform, ..
+            } => (delay, waveform),
+            StmtKind::Unknown(u) => {
+                faults.unknown(*u, s.span);
+                return None;
+            }
+            // The statement of a guarded assignment is in an if statement on
+            // the signal GUARD.
+            _ => {
+                later(faults, s.span, "a guarded assignment");
+                return None;
+            }
+        };
+        let place = |e: ExprId| self.unit.exprs[e.index()].span;
+        let [element, more @ ..] = waveform.as_slice() else {
+            let message = "the target keeps its value where the waveform is unaffected, which \
+                           this version of the stage does not lower";
+            faults.add(Reason::Unknown, s.span, message);
+            return None;
+        };
+        if let Some(second) = more.first() {
+            let span = second.value.map_or(s.span, place);
+            let message = format!("the waveform has {} elements", waveform.len());
+            faults.add(Reason::Delay, span, message);
+        }
+        for e in more {
+            if let Some(v) = e.value {
+                self.check(v, &mut Vec::new(), faults);
+                self.only_static(vec![v], faults);
+            }
+        }
+        let time = |e: Option<ExprId>, what: &str, clause: &str, faults: &mut Faults<'_>| match e {
+            None => Some(None),
+            Some(e) => match &self.unit.exprs[e.index()].kind {
+                design::ExprKind::Value(Value::Integer(t)) if *t >= 0 => Some(Some(*t)),
+                design::ExprKind::Value(_) => {
+                    let message = format!("{what} is negative, which is an error (LRM {clause})");
+                    faults.add(Reason::Delay, place(e), message);
+                    None
+                }
+                design::ExprKind::Unknown(u) => {
+                    faults.unknown(*u, place(e));
+                    None
+                }
+                _ => {
+                    let message = format!("{what} is not static");
+                    faults.add(Reason::Delay, place(e), message);
+                    None
+                }
+            },
+        };
+        let after = time(element.after, "the delay", "10.5.2.2", faults);
+        let reject = match mechanism {
+            design::Delay::Inertial { reject } => {
+                time(*reject, "the pulse rejection limit", "10.5.2.1", faults)
+            }
+            design::Delay::Transport => Some(None),
+        };
+        let Some(value) = element.value else {
+            later(faults, s.span, "a null waveform element");
+            return None;
+        };
+        let delay = after.zip(reject).and_then(|(after, reject)| {
+            let after = after.unwrap_or(0);
+            let reject = reject.unwrap_or(after);
+            if reject > after {
+                let message = "the pulse rejection limit is greater than the delay, which is an \
+                               error (LRM 10.5.2.1)";
+                faults.add(Reason::Delay, s.span, message);
+                return None;
+            }
+            let mechanism = match mechanism {
+                design::Delay::Transport => Mechanism::Transport,
+                design::Delay::Inertial { .. } => Mechanism::Inertial { reject },
+            };
+            Some((after > 0).then_some(Delay { after, mechanism }))
+        });
+        Some(Leaf {
+            span: s.span,
+            value,
+            delay,
+        })
+    }
+
+    /// The signals that the target `e` consists of (LRM 10.5.2.1), in the
+    /// order of the source, each with its place in the value assigned.
+    fn pieces(&self, e: ExprId, faults: &mut Faults<'_>) -> Vec<Piece> {
+        let mut out = Vec::new();
+        let mut todo = vec![(e, Vec::new())];
+        while let Some((e, path)) = todo.pop() {
+            let x = &self.unit.exprs[e.index()];
+            let design::ExprKind::Aggregate(list) = &x.kind else {
+                match &x.kind {
+                    design::ExprKind::Unknown(u) => faults.unknown(*u, x.span),
+                    _ => match name(self.unit, &self.types, e) {
+                        Some(name) => out.push(Piece { name, path }),
+                        None => later(faults, x.span, "a target that is no name of a signal"),
+                    },
+                }
+                continue;
+            };
+            let parts = self.associations(x, list);
+            let Some(parts) = parts else {
+                match x.ty {
+                    Known::Unknown(u) => faults.unknown(u, x.span),
+                    Known::Known(_) => later(faults, x.span, "an aggregate target of this form"),
+                }
+                continue;
+            };
+            for (e, s) in parts.into_iter().rev() {
+                let mut path = path.clone();
+                path.push(s);
+                todo.push((e, path));
+            }
+        }
+        out
+    }
+
+    /// The part of the value of an aggregate that each of its associations
+    /// `list` stands for (LRM 9.3.3.2, 9.3.3.3). None where one has several
+    /// choices or an index range is not known.
+    fn associations(
+        &self,
+        x: &design::Expr,
+        list: &[design::Association],
+    ) -> Option<Vec<(ExprId, Selector)>> {
+        let ty = *x.ty.known()?;
+        let base = self.types.get(ty).base;
+        let range = match &self.types.get(ty).kind {
+            TypeKind::Record { .. } => None,
+            _ => Some(self.types.range(ty.into())?),
+        };
+        let mut steps = 0i128;
+        let mut out = Vec::with_capacity(list.len());
+        for (i, a) in list.iter().enumerate() {
+            let choice = match a.choices.as_slice() {
+                [] => None,
+                [c] => Some(c),
+                _ => return None,
+            };
+            let Some(range) = &range else {
+                let field = match choice {
+                    None => i as u32,
+                    Some(Choice::Field(f)) => *f,
+                    Some(_) => return None,
+                };
+                out.push((a.value, Selector::Field(field)));
+                continue;
+            };
+            let part = *self.unit.exprs[a.value.index()].ty.known()?;
+            // An association with a value of the type of the aggregate itself
+            // stands for a slice.
+            let part = (self.types.get(part).base == base).then_some(part);
+            let selector = match (choice, part) {
+                (None, None) => {
+                    steps += 1;
+                    Selector::Index(vec![at(range, steps - 1)?])
+                }
+                (None, Some(part)) => {
+                    let n = length(&self.types.range(part.into())?);
+                    let first = steps;
+                    steps += n;
+                    if n == 0 {
+                        // No element of the value: nothing is assigned.
+                        return None;
+                    }
+                    Selector::Slice(Range {
+                        left: at(range, first)?,
+                        direction: range.direction,
+                        right: at(range, steps - 1)?,
+                    })
+                }
+                (Some(Choice::Value(Value::Integer(i))), None) => Selector::Index(vec![*i]),
+                (Some(Choice::Range(r)), Some(part))
+                    if length(r) == length(&self.types.range(part.into())?) && length(r) > 0 =>
+                {
+                    Selector::Slice(*r)
+                }
+                _ => return None,
+            };
+            out.push((a.value, selector));
+        }
+        Some(out)
+    }
+
+    /// Look at the expression `e` for what keeps the process from having
+    /// items, and add the signals it reads to `reads`.
+    fn check(&self, e: ExprId, reads: &mut Vec<(Name, SpanId)>, faults: &mut Faults<'_>) {
+        // With each expression goes whether it can be the outermost of a name.
+        let mut todo = vec![(e, true)];
+        let mut below = Vec::new();
+        while let Some((e, outermost)) = todo.pop() {
+            let x = &self.unit.exprs[e.index()];
+            self.check_type(x, faults);
+            if outermost && let Some(n) = name(self.unit, &self.types, e) {
+                self.check_object(n.of, x.span, faults);
+                todo.extend(n.dynamic.iter().map(|d| (*d, true)));
+                if let Some(End::Unknown(u)) = n.end {
+                    faults.unknown(u, x.span);
+                }
+                if self.is_signal(n.of) {
+                    reads.push((n, x.span));
+                }
+                continue;
+            }
+            below.clear();
+            operands(&x.kind, &mut below);
+            // What stands in a name that is of no object is none itself.
+            let mut prefix = false;
+            match &x.kind {
+                design::ExprKind::Index { .. }
+                | design::ExprKind::Slice { .. }
+                | design::ExprKind::Field { .. }
+                | design::ExprKind::Convert(_) => prefix = true,
+                design::ExprKind::Unknown(u) => faults.unknown(*u, x.span),
+                design::ExprKind::Dereference(_) | design::ExprKind::Allocate(_) => {
+                    faults.add(Reason::SideEffect, x.span, "an access value is read");
+                }
+                design::ExprKind::Attribute {
+                    attribute,
+                    argument,
+                    ..
+                } => {
+                    let zero = argument.is_none_or(|a| {
+                        matches!(
+                            self.unit.exprs[a.index()].kind,
+                            design::ExprKind::Value(Value::Integer(0))
+                        )
+                    });
+                    self.check_attribute(attribute.as_str(), zero, x.span, faults);
+                    // The prefix is not read.
+                    continue;
+                }
+                design::ExprKind::Call(c) => self.check_call(c, x.span, faults),
+                _ => {}
+            }
+            // The last operand is looked at first, so that the first one is
+            // the first of several at one place.
+            let list = below.iter().enumerate().rev();
+            todo.extend(list.map(|(i, b)| (*b, !(prefix && i == 0))));
+        }
+    }
+
+    /// Whether the expression is a value, a constant or a conversion of one: all
+    /// that a physical or floating-point value can be (WS-3).
+    fn is_fixed<'e>(
+        &self,
+        mut kind: &'e design::ExprKind,
+        of: &dyn Fn(ExprId) -> Option<&'e design::ExprKind>,
+    ) -> bool {
+        loop {
+            let declared = match kind {
+                design::ExprKind::Value(_) => return true,
+                design::ExprKind::Object(o) => &self.unit.objects[o.index()].kind,
+                design::ExprKind::Global(g) => &self.unit.globals[g.index()].kind,
+                design::ExprKind::Convert(x) => match of(*x) {
+                    Some(k) => {
+                        kind = k;
+                        continue;
+                    }
+                    None => return false,
+                },
+                _ => return false,
+            };
+            return matches!(declared, ObjectKind::Constant);
+        }
+    }
+
+    /// Look at what an assignment consists of for a physical or floating-point
+    /// value that is not static (WS-3).
+    fn numeric(&self, paths: &Paths<'_>, faults: &mut Faults<'_>) {
+        let mut all: Vec<ExprId> = paths.leaves.iter().map(|l| l.value).collect();
+        // Of several values, which one it is depends on a signal.
+        if !matches!(paths.form, Form::Simple) {
+            for x in all.iter().map(|v| &self.unit.exprs[v.index()]) {
+                if x.ty.known().is_some_and(|t| self.is_numeric(*t)) {
+                    faults.add(Reason::Type, x.span, NOT_STATIC);
+                }
+            }
+        }
+        match &paths.form {
+            Form::Simple => {}
+            Form::Select(conditions) => all.extend(conditions),
+            Form::Case { selector, .. } => all.push(*selector),
+        }
+        self.only_static(all, faults);
+    }
+
+    /// The same for the expressions `todo` and all they consist of, also where
+    /// a name goes through it.
+    fn only_static(&self, mut todo: Vec<ExprId>, faults: &mut Faults<'_>) {
+        let of = |x: ExprId| Some(&self.unit.exprs[x.index()].kind);
+        while let Some(e) = todo.pop() {
+            let x = &self.unit.exprs[e.index()];
+            let numeric = x.ty.known().is_some_and(|t| self.is_numeric(*t));
+            if numeric && !self.is_fixed(&x.kind, &of) {
+                faults.add(Reason::Type, x.span, NOT_STATIC);
+            }
+            operands(&x.kind, &mut todo);
+        }
+    }
+
+    /// The same for the entries of a process, from `first` on.
+    fn numeric_entry(&self, first: usize) -> Option<Fault> {
+        let exprs = &self.out.exprs;
+        let of = |x: ExprId| match &exprs[x.index()].kind {
+            ExprKind::Design(k) => Some(k),
+            _ => None,
+        };
+        let entries = (first..exprs.len()).map(|i| ExprId(i as u32));
+        let mut entries = entries.filter(|e| self.is_numeric(exprs[e.index()].ty));
+        let found = entries.find(|e| !of(*e).is_some_and(|k| self.is_fixed(k, &of)))?;
+        Some(Fault {
+            reason: Reason::Type,
+            span: exprs[found.index()].span,
+            message: NOT_STATIC.to_owned(),
+            unknown: None,
+        })
+    }
+
+    fn is_numeric(&self, t: TypeId) -> bool {
+        match self.numeric.get(t.index()) {
+            Some(n) => *n,
+            // One the stage adds is an array of a type of the design.
+            None => match &self.types.get(t).kind {
+                TypeKind::Array { element, .. } => self.is_numeric(*element),
+                _ => false,
+            },
+        }
+    }
+
+    fn check_type(&self, x: &design::Expr, faults: &mut Faults<'_>) {
+        let t = match x.ty {
+            Known::Known(t) => t,
+            Known::Unknown(u) => return faults.unknown(u, x.span),
+        };
+        match self.classes[t.index()] {
+            Class::Discrete => {}
+            Class::Access => {
+                let message = "an access value, a file or a protected object is read";
+                faults.add(Reason::SideEffect, x.span, message);
+            }
+            Class::Dynamic => later(faults, x.span, "a subtype with a range that is not static"),
+            Class::Unknown(u) => faults.unknown(u, x.span),
+        }
+    }
+
+    fn check_attribute(&self, name: &str, zero: bool, span: SpanId, faults: &mut Faults<'_>) {
+        match name {
+            "event" | "last_value" => later(faults, span, "an edge of a signal"),
+            "stable" if zero => later(faults, span, "an edge of a signal"),
+            "stable" | "active" | "quiet" | "transaction" | "last_active" | "last_event"
+            | "delayed" | "driving" | "driving_value" => {
+                let message =
+                    format!("the attribute {name} reads the time, the activity or a driver");
+                faults.add(Reason::Attribute, span, message);
+            }
+            _ => {
+                let what = format!("the attribute {name} of an object without a static range");
+                later(faults, span, &what);
+            }
+        }
+    }
+
+    fn check_call(&self, c: &Call, span: SpanId, faults: &mut Faults<'_>) {
+        if c.object.is_some() {
+            faults.add(Reason::SideEffect, span, "a protected object is read");
+        }
+        match &c.callee {
+            Callee::Unknown(u) => faults.unknown(*u, span),
+            Callee::Operation(Operation::Predefined(n)) if n.as_str() == "now" => {
+                faults.add(Reason::Attribute, span, "the function now reads the time");
+            }
+            Callee::Operation(o) if is_edge(self.unit, o) => {
+                later(faults, span, "an edge of a signal");
+            }
+            Callee::Operation(_) => {}
+            Callee::Subprogram(s) => match &self.unit.subprograms[s.index()].body {
+                Body::Foreign(_) => {
+                    let s = &self.unit.subprograms[s.index()];
+                    let name = self.unit.expanded_name(s.declaration);
+                    faults.add(Reason::Foreign, span, format!("{name} has no body in VHDL"));
+                }
+                Body::Unknown(u) => faults.unknown(*u, span),
+                Body::Statements(_) => later(faults, span, "a call of a function with a body"),
+            },
+        }
+    }
+
+    /// Look at an object that is read.
+    fn check_object(&self, of: Driven, span: SpanId, faults: &mut Faults<'_>) {
+        let (kind, init) = match of {
+            Driven::Object(o) => {
+                if self.guards.contains(&o) {
+                    later(faults, span, "a read of the implicit signal GUARD");
+                }
+                let o = &self.unit.objects[o.index()];
+                (&o.kind, &o.init)
+            }
+            Driven::Global(g) => {
+                let g = &self.unit.globals[g.index()];
+                if let GlobalOrigin::External(_) = g.origin {
+                    later(faults, span, "an external name");
+                }
+                (&g.kind, &g.init)
+            }
+            Driven::State(_) => return,
+        };
+        match kind {
+            ObjectKind::Port { .. } | ObjectKind::Signal { .. } => {}
+            ObjectKind::Constant => match init {
+                Some(Init::Value(Known::Known(_))) => {}
+                Some(Init::Value(Known::Unknown(u))) => faults.unknown(*u, span),
+                _ => later(faults, span, "a constant without a static value"),
+            },
+            ObjectKind::Variable { shared: true } => {
+                faults.add(Reason::SideEffect, span, "a shared variable is read");
+            }
+            ObjectKind::File { .. } => {
+                faults.add(Reason::SideEffect, span, "a file is read");
+            }
+            ObjectKind::Variable { shared: false }
+            | ObjectKind::LoopParameter
+            | ObjectKind::Parameter
+            | ObjectKind::Bound => later(faults, span, "an object of a process or subprogram"),
+        }
+    }
+
+    fn is_signal(&self, of: Driven) -> bool {
+        let kind = match of {
+            Driven::Object(o) => &self.unit.objects[o.index()].kind,
+            Driven::Global(g) => &self.unit.globals[g.index()].kind,
+            Driven::State(_) => return false,
+        };
+        matches!(kind, ObjectKind::Port { .. } | ObjectKind::Signal { .. })
+    }
+
+    /// Look at a signal that is assigned, by a name at `span`.
+    fn driven(&self, n: &Name, span: SpanId, faults: &mut Faults<'_>) {
+        let shown = || shown(self.unit, n.of, &n.part);
+        match n.end {
+            None => {}
+            Some(End::Dynamic) => later(faults, span, "a target with an index that is not static"),
+            Some(End::Outside) => {
+                let message = "the target has an index outside the index range, which is an error \
+                               when the assignment is executed (LRM 8.4)";
+                faults.add(Reason::Unknown, span, message);
+            }
+            Some(End::Unclear) => later(faults, span, "a target of this form"),
+            Some(End::Unknown(u)) => faults.unknown(u, span),
+        }
+        if let Driven::Global(g) = n.of
+            && let GlobalOrigin::External(_) = self.unit.globals[g.index()].origin
+        {
+            later(faults, span, "an external name");
+        }
+        let input = matches!(n.of, Driven::Object(o) if self.modes.get(&o) == Some(&Mode::In));
+        if !self.is_signal(n.of) || input {
+            let message = format!("{} has no driver that can be assigned", shown());
+            faults.add(Reason::Unknown, span, message);
+        }
+        let observed = match n.of {
+            Driven::Object(o) => self.observed.object(self.number, o),
+            Driven::Global(g) => self.observed.global(self.unit, g),
+            Driven::State(_) => None,
+        };
+        if let Some(reader) = observed {
+            let message = match reader {
+                Reader::Known => format!("the design reads the activity of {}", shown()),
+                Reader::Attribute => format!(
+                    "the design reads the activity of a signal it does not know, which can be {}",
+                    shown()
+                ),
+                Reader::Foreign => format!(
+                    "what has the attribute FOREIGN can read the activity of {} (LRM 20.5, \
+                     21.3.2.5)",
+                    shown()
+                ),
+                Reader::Subprogram => format!(
+                    "{}, which has the attribute FOREIGN, can read the activity of {} (LRM \
+                     20.4.2, 21.3.2.5)",
+                    self.observed
+                        .subprogram
+                        .as_deref()
+                        .unwrap_or("a subprogram"),
+                    shown()
+                ),
+                Reader::Verification => format!(
+                    "a PSL verification unit can read the activity of {} (LRM 14.2)",
+                    shown()
+                ),
+                Reader::Unknown => format!(
+                    "the design has something it does not know, which can read the activity of {}",
+                    shown()
+                ),
+            };
+            faults.add(Reason::Activity, span, message);
+        }
+    }
+
+    /// Look for a path that assigns an element of a target what it has.
+    /// Whether that is a store or a read of a signal that others drive too is
+    /// for the slice that lowers latches to decide (WS-6). A delay, and a port
+    /// of mode `inout`, settle it: the signal is read.
+    fn kept(&self, whole: ExprId, pieces: &[Piece], paths: &Paths<'_>, faults: &mut Faults<'_>) {
+        let range =
+            (self.unit.exprs[whole.index()].ty.known()).and_then(|t| self.types.range((*t).into()));
+        // The parts by object, and those that are at known steps of the value
+        // by the array they are elements of and by how far they are moved.
+        let mut parts: FastMap<Driven, Vec<&[Selector]>> = FastMap::default();
+        let mut placed: Placed<'_> = FastMap::default();
+        let mut rough = false;
+        for p in pieces {
+            let inout =
+                matches!(p.name.of, Driven::Object(o) if self.modes.get(&o) == Some(&Mode::Inout));
+            if inout {
+                continue;
+            }
+            parts.entry(p.name.of).or_default().push(&p.name.part);
+            let step = match (p.path.as_slice(), &range) {
+                ([], _) => Some(0),
+                ([Selector::Index(i)], Some(r)) => i.first().and_then(|i| position(r, *i)),
+                ([Selector::Slice(s)], Some(r)) => position(r, s.left),
+                _ => None,
+            };
+            let count = match p.path.as_slice() {
+                [Selector::Index(_)] => Some(1),
+                _ => p.name.shape.map(|s| self.count(s)),
+            };
+            let one = matches!(p.path.as_slice(), [Selector::Index(_)]);
+            match step.zip(count) {
+                Some((step, count)) => {
+                    let (of, left) = place(&p.name, one);
+                    let key = (p.name.of, of, left - step);
+                    placed.entry(key).or_default().push((step, step + count));
+                }
+                None => rough = true,
+            }
+        }
+        if parts.is_empty() {
+            return;
+        }
+        placed.values_mut().for_each(|v| v.sort_unstable());
+        for l in paths.leaves.iter().filter(|l| l.delay == Some(None)) {
+            for (e, step, one) in self.elements(l.value) {
+                let Some(n) = name(self.unit, &self.types, e) else {
+                    continue;
+                };
+                let Some(parts) = parts.get(&n.of) else {
+                    continue;
+                };
+                let keeps = match (step, n.shape, n.end) {
+                    (Some(step), Some(shape), None) if !rough => {
+                        let (of, left) = place(&n, one);
+                        let end = step + if one { 1 } else { self.count(shape) };
+                        let list = placed.get(&(n.of, of, left - step));
+                        list.is_some_and(|list| {
+                            let i = list.partition_point(|p| p.1 <= step);
+                            list.get(i).is_some_and(|p| p.0 < end)
+                        })
+                    }
+                    _ => parts.len() > PARTS || parts.iter().any(|p| overlap(p, &n.part)),
+                };
+                if keeps {
+                    let message = format!(
+                        "{} can keep its value on a path of the assignment, which is not lowered \
+                         by this version of the stage",
+                        shown(self.unit, n.of, &n.part)
+                    );
+                    faults.add(Reason::Unknown, self.unit.exprs[e.index()].span, message);
+                }
+            }
+        }
+    }
+
+    /// How many elements an array has; one for any other subtype.
+    fn count(&self, s: Shape) -> i128 {
+        self.types.range(s).map_or(1, |r| length(&r))
+    }
+
+    /// The expressions whose values, one after the other, are the elements of
+    /// the value of `e`: each with its steps from the left, where these are
+    /// known, and whether it is one element of the array that `e` is.
+    fn elements(&self, e: ExprId) -> Vec<(ExprId, Option<i128>, bool)> {
+        let mut out = Vec::new();
+        let mut todo = vec![(e, Some(0), false)];
+        while let Some((e, step, one)) = todo.pop() {
+            let x = &self.unit.exprs[e.index()];
+            match &x.kind {
+                design::ExprKind::Convert(y) | design::ExprKind::Qualify(y) => {
+                    todo.push((*y, step, one));
+                }
+                design::ExprKind::Aggregate(list) => {
+                    todo.extend(list.iter().map(|a| (a.value, None, one)));
+                }
+                design::ExprKind::Call(Call {
+                    callee: Callee::Operation(Operation::Binary(design::BinaryOp::Concat)),
+                    arguments,
+                    ..
+                }) if !one => {
+                    let mut step = step;
+                    for y in arguments.iter().flatten() {
+                        let ty = self.unit.exprs[y.index()].ty.known().copied();
+                        // An operand is an array of the type of the result or
+                        // an element of it (LRM 9.2.5).
+                        let whole = x.ty.known().map(|t| self.types.get(*t).base);
+                        let one = ty.map(|t| self.types.get(t).base) != whole;
+                        todo.push((*y, step, one));
+                        let count = match one {
+                            true => Some(1),
+                            false => ty
+                                .and_then(|t| self.types.range(t.into()))
+                                .map(|r| length(&r)),
+                        };
+                        step = step.zip(count).map(|(a, b)| a + b);
+                    }
+                }
+                _ => out.push((e, step, one)),
+            }
+        }
+        out
+    }
+
+    /// Look for a driver that is `'Z'` on some paths or in some elements
+    /// alone. One that is so everywhere has that value like any other.
+    fn switched_off(&mut self, paths: &Paths<'_>, faults: &mut Faults<'_>) {
+        let mut all = Off::default();
+        let mut first = None;
+        for l in &paths.leaves {
+            for (e, _, _) in self.elements(l.value) {
+                let x = &self.unit.exprs[e.index()];
+                let of = match (&x.kind, x.ty) {
+                    (design::ExprKind::Value(v), Known::Known(t)) => self.off_in(v, t),
+                    (design::ExprKind::Object(o), _) => {
+                        let o = &self.unit.objects[o.index()];
+                        self.off_of(&x.kind, &o.kind, &o.init, o.ty)
+                    }
+                    (design::ExprKind::Global(g), _) => {
+                        let g = &self.unit.globals[g.index()];
+                        self.off_of(&x.kind, &g.kind, &g.init, g.ty)
+                    }
+                    _ => Off {
+                        some: false,
+                        other: true,
+                    },
+                };
+                all.some |= of.some;
+                all.other |= of.other;
+                if of.some && first.is_none() {
+                    first = Some(x.span);
+                }
+            }
+        }
+        if let (true, true, Some(span)) = (all.some, all.other, first) {
+            later(faults, span, "a driver that is 'Z' in part");
+        }
+    }
+
+    /// Whether the elements of a constant are `'Z'`, looked at once.
+    fn off_of(
+        &mut self,
+        name: &design::ExprKind,
+        kind: &ObjectKind,
+        init: &Option<Init>,
+        ty: Known<TypeId>,
+    ) -> Off {
+        let other = Off {
+            some: false,
+            other: true,
+        };
+        let of = match name {
+            design::ExprKind::Object(o) => Driven::Object(*o),
+            design::ExprKind::Global(g) => Driven::Global(*g),
+            _ => return other,
+        };
+        let (ObjectKind::Constant, Some(Init::Value(Known::Known(v))), Known::Known(t)) =
+            (kind, init, ty)
+        else {
+            return other;
+        };
+        if let Some(o) = self.off.get(&of) {
+            return *o;
+        }
+        let o = self.off_in(v, t);
+        self.off.insert(of, o);
+        o
+    }
+
+    fn off_in(&self, v: &Value, ty: TypeId) -> Off {
+        let mut out = Off::default();
+        let is_logic = |t: TypeId| match self.types.get(t).base {
+            BaseType::Declared(d) => Some(d) == self.logic,
+            _ => false,
+        };
+        let mut todo = vec![(v, ty)];
+        while let Some((v, t)) = todo.pop() {
+            let mut one = |high: bool| {
+                out.some |= high;
+                out.other |= !high;
+            };
+            match (v, &self.types.get(t).kind) {
+                (Value::Integer(i), _) => one(is_logic(t) && *i == HIGH_IMPEDANCE),
+                (Value::Array(a), TypeKind::Array { element, .. }) => match &a.elements {
+                    Elements::Values(list) => todo.extend(list.iter().map(|v| (v, *element))),
+                    Elements::Positions(list) if is_logic(*element) => {
+                        list.iter()
+                            .for_each(|i| one(i64::from(*i) == HIGH_IMPEDANCE));
+                    }
+                    Elements::Positions(list) if list.is_empty() => {}
+                    Elements::Integers(list) if list.is_empty() => {}
+                    _ => one(false),
+                },
+                (Value::Record(list), TypeKind::Record { fields }) => {
+                    todo.extend(list.iter().zip(fields).map(|(v, f)| (v, f.ty)));
+                }
+                _ => one(false),
+            }
+        }
+        out
+    }
+
+    /// Look for a signal that the process reads and does not wait for (WS-5).
+    fn waits_for(&self, p: &design::Process, reads: Vec<(Name, SpanId)>, faults: &mut Faults<'_>) {
+        let (Sensitivity::List(list) | Sensitivity::Inferred(list)) = &p.sensitivity else {
+            return;
+        };
+        let names = list.iter().filter_map(|e| name(self.unit, &self.types, *e));
+        let waits: FastSet<(Driven, Vec<Selector>)> = names.map(|n| (n.of, n.part)).collect();
+        let mut missing: Vec<String> = Vec::new();
+        let mut listed = FastSet::default();
+        let mut first = None;
+        for (n, span) in reads {
+            if n.is_null() {
+                continue;
+            }
+            // The name itself or what it is a part of.
+            let shown = || shown(self.unit, n.of, &n.part);
+            let mut key = (n.of, n.part.clone());
+            let found = loop {
+                if waits.contains(&key) {
+                    break true;
+                }
+                if key.1.pop().is_none() {
+                    break false;
+                }
+            };
+            if !found && listed.insert((n.of, n.part.clone())) {
+                missing.push(shown());
+                first = first.or(Some(span));
+            }
+        }
+        if let Some(span) = first {
+            let message = format!("the process does not wait for {}", missing.join(", "));
+            faults.add(Reason::Sensitivity, span, message);
+        }
+    }
+
+    /// The items of the process `id`, which does what `plan` says, in the
+    /// order of their objects and parts.
+    fn items(&mut self, id: ProcessId, plan: &Plan<'_>) -> Result<Vec<ItemId>, Fault> {
+        let mut entries = Entries::default();
+        let before = self.out.exprs.len();
+        let built = self.build(&mut entries, id, plan);
+        let built = built.and_then(|items| self.numeric_entry(before).map_or(Ok(items), Err));
+        if built.is_err() {
+            self.out.exprs.truncate(before);
+        }
+        let items = built?;
+        let first = self.out.items.len() as u32;
+        self.out.items.extend(items);
+        Ok((first..self.out.items.len() as u32).map(ItemId).collect())
+    }
+
+    fn build(
+        &mut self,
+        entries: &mut Entries,
+        id: ProcessId,
+        plan: &Plan<'_>,
+    ) -> Result<Vec<Item>, Fault> {
+        let leaves = &plan.paths.leaves;
+        let mut values = Vec::with_capacity(leaves.len());
+        let whole = Shape::from(plan.target);
+        let form = match &plan.paths.form {
+            Form::Simple => Form::Simple,
+            Form::Select(list) => {
+                let list: Result<_, Fault> = list.iter().map(|c| self.copy(entries, *c)).collect();
+                Form::Select(list?)
+            }
+            Form::Case {
+                matching,
+                selector,
+                choices,
+            } => Form::Case {
+                matching: *matching,
+                selector: self.copy(entries, *selector)?,
+                choices: choices.clone(),
+            },
+        };
+        for l in leaves {
+            let x = &self.unit.exprs[l.value.index()];
+            let ty = self.known(x)?;
+            let v = match &x.kind {
+                design::ExprKind::Value(v) => Data::Value(Cow::Borrowed(v), ty.into()),
+                _ => Data::Expr(self.copy(entries, l.value)?, ty.into()),
+            };
+            // The parts are at the index values of the target.
+            values.push(match (self.types.difference(plan.target, ty), v) {
+                (Difference::None, v) => v,
+                (Difference::Outer, Data::Value(v, _)) => Data::Value(v, whole),
+                (_, v) => {
+                    let x = self.converted(entries, v, plan.target, x.span);
+                    Data::Expr(x, whole)
+                }
+            });
+        }
+        let mut order: Vec<usize> = (0..plan.pieces.len()).collect();
+        order.sort_by_key(|i| {
+            let n = &plan.pieces[*i].name;
+            (n.of, &n.order)
+        });
+        let mut spans: Vec<SpanId> = leaves.iter().map(|l| l.span).collect();
+        spans.dedup();
+        let mut items = Vec::with_capacity(order.len());
+        for piece in order.iter().map(|i| &plan.pieces[*i]) {
+            let shape = piece.name.shape.unwrap_or(whole);
+            let ty = self.types.of(shape);
+            let mut parts = Vec::with_capacity(values.len());
+            for (v, l) in values.iter().zip(leaves) {
+                let span = self.unit.exprs[l.value.index()].span;
+                let mut v = v.clone();
+                for s in &piece.path {
+                    v = self.part(entries, v, s, span)?;
+                }
+                parts.push(self.converted(entries, v, ty, span));
+            }
+            let data = match (&form, parts.as_slice()) {
+                (Form::Select(conditions), [arms @ .., otherwise]) => {
+                    let kind = ExprKind::Select {
+                        arms: (conditions.iter().zip(arms))
+                            .map(|(c, v)| Arm {
+                                condition: *c,
+                                value: *v,
+                            })
+                            .collect(),
+                        otherwise: *otherwise,
+                    };
+                    self.entry(entries, ty, kind, leaves[0].span)
+                }
+                (
+                    Form::Case {
+                        matching,
+                        selector,
+                        choices,
+                    },
+                    parts,
+                ) => {
+                    let kind = ExprKind::Case {
+                        matching: *matching,
+                        selector: *selector,
+                        alternatives: (choices.iter().zip(parts))
+                            .map(|(c, v)| Alternative {
+                                choices: c.to_vec(),
+                                value: *v,
+                            })
+                            .collect(),
+                    };
+                    self.entry(entries, ty, kind, leaves[0].span)
+                }
+                (_, parts) => parts[0],
+            };
+            items.push(Item {
+                process: id,
+                target: Target {
+                    of: piece.name.of,
+                    part: piece.name.part.clone(),
+                },
+                ty,
+                kind: ItemKind::Assign { data },
+                start: Start::Run,
+                delay: leaves[0].delay.flatten(),
+                spans: spans.clone(),
+            });
+        }
+        Ok(items)
+    }
+
+    fn fault(&self, u: UnknownId, span: SpanId) -> Fault {
+        Fault {
+            reason: Reason::Unknown,
+            span,
+            message: unknown_message(self.unit, u),
+            unknown: Some(u),
+        }
+    }
+
+    fn known(&self, x: &design::Expr) -> Result<TypeId, Fault> {
+        match x.ty {
+            Known::Known(t) => Ok(t),
+            Known::Unknown(u) => Err(self.fault(u, x.span)),
+        }
+    }
+
+    /// The entry of an expression of the process, which equal ones share.
+    fn entry(&mut self, entries: &mut Entries, ty: TypeId, kind: ExprKind, span: SpanId) -> ExprId {
+        let next = ExprId(self.out.exprs.len() as u32);
+        let exprs = &mut self.out.exprs;
+        *(entries.known.entry((ty, kind))).or_insert_with_key(|(ty, kind)| {
+            exprs.push(Expr {
+                ty: *ty,
+                kind: kind.clone(),
+                span,
+                call: None,
+            });
+            next
+        })
+    }
+
+    /// The entry of the expression `e` of the design, after those of its
+    /// operands. A stack of its own holds what is left to copy.
+    fn copy(&mut self, entries: &mut Entries, e: ExprId) -> Result<ExprId, Fault> {
+        let mut todo = vec![(e, false)];
+        let mut below = Vec::new();
+        while let Some((e, ready)) = todo.pop() {
+            if entries.copied.contains_key(&e) {
+                continue;
+            }
+            let x = &self.unit.exprs[e.index()];
+            if !ready {
+                todo.push((e, true));
+                below.clear();
+                operands(&x.kind, &mut below);
+                todo.extend(below.iter().rev().map(|b| (*b, false)));
+                continue;
+            }
+            let ty = self.known(x)?;
+            let kind = renamed(&x.kind, &|x| entries.copied[&x]);
+            let id = self.entry(entries, ty, ExprKind::Design(kind), x.span);
+            entries.copied.insert(e, id);
+        }
+        Ok(entries.copied[&e])
+    }
+
+    /// The part `s` of a value.
+    fn part(
+        &mut self,
+        entries: &mut Entries,
+        v: Data<'a>,
+        s: &Selector,
+        span: SpanId,
+    ) -> Result<Data<'a>, Fault> {
+        let of = match &v {
+            Data::Value(_, of) | Data::Expr(_, of) => *of,
+        };
+        let Some(shape) = self.types.part(of, s) else {
+            return Err(Fault {
+                reason: Reason::Unknown,
+                span,
+                message: "the value assigned has not the parts of the target".into(),
+                unknown: None,
+            });
+        };
+        let x = match v {
+            Data::Value(v, _) => match self.part_of_value(&v, of, s) {
+                Some(part) => return Ok(Data::Value(part, shape)),
+                None => {
+                    let ty = self.types.of(of);
+                    self.converted(entries, Data::Value(v, of), ty, span)
+                }
+            },
+            Data::Expr(x, _) => x,
+        };
+        let kind = match s {
+            Selector::Index(list) => {
+                let index = match &self.types.get(of.ty).kind {
+                    TypeKind::Array { indexes, .. } => indexes.iter().map(|i| i.ty).collect(),
+                    _ => Vec::new(),
+                };
+                let one = |(i, ty): (&i64, TypeId)| {
+                    let kind = ExprKind::Design(design::ExprKind::Value(Value::Integer(*i)));
+                    self.entry(entries, ty, kind, span)
+                };
+                design::ExprKind::Index {
+                    prefix: x,
+                    indexes: list.iter().zip(index).map(one).collect(),
+                }
+            }
+            Selector::Slice(r) => design::ExprKind::Slice {
+                prefix: x,
+                range: Bounds::Static(*r),
+            },
+            Selector::Field(f) => design::ExprKind::Field {
+                prefix: x,
+                field: *f,
+            },
+        };
+        let ty = self.types.of(shape);
+        let x = self.entry(entries, ty, ExprKind::Design(kind), span);
+        Ok(Data::Expr(x, shape))
+    }
+
+    /// The part `s` of the value `v` with the shape `of`: of an array, one of
+    /// a single dimension.
+    fn part_of_value(&self, v: &Cow<'a, Value>, of: Shape, s: &Selector) -> Option<Cow<'a, Value>> {
+        let one = |i: usize| match v {
+            Cow::Borrowed(v) => member(v, i).map(Cow::Borrowed),
+            Cow::Owned(v) => member(v, i).cloned().map(Cow::Owned),
+        };
+        let a = match (&**v, s) {
+            (Value::Record(_), Selector::Field(f)) => return one(*f as usize),
+            (Value::Array(a), _) => a,
+            _ => return None,
+        };
+        let range = self.types.range(of)?;
+        let steps = |i: i64| position(&range, i).and_then(|i| usize::try_from(i).ok());
+        match s {
+            Selector::Index(list) => {
+                let [i] = list.as_slice() else {
+                    return None;
+                };
+                let i = steps(*i)?;
+                let value = match &a.elements {
+                    Elements::Positions(v) => Value::Integer(i64::from(*v.get(i)?)),
+                    Elements::Integers(v) => Value::Integer(*v.get(i)?),
+                    Elements::Reals(v) => Value::Real(*v.get(i)?),
+                    Elements::Values(_) => return one(i),
+                };
+                Some(Cow::Owned(value))
+            }
+            Selector::Slice(r) => {
+                let (left, right) = (steps(r.left)?, steps(r.right)?);
+                let elements = match &a.elements {
+                    Elements::Positions(v) => Elements::Positions(v.get(left..=right)?.to_vec()),
+                    Elements::Integers(v) => Elements::Integers(v.get(left..=right)?.to_vec()),
+                    Elements::Reals(v) => Elements::Reals(v.get(left..=right)?.to_vec()),
+                    Elements::Values(v) => Elements::Values(v.get(left..=right)?.to_vec()),
+                };
+                Some(Cow::Owned(Value::Array(design::ArrayValue {
+                    ranges: vec![*r],
+                    elements,
+                })))
+            }
+            Selector::Field(_) => None,
+        }
+    }
+
+    /// The entry of a value as one of the subtype `to`, with a conversion
+    /// where the index ranges differ (LRM 10.5.2.2).
+    fn converted(&mut self, entries: &mut Entries, v: Data, to: TypeId, span: SpanId) -> ExprId {
+        let ty = match &v {
+            Data::Value(_, of) | Data::Expr(_, of) => self.types.of(*of),
+        };
+        let difference = self.types.difference(to, ty);
+        let (x, difference) = match v {
+            Data::Expr(x, _) => (x, difference),
+            Data::Value(v, _) => {
+                let mut v = v.into_owned();
+                let (ty, left) = match difference {
+                    Difference::Outer => (to, Difference::None),
+                    _ => (ty, difference),
+                };
+                if let Value::Array(a) = &mut v
+                    && let Some(range) = self.types.range(ty.into())
+                {
+                    a.ranges = vec![range];
+                }
+                let kind = ExprKind::Design(design::ExprKind::Value(v));
+                (self.entry(entries, ty, kind, span), left)
+            }
+        };
+        match difference {
+            Difference::None => x,
+            _ => {
+                let kind = ExprKind::Design(design::ExprKind::Convert(x));
+                self.entry(entries, to, kind, span)
+            }
+        }
+    }
+
+    /// The signals that the process `id` has drivers for (LRM 14.7.2), in the
+    /// order of the source, each by its longest static prefix. What a
+    /// statement drives that the design does not know is not among them.
+    fn drivers(&self, id: ProcessId) -> Vec<Target> {
+        let mut out = Vec::new();
+        let mut seen: FastSet<(Driven, Vec<Selector>)> = FastSet::default();
+        let mut targets: FastSet<ExprId> = FastSet::default();
+        let mut names = Vec::new();
+        let mut todo: Vec<StmtId> = Vec::new();
+        for s in self.declared.get(&id).into_iter().flatten().rev() {
+            if let Body::Statements(list) = &self.unit.subprograms[*s as usize].body {
+                todo.extend(list.iter().rev());
+            }
+        }
+        todo.extend(self.unit.processes[id.index()].body.iter().rev());
+        while let Some(s) = todo.pop() {
+            match &self.unit.stmts[s.index()].kind {
+                StmtKind::SignalAssign {
+                    target, waveform, ..
+                } if !waveform.is_empty() => names.push(*target),
+                StmtKind::Call(c) => {
+                    if let Callee::Subprogram(s) = &c.callee {
+                        let parameters = &self.unit.subprograms[s.index()].parameters;
+                        for (p, x) in parameters.iter().zip(&c.arguments) {
+                            let written = matches!(p.mode, Some(Mode::Out | Mode::Inout));
+                            if p.class == ParameterClass::Signal && written {
+                                names.extend(x);
+                            }
+                        }
+                    }
+                }
+                StmtKind::If {
+                    branches,
+                    otherwise,
+                } => {
+                    todo.extend(otherwise.iter().rev());
+                    todo.extend(branches.iter().rev().flat_map(|b| b.body.iter().rev()));
+                }
+                StmtKind::Case { alternatives, .. } => {
+                    todo.extend(alternatives.iter().rev().flat_map(|a| a.body.iter().rev()));
+                }
+                StmtKind::Loop { body, .. } => todo.extend(body.iter().rev()),
+                _ => {}
+            }
+            while let Some(e) = names.pop() {
+                // The assignments of a conditional assignment share theirs.
+                if !targets.insert(e) {
+                    continue;
+                }
+                if let design::ExprKind::Aggregate(list) = &self.unit.exprs[e.index()].kind {
+                    names.extend(list.iter().rev().map(|a| a.value));
+                    continue;
+                }
+                let Some(n) = name(self.unit, &self.types, e) else {
+                    continue;
+                };
+                if self.is_signal(n.of) && seen.insert((n.of, n.part.clone())) {
+                    out.push(Target {
+                        of: n.of,
+                        part: n.part,
+                    });
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The array that a name of some of its elements is of, as a part of the
+/// object, and the steps of the first of them from the left. With `one` the
+/// name is of an element.
+fn place(n: &Name, one: bool) -> (&[Selector], i128) {
+    match n.part.split_last() {
+        Some((Selector::Slice(_), of)) if !one => (of, n.order.last().copied().unwrap_or(0)),
+        Some((Selector::Index(i), of)) if one && i.len() == 1 => {
+            (of, n.order.last().copied().unwrap_or(0))
+        }
+        _ => (&n.part, 0),
+    }
+}
+
+/// The value of the element `i` of a record, or of an array of composites.
+fn member(v: &Value, i: usize) -> Option<&Value> {
+    match v {
+        Value::Record(list) => list.get(i),
+        Value::Array(design::ArrayValue {
+            elements: Elements::Values(list),
+            ..
+        }) => list.get(i),
+        _ => None,
+    }
+}
+
+fn unknown_message(unit: &Unit, u: UnknownId) -> String {
+    format!("the design does not know {}", unit.unknowns[u.index()].what)
+}
+
+/// Refuse a construct that a later slice of the stage lowers.
+fn later(faults: &mut Faults<'_>, span: SpanId, what: &str) {
+    let message = format!("{what} is not lowered by this version of the stage");
+    faults.add(Reason::Unknown, span, message);
+}

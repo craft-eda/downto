@@ -5,7 +5,7 @@
 //! Every value here is free of byte offsets. Expressions are referred to
 //! by their [`ExprId`] in the arena that holds them.
 use crate::base::Name;
-use crate::hir::{DeclId, ExprId};
+use crate::hir::{DeclId, EntityClass, ExprId};
 use crate::ty::{Overload, Ty};
 
 /// Why an expression was not typed here. Each reason names a later slice
@@ -205,6 +205,10 @@ pub struct Inferred {
     /// What the attribute specifications of the arena decorate, in the
     /// order of the specifications.
     pub decorations: Vec<Decoration>,
+    /// The designators of attribute specifications for which `decorations` has
+    /// no entity, with the attribute and the class: an error keeps it from
+    /// having the attribute, or typing does not know which it is.
+    pub undecorated: Vec<(crate::resolve::DeclKey, EntityClass, Name)>,
 }
 
 /// An attribute specification with the named entities it gives the attribute

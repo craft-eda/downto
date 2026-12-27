@@ -590,7 +590,15 @@ fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
     ))
 }
 
-/// What `downto elab` and `downto design` print.
+/// The action that `elab` below runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Elab,
+    Design,
+    Word,
+}
+
+/// What `downto elab`, `downto design` and `downto word` print.
 #[derive(Clone, Copy)]
 enum Report {
     Text,
@@ -599,14 +607,17 @@ enum Report {
     DesignJson,
 }
 
-/// `downto elab|design [--std=bundled|none] --top LIB.UNIT[(ARCH)]
+/// `downto elab|design|word [--std=bundled|none] --top LIB.UNIT[(ARCH)]
 /// [-g NAME=VALUE]... [--format=FORMAT] [--arch=sole|last] [--max-depth N]
 /// [--max-instances N] [--max-work N] [--no-intrinsics] [--strict] [--] [LIB=]PATH...`,
-/// FORMAT being text or facts for `elab`, and text or json for `design`.
-fn elab(args: &[OsString], design: bool) -> Result<ExitCode, String> {
+/// FORMAT being text or facts for `elab`, and text or json for `design` and
+/// `word`, which takes `--max-steps N` too.
+fn elab(args: &[OsString], stage: Stage) -> Result<ExitCode, String> {
     let mut std = api::StdLibraries::Bundled;
     let mut top = None;
     let mut generics = Vec::new();
+    let design = stage != Stage::Elab;
+    let mut limits = api::WordLimits::default();
     let mut format = if design { Report::Design } else { Report::Text };
     let mut arch_default = api::ArchDefault::Sole;
     let mut max_depth = None;
@@ -674,6 +685,10 @@ fn elab(args: &[OsString], design: bool) -> Result<ExitCode, String> {
             max_instances = Some(n.parse().map_err(|_| format!("--max-instances {n}"))?);
         } else if let Some(n) = value_of(text, "--max-work", &mut args)? {
             max_work = Some(n.parse().map_err(|_| format!("--max-work {n}"))?);
+        } else if stage == Stage::Word
+            && let Some(n) = value_of(text, "--max-steps", &mut args)?
+        {
+            limits.max_steps = n.parse().map_err(|_| format!("--max-steps {n}"))?;
         } else if options && text == Some("--no-intrinsics") {
             intrinsics = api::Intrinsics::Off;
         } else if text == Some("--strict") {
@@ -720,7 +735,14 @@ fn elab(args: &[OsString], design: bool) -> Result<ExitCode, String> {
     session.set_intrinsics(intrinsics);
     session.set_max_work(max_work);
     add_files(&mut session, files)?;
-    let (text, diagnostics) = if design {
+    let (text, diagnostics) = if stage == Stage::Word {
+        let report = session.word(&req, limits)?;
+        let text = match format {
+            Report::DesignJson => dump::word_json(&report),
+            _ => dump::word(&report),
+        };
+        (text, report.diagnostics)
+    } else if design {
         let report = session.design(&req)?;
         let text = match format {
             Report::DesignJson => dump::design_json(&report),
@@ -770,6 +792,9 @@ const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>
        downto design [--std=bundled|none] --top LIB.UNIT[(ARCH)] [-g NAME=VALUE]... [--format=text|json]
                    [--arch=sole|last] [--max-depth N] [--max-instances N] [--max-work N] [--no-intrinsics]
                    [--strict] [--] [LIB=]PATH...
+       downto word [--std=bundled|none] --top LIB.UNIT[(ARCH)] [-g NAME=VALUE]... [--format=text|json]
+                   [--arch=sole|last] [--max-depth N] [--max-instances N] [--max-work N] [--max-steps N]
+                   [--no-intrinsics] [--strict] [--] [LIB=]PATH...
        downto static [--std=bundled|none] [--unit LIB.NAME] [--strict] [--] [LIB=]PATH...
        downto lsp [--std=bundled|none] [--assume-lib LIB]... [--strict] [--] [LIB=]PATH...";
 
@@ -813,13 +838,19 @@ fn main() -> ExitCode {
                 let _ = writeln!(io::stderr(), "downto: {error}");
             }
         },
-        (Some("elab"), _) => match elab(&args[1..], false) {
+        (Some("elab"), _) => match elab(&args[1..], Stage::Elab) {
             Ok(status) => return status,
             Err(error) => {
                 let _ = writeln!(io::stderr(), "downto: {error}");
             }
         },
-        (Some("design"), _) => match elab(&args[1..], true) {
+        (Some("design"), _) => match elab(&args[1..], Stage::Design) {
+            Ok(status) => return status,
+            Err(error) => {
+                let _ = writeln!(io::stderr(), "downto: {error}");
+            }
+        },
+        (Some("word"), _) => match elab(&args[1..], Stage::Word) {
             Ok(status) => return status,
             Err(error) => {
                 let _ = writeln!(io::stderr(), "downto: {error}");

@@ -1,0 +1,41 @@
+-- As in `hierarchy_foreign_file`, for a condition that a subprogram outside VHDL
+-- gives (WS-2, LRM 11.8, 20.4.2).
+-- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
+-- CHECK: downto-word 1
+-- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: top: work.top(rtl)
+-- CHECK: unit 0: work.mid(rtl)
+-- CHECK: unit 1: work.top(rtl)
+-- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design has something it does not know, which can read the activity of s
+-- CHECK-NEXT: without item: s
+-- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: what generate statement g generates is not evaluated (call) (in work.mid(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of s has no item: the design has something it does not know, which can read the activity of s (in work.top(rtl))
+-- FILE: t.vhd
+entity model is port (p : in bit; o : out bit); end entity;
+architecture c of model is
+  attribute foreign of c : architecture is "lib model";
+begin
+end architecture;
+package p is
+  function given return boolean;
+  attribute foreign of given : function is "lib given";
+end package;
+use work.p.all;
+entity mid is port (p : in bit; o : out bit); end entity;
+architecture rtl of mid is
+begin
+  g : if given generate
+    m : entity work.model port map (p, o);
+  end generate;
+end architecture;
+entity top is
+  generic (n : integer := 2);
+  port (a, b : in bit; z : out bit);
+end entity;
+architecture rtl of top is
+  signal s : bit;
+begin
+  s <= a when n = 2 else b;
+  m : entity work.mid port map (b, z);
+end architecture;

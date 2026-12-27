@@ -1,18 +1,18 @@
 //! Expressions as text.
 use super::{Text, direction, static_range, type_ref, unknown};
 use crate::design::{
-    Association, BinaryOp, Bounds, Call, Callee, Choice, DynamicRange, ExprId, ExprKind, Operation,
-    TypeId, TypeKind, UnaryOp, Value,
+    Association, BinaryOp, Bounds, Call, Callee, Choice, DynamicRange, ExprId, ExprKind, Known,
+    Operation, TypeId, TypeKind, UnaryOp, Value,
 };
 use std::fmt::Write as _;
 
 /// A piece of the text of an expression.
-enum Piece {
+pub(super) enum Piece {
     Text(String),
     Expr(ExprId),
 }
 
-fn text(s: &str) -> Piece {
+pub(super) fn text(s: &str) -> Piece {
     Piece::Text(s.to_owned())
 }
 
@@ -28,7 +28,7 @@ fn list(items: impl IntoIterator<Item = Vec<Piece>>, out: &mut Vec<Piece>) {
     out.push(text(")"));
 }
 
-fn dynamic(r: &DynamicRange) -> Vec<Piece> {
+pub(super) fn dynamic(r: &DynamicRange) -> Vec<Piece> {
     match r {
         DynamicRange::Bounds {
             left,
@@ -62,7 +62,7 @@ impl Text<'_> {
     }
 
     fn pieces(&self, mut todo: Vec<Piece>) -> String {
-        let unit = &self.unit.unit;
+        let exprs = &self.unit.unit.exprs;
         let mut out = String::new();
         todo.reverse();
         while let Some(piece) = todo.pop() {
@@ -73,88 +73,101 @@ impl Text<'_> {
                     continue;
                 }
             };
-            let e = &unit.exprs[id.index()];
-            let mut parts = Vec::new();
-            match &e.kind {
-                ExprKind::Value(v) => out.push_str(&self.value(v, e.ty.known().copied())),
-                ExprKind::Object(o) => out.push_str(unit.objects[o.index()].name.as_str()),
-                ExprKind::Global(g) => {
-                    let _ = write!(out, "global {}", g.0);
-                }
-                ExprKind::Unknown(u) => out.push_str(&unknown(*u)),
-                ExprKind::Index { prefix, indexes } => {
-                    parts.push(Piece::Expr(*prefix));
-                    list(indexes.iter().map(|i| vec![Piece::Expr(*i)]), &mut parts);
-                }
-                ExprKind::Slice { prefix, range } => {
-                    parts.push(Piece::Expr(*prefix));
-                    let range = match range {
-                        Bounds::Static(r) => vec![Piece::Text(static_range(r, i64::to_string))],
-                        Bounds::Dynamic(r) => dynamic(r),
-                    };
-                    list([range], &mut parts);
-                }
-                ExprKind::Field { prefix, field } => {
-                    let of = unit.exprs[prefix.index()].ty.known();
-                    parts.push(Piece::Expr(*prefix));
-                    parts.push(Piece::Text(match of.map(|t| &self.entry(*t).kind) {
-                        Some(TypeKind::Record { fields }) => {
-                            format!(".{}", fields[*field as usize].name)
-                        }
-                        _ => format!(".{field}"),
-                    }));
-                }
-                ExprKind::Convert(x) => {
-                    parts.push(Piece::Expr(*x));
-                    parts.push(Piece::Text(format!(" as {}", type_ref(&e.ty))));
-                }
-                ExprKind::Qualify(x) => {
-                    parts.push(Piece::Text(format!("{}'", type_ref(&e.ty))));
-                    list([vec![Piece::Expr(*x)]], &mut parts);
-                }
-                ExprKind::Dereference(x) => {
-                    parts.push(Piece::Expr(*x));
-                    parts.push(text(".all"));
-                }
-                ExprKind::Allocate(x) => {
-                    parts.push(Piece::Text(format!("new {}", type_ref(&e.ty))));
-                    list(x.iter().map(|x| vec![Piece::Expr(*x)]), &mut parts);
-                }
-                ExprKind::Attribute {
-                    prefix,
-                    attribute,
-                    argument,
-                } => {
-                    parts.push(Piece::Expr(*prefix));
-                    parts.push(Piece::Text(format!("'{attribute}")));
-                    if let Some(x) = argument {
-                        list([vec![Piece::Expr(*x)]], &mut parts);
-                    }
-                }
-                ExprKind::Aggregate(associations) => {
-                    let index = match e.ty.known().map(|t| &self.entry(*t).kind) {
-                        Some(TypeKind::Array { indexes, .. }) => indexes.first().map(|i| i.ty),
-                        _ => None,
-                    };
-                    let one = |a: &Association| {
-                        let mut p = self.choices(&a.choices, index);
-                        if !a.choices.is_empty() {
-                            p.push(text(" => "));
-                        }
-                        p.push(Piece::Expr(a.value));
-                        p
-                    };
-                    list(associations.iter().map(one), &mut parts);
-                }
-                ExprKind::Call(c) => self.call(c, &mut parts),
-            }
+            let e = &exprs[id.index()];
+            let parts = self.form(&e.kind, &e.ty, &|e| exprs[e.index()].ty.known().copied());
             todo.extend(parts.into_iter().rev());
         }
         out
     }
 
+    /// The pieces of an expression of the form `kind` and the subtype `ty`,
+    /// where `of` gives the subtype of an operand.
+    pub(super) fn form(
+        &self,
+        kind: &ExprKind,
+        ty: &Known<TypeId>,
+        of: &dyn Fn(ExprId) -> Option<TypeId>,
+    ) -> Vec<Piece> {
+        let unit = &self.unit.unit;
+        let mut parts = Vec::new();
+        match kind {
+            ExprKind::Value(v) => {
+                parts.push(Piece::Text(self.value(v, ty.known().copied())));
+            }
+            ExprKind::Object(o) => parts.push(text(unit.objects[o.index()].name.as_str())),
+            ExprKind::Global(g) => parts.push(Piece::Text(format!("global {}", g.0))),
+            ExprKind::Unknown(u) => parts.push(Piece::Text(unknown(*u))),
+            ExprKind::Index { prefix, indexes } => {
+                parts.push(Piece::Expr(*prefix));
+                list(indexes.iter().map(|i| vec![Piece::Expr(*i)]), &mut parts);
+            }
+            ExprKind::Slice { prefix, range } => {
+                parts.push(Piece::Expr(*prefix));
+                let range = match range {
+                    Bounds::Static(r) => vec![Piece::Text(static_range(r, i64::to_string))],
+                    Bounds::Dynamic(r) => dynamic(r),
+                };
+                list([range], &mut parts);
+            }
+            ExprKind::Field { prefix, field } => {
+                let of = of(*prefix);
+                parts.push(Piece::Expr(*prefix));
+                parts.push(Piece::Text(match of.map(|t| &self.entry(t).kind) {
+                    Some(TypeKind::Record { fields }) => {
+                        format!(".{}", fields[*field as usize].name)
+                    }
+                    _ => format!(".{field}"),
+                }));
+            }
+            ExprKind::Convert(x) => {
+                parts.push(Piece::Expr(*x));
+                parts.push(Piece::Text(format!(" as {}", type_ref(ty))));
+            }
+            ExprKind::Qualify(x) => {
+                parts.push(Piece::Text(format!("{}'", type_ref(ty))));
+                list([vec![Piece::Expr(*x)]], &mut parts);
+            }
+            ExprKind::Dereference(x) => {
+                parts.push(Piece::Expr(*x));
+                parts.push(text(".all"));
+            }
+            ExprKind::Allocate(x) => {
+                parts.push(Piece::Text(format!("new {}", type_ref(ty))));
+                list(x.iter().map(|x| vec![Piece::Expr(*x)]), &mut parts);
+            }
+            ExprKind::Attribute {
+                prefix,
+                attribute,
+                argument,
+            } => {
+                parts.push(Piece::Expr(*prefix));
+                parts.push(Piece::Text(format!("'{attribute}")));
+                if let Some(x) = argument {
+                    list([vec![Piece::Expr(*x)]], &mut parts);
+                }
+            }
+            ExprKind::Aggregate(associations) => {
+                let index = match ty.known().map(|t| &self.entry(*t).kind) {
+                    Some(TypeKind::Array { indexes, .. }) => indexes.first().map(|i| i.ty),
+                    _ => None,
+                };
+                let one = |a: &Association| {
+                    let mut p = self.choices(&a.choices, index);
+                    if !a.choices.is_empty() {
+                        p.push(text(" => "));
+                    }
+                    p.push(Piece::Expr(a.value));
+                    p
+                };
+                list(associations.iter().map(one), &mut parts);
+            }
+            ExprKind::Call(c) => self.call(c, &mut parts),
+        }
+        parts
+    }
+
     /// Choices of the subtype `t`.
-    fn choices(&self, choices: &[Choice], t: Option<TypeId>) -> Vec<Piece> {
+    pub(super) fn choices(&self, choices: &[Choice], t: Option<TypeId>) -> Vec<Piece> {
         let mut p = Vec::new();
         for (i, c) in choices.iter().enumerate() {
             if i > 0 {
