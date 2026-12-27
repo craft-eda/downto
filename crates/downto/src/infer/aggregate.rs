@@ -844,7 +844,9 @@ impl Engine<'_> {
             Some(DeclKind::InterfaceObject {
                 list: ListKind::Parameter,
                 ..
-            }) => !self.stat_completes(d),
+            }) => {
+                !super::static_rules::completes(self.db, self.project, self.arena, &self.table, d)
+            }
             _ => false,
         };
         if object {

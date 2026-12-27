@@ -168,12 +168,10 @@ pub(crate) fn arena_names_query(
         })
         .map(|i| i.expr)
         .collect();
-    let not_static = infer
-        .issues
-        .iter()
-        .filter(|i| {
-            i.code == crate::infer::code::NOT_STATIC || i.code == crate::infer::code::DEFAULT
-        })
+    let rules = crate::infer::static_rules(db, project, arena);
+    let not_static = (infer.issues.iter())
+        .filter(|i| i.code == crate::infer::code::DEFAULT)
+        .chain((rules.issues.iter()).filter(|i| i.code == crate::infer::code::NOT_STATIC))
         .map(|i| i.expr)
         .collect();
     // The constraints typing rejected: those of declarations, typed with
@@ -279,6 +277,12 @@ impl Cx {
 
     pub(crate) fn res_of(&self, e: ExprId) -> Option<&Res> {
         self.names.res.get(&e)
+    }
+
+    /// The formal that the formal part `f` of a generic map names, and
+    /// whether as a whole.
+    pub(super) fn formal_of(&self, f: ExprId) -> Option<(DeclKey, bool)> {
+        ty::named_formal(|e| self.expr_ref(e), |e| self.res_of(e), f)
     }
 
     pub(crate) fn table_key(&self, d: DeclId) -> Option<DeclKey> {

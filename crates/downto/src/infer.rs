@@ -41,6 +41,8 @@ mod stmt;
 mod strict;
 mod walk;
 
+pub(crate) use static_rules::static_rules;
+pub use static_rules::static_rules_query;
 pub use staticness::{stat_decl_ext_query, stat_decl_lit_query, stat_decl_step_query};
 pub use strict::strict_static_query;
 
@@ -309,7 +311,6 @@ fn run<'a>(
             prepare(&mut e);
             e.declarations(&tree, &types.decls);
             e.formal_conversions();
-            e.stat_rules();
             e.inc_uses(&tree, &resolved.uses, &types.issues);
             e
         }
@@ -321,7 +322,6 @@ fn run<'a>(
             e.declarations(&body.locals, &types.decls);
             e.body(b, &body);
             e.formal_conversions();
-            e.stat_rules();
             e.inc_uses(&body.locals, &resolved.uses, &types.issues);
             e
         }

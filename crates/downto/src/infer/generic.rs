@@ -24,7 +24,7 @@
 use super::code;
 use super::engine::{Engine, Want};
 use super::model::Deferral;
-use crate::base::{FastSet, Name};
+use crate::base::{FastMap, FastSet, Name};
 use crate::hir::{
     Actual, Assoc, DeclId, DeclKind, Expr, ExprId, ItemTree, Literal, RegionData, SubprogramDefault,
 };
@@ -39,6 +39,21 @@ pub(super) enum Site {
     /// A package instance or subprogram instance declaration of this
     /// arena.
     Decl(DeclId),
+}
+
+/// The generic subprograms of a generic list that share their designator with
+/// another one, by the designator, as indices of the list.
+pub(super) fn overloaded<'n>(
+    formals: impl Iterator<Item = (&'n Name, &'n DeclKind)>,
+) -> FastMap<&'n Name, Vec<usize>> {
+    let mut out: FastMap<&Name, Vec<usize>> = FastMap::default();
+    for (i, (n, kind)) in formals.enumerate() {
+        if matches!(kind, DeclKind::InterfaceSubprogram { .. }) {
+            out.entry(n).or_default().push(i);
+        }
+    }
+    out.retain(|_, same| same.len() > 1);
+    out
 }
 
 impl Engine<'_> {
@@ -183,6 +198,14 @@ impl Engine<'_> {
         let mut given: Vec<Option<usize>> = vec![None; formals.len()];
         let mut work: Vec<(usize, ExprId)> = Vec::new();
         let mut unresolved = false;
+        // A generic type without an actual leaves the formals after it of
+        // unknown type: only its absence is reported.
+        let complete = formals
+            .iter()
+            .all(|f| f.kind != DeclKind::InterfaceType || types.actual(&f.key).is_some());
+        let overloaded = overloaded(formals.iter().map(|f| (&f.key.name, &f.kind)));
+        // The designators of which an association did not tell its formal.
+        let mut untold: FastSet<&Name> = FastSet::default();
         for (i, a) in map.iter().enumerate() {
             let at = a.formal.unwrap_or(match a.actual {
                 Actual::Expr(x) | Actual::Inertial(x) => x,
@@ -218,6 +241,27 @@ impl Engine<'_> {
                 }
                 continue;
             };
+            let mut f = f;
+            if a.formal.is_some()
+                && let Some(same) = overloaded.get(&formals[f].key.name)
+            {
+                let Actual::Expr(x) = a.actual else {
+                    continue;
+                };
+                let profiles = same.iter().map(|&j| {
+                    match ty::formal_type(self.db, self.project, &container, &formals[j].key) {
+                        DeclTy::Subprogram(p) if complete => Some(p),
+                        _ => None,
+                    }
+                });
+                let profiles: Vec<_> = profiles.collect();
+                let Some(j) = self.overloaded_formal(&formals[f], &profiles, x) else {
+                    untold.insert(&formals[f].key.name);
+                    self.defer_tree(x, Deferral::Association);
+                    continue;
+                };
+                f = same[j];
+            }
             if given[f].is_some() {
                 let n = &formals[f].key.name;
                 self.issue(
@@ -232,11 +276,6 @@ impl Engine<'_> {
                 work.push((f, x));
             }
         }
-        // A generic type without an actual leaves the formals after it of
-        // unknown type: only its absence is reported.
-        let complete = formals
-            .iter()
-            .all(|f| f.kind != DeclKind::InterfaceType || types.actual(&f.key).is_some());
         for &(f, x) in &work {
             let formal = &formals[f];
             match &formal.kind {
@@ -282,7 +321,7 @@ impl Engine<'_> {
                     SubprogramDefault::None => true,
                     SubprogramDefault::Name => false,
                     SubprogramDefault::Box => {
-                        if complete {
+                        if complete && !untold.contains(n) {
                             self.box_default(&container, formal, name);
                         }
                         false
@@ -291,7 +330,7 @@ impl Engine<'_> {
                 _ => false,
             };
             // A formal named wrongly may have been meant for this one.
-            if missing && !unresolved {
+            if missing && !unresolved && !untold.contains(n) {
                 let at = given[f].and_then(|i| map[i].formal).unwrap_or(name);
                 self.issue(
                     code::MISSING_ACTUAL,
@@ -500,6 +539,39 @@ impl Engine<'_> {
             self.out
                 .generic_subprograms
                 .push((site.clone(), formal.key.clone(), o));
+        }
+    }
+
+    /// Which of the generic subprograms with the designator of `formal`, whose
+    /// profiles in the instance are `profiles`, a formal part with this
+    /// designator and the actual `x` names: they are no homographs (LRM 12.3),
+    /// so it is the one that the actual conforms to (LRM 6.5.7.2, 12.5). None
+    /// where that is not known, or not one alone; an actual that conforms to
+    /// none is reported.
+    pub(super) fn overloaded_formal(
+        &mut self,
+        formal: &Formal,
+        profiles: &[Option<Profile>],
+        x: ExprId,
+    ) -> Option<usize> {
+        let mut known = Vec::with_capacity(profiles.len());
+        for p in profiles {
+            let p = p.as_ref().filter(|p| !self.profile_unknown(p))?;
+            known.push(p);
+        }
+        let (candidates, shown) = self.named_subprograms(x)?;
+        if candidates.iter().any(|(_, c)| self.profile_unknown(c)) {
+            return None;
+        }
+        let fits = |p: &Profile| candidates.iter().any(|(_, c)| conforms(p, c));
+        let mut fitting = (0..known.len()).filter(|&i| fits(known[i]));
+        match (fitting.next(), fitting.next()) {
+            (Some(i), None) => Some(i),
+            (Some(_), Some(_)) => None,
+            (None, _) => {
+                self.choose(x, known.first()?, &candidates, &shown, formal, false);
+                None
+            }
         }
     }
 

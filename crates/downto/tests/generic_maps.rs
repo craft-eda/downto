@@ -5,7 +5,9 @@
 //! function named by an operator symbol and a generic package inside. They are
 //! instantiated by name and through aliases, two deep, in packages, an
 //! architecture, blocks, processes, functions and procedures, and their
-//! instances are passed on as interface packages. The generator knows what
+//! instances are passed on as interface packages. Another package has two
+//! generic functions of one designator and a generic associated by elements,
+//! and its constants bound types beside its instances. The generator knows what
 //! each generic of an instance is and works out the constants from that alone.
 use downto::api::{ElabRequest, Session};
 use downto::SourceId;
@@ -148,13 +150,29 @@ impl Source {
 
     fn packages(&mut self) {
         self.units.push(
-            "package fns is\n  function mix(l, r : integer) return integer;\nend package;\n".into(),
+            "package fns is\n  function mix(l, r : integer) return integer;\n  function tri(l : integer) \
+             return integer;\nend package;\n"
+                .into(),
         );
         self.units.push(
             "package body fns is\n  function mix(l, r : integer) return integer is\n  begin\n    \
-             return 2 * l - r;\n  end function;\nend package body;\n"
+             return 2 * l - r;\n  end function;\n  function tri(l : integer) return integer is\n  \
+             begin\n    return 3 * l;\n  end function;\nend package body;\n"
                 .into(),
         );
+        let mut functions = [
+            "function \"-\"(l : integer) return integer is <>",
+            "function \"-\"(l, r : integer) return integer is <>",
+        ];
+        if self.r.below(2) == 0 {
+            functions.reverse();
+        }
+        self.units.push(format!(
+            "package o is\n  generic (k : integer := 9; v : integer_vector(0 to 1) := (0, 0); {});\n  \
+             constant c : integer := (100 * k) - 7;\n  constant d : integer := -k;\n  constant e : \
+             integer := 2 * k;\nend package;\npackage oa is\n  alias o is work.o;\nend package;\n",
+            functions.join("; ")
+        ));
         for (i, g) in self.generics.clone().iter().enumerate() {
             let default = if g.open { " is <>" } else { "" };
             self.units.push(format!(
@@ -264,6 +282,44 @@ impl Source {
         scope.outer.push(Outer { name, g, k, op });
     }
 
+    /// Declare an instance of the package with two generic functions `"-"`,
+    /// read it, and give a type a bound of it.
+    fn overloaded(&mut self, out: &mut String, pad: &str) {
+        let k = 1 + self.small();
+        let (binary, sub): (_, fn(i64, i64) -> i64) = [
+            ("work.fns.mix", (|l, r| 2 * l - r) as fn(i64, i64) -> i64),
+            ("\"*\"", |l, r| l * r),
+            ("\"mod\"", |l, r| l % r),
+            ("", |l, r| l - r),
+        ][self.r.below(4)];
+        let (unary, neg): (_, fn(i64) -> i64) = [
+            ("work.fns.tri", (|l| 3 * l) as fn(i64) -> i64),
+            ("\"abs\"", |l| l),
+            ("", |l| -l),
+        ][self.r.below(3)];
+        let mut map = vec![format!("k => {} + 1", k - 1)];
+        for f in [binary, unary] {
+            if !f.is_empty() {
+                map.push(format!("\"-\" => {f}"));
+            }
+        }
+        if self.r.below(2) == 0 {
+            map.push("v(1) => 4, v(0) => 5".to_owned());
+        }
+        for i in (1..map.len()).rev() {
+            map.swap(i, self.r.below(i + 1));
+        }
+        let name = self.fresh("o");
+        let of = ["work.o", "work.oa.o"][self.r.below(2)];
+        let map = map.join(", ");
+        let _ = writeln!(out, "{pad}package {name} is new {of} generic map ({map});");
+        let t = self.fresh("t");
+        let _ = writeln!(out, "{pad}type {t} is range 0 to {name}.e;");
+        self.read(out, pad, &format!("{name}.c"), sub(100 * k, 7));
+        self.read(out, pad, &format!("{name}.d"), neg(k));
+        self.read(out, pad, &format!("{t}'pos({t}'high)"), 2 * k);
+    }
+
     /// Declare a constant that reads `name`.
     fn read(&mut self, out: &mut String, pad: &str, name: &str, v: i64) {
         let c = self.fresh("c");
@@ -276,6 +332,7 @@ impl Source {
         for _ in 0..n {
             self.instance(out, pad, scope);
         }
+        self.overloaded(out, pad);
         for o in &scope.outer {
             let v = self.c(o);
             self.read(out, pad, &format!("{}.c", o.name), v);
@@ -537,7 +594,12 @@ fn constants_of_random_generic_maps() {
                         wrong.push(format!("seed {seed}: not {line}"));
                     }
                 }
-                if !first[0].ends_with("[]") || first[1].contains("unknown") {
+                // The value of a generic associated by elements is not known.
+                let unknown = first[1]
+                    .lines()
+                    .filter(|l| l.trim_start().starts_with("unknown "))
+                    .any(|l| !l.contains(": the value of generic v: "));
+                if !first[0].ends_with("[]") || unknown {
                     wrong.push(format!("seed {seed}: {}{}", first[0], first[1]));
                 }
                 for i in (1..order.len()).rev() {

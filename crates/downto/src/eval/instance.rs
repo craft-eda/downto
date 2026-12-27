@@ -46,8 +46,8 @@ use crate::hir::{
 };
 use crate::resolve::{Arena, Container, DeclKey, Def, Instance, RegionSeg, Res, table_query};
 use crate::ty::{
-    self, Overload, Shape, Ty, Uninstantiated, association, decl_kind, generic_map, shape,
-    unknown_formal,
+    self, Associated, Overload, Shape, Ty, Uninstantiated, association, decl_kind, generic_map,
+    shape, unknown_formal,
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -456,7 +456,7 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
     };
     let mut at = actuals_evaluator(db, project, arena, outer.as_ref());
     at.apart = apart(site);
-    if unknown_formal(|f| at.cx.res_of(f).cloned(), &map) {
+    if unknown_formal(|f| at.cx.formal_of(f), &map) {
         out.subprograms.clear();
         out.values = unknown_generics(db, &shape, &types, Why::Typing);
         return Some(out);
@@ -483,7 +483,11 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
         let Some(d) = ev.root_cx.table_find(&f.key) else {
             continue;
         };
-        let actual = association(|f| at_cx.res_of(f).cloned(), &map, i, &f.key);
+        let (actual, parts) = match association(|f| at_cx.formal_of(f), &map, i, &f.key) {
+            Associated::Whole(a) => (Some(a), false),
+            Associated::Parts => (None, true),
+            Associated::Default => (None, false),
+        };
         let v = match f.kind {
             DeclKind::InterfaceType => match actual {
                 Some(HirActual::Expr(x)) => DeclVal::Subtype(at.indication(*x)),
@@ -515,6 +519,8 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
                             global: at.global || sub_global,
                         })
                     }
+                    // The actuals of its elements are not put together.
+                    (Ok(_), None) if parts => Err(Stop::NotStatic(Why::Typing)),
                     // No actual: the default (LRM 6.5.6.2). An unassociated
                     // formal has no associated actual (LRM 6.5.7.2), so it
                     // is globally static (LRM 9.4.3 c).
@@ -2293,7 +2299,8 @@ pub(crate) fn elaborated_instance(
         let Some(DeclData::Object { subtype, .. }) = ev.decl_data(d) else {
             continue;
         };
-        let Some(HirActual::Expr(x)) = association(|f| at_cx.res_of(f).cloned(), &map, i, &f.key)
+        let Associated::Whole(HirActual::Expr(x)) =
+            association(|f| at_cx.formal_of(f), &map, i, &f.key)
         else {
             continue;
         };

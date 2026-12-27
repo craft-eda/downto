@@ -721,26 +721,23 @@ const STATIC_PACKAGES: &[&str] = &[
 /// before it classifies the rest of a chain deepest first.
 const NATIVE_DEPTH: u32 = 64;
 
-/// The classifier of one arena. Expression typing hands it its facts and
-/// resolution; for another arena they are read only once a rule needs
-/// them.
+/// The classifier of one arena, which reads the typing and the resolution of
+/// the arena once it needs them.
 pub(super) struct Stat<'a> {
     db: &'a dyn Db,
     project: Project,
     arena: Arena,
-    src: Src,
-    facts: Option<&'a [Fact]>,
-    /// The typing of the expressions within external names, kept apart
-    /// from `facts` (see [`Inferred::external_facts`]).
-    external: &'a [(ExprId, Fact)],
+    pub(super) src: Src,
+    /// Whether the typing of the arena is read for every expression, so that
+    /// one typing deferred or rejected has no class.
+    typed: bool,
     lazy_facts: OnceCell<Arc<Inferred>>,
     /// The simple names as array aggregate choices that typing resolved,
     /// read with the facts.
     lazy_choices: OnceCell<FastMap<ExprId, DeclKey>>,
-    res: Option<&'a HashMap<ExprId, Res>>,
     lazy_res: OnceCell<Arc<StatRes>>,
     tree: Tree,
-    table: Arc<crate::resolve::Table>,
+    pub(super) table: Arc<crate::resolve::Table>,
     time: Option<Ty>,
     exprs: FastMap<ExprId, Static>,
     decls: FastMap<DeclId, Slot>,
@@ -774,13 +771,6 @@ pub(super) struct Stat<'a> {
     inst: Option<Arc<instance::InstanceStatic>>,
 }
 
-fn src_clone(src: &Src) -> Src {
-    match src {
-        Src::Unit(u) => Src::Unit(u.clone()),
-        Src::Body(b) => Src::Body(b.clone()),
-    }
-}
-
 impl<'a> Stat<'a> {
     fn base(db: &'a dyn Db, project: Project, arena: Arena, src: Src) -> Self {
         let tree = arena_tree(db, arena);
@@ -791,11 +781,9 @@ impl<'a> Stat<'a> {
             project,
             arena,
             src,
-            facts: None,
-            external: &[],
+            typed: false,
             lazy_facts: OnceCell::new(),
             lazy_choices: OnceCell::new(),
-            res: None,
             lazy_res: OnceCell::new(),
             tree,
             table: crate::resolve::table_query(db, file, ast, key),
@@ -815,60 +803,31 @@ impl<'a> Stat<'a> {
         }
     }
 
-    /// A classifier over the facts expression typing is committing.
-    pub(super) fn new(
-        db: &'a dyn Db,
-        project: Project,
-        arena: Arena,
-        src: &Src,
-        facts: &'a [Fact],
-        external: &'a [(ExprId, Fact)],
-        res: &'a HashMap<ExprId, Res>,
-    ) -> Self {
-        let mut s = Self::base(db, project, arena, src_clone(src));
-        s.facts = Some(facts);
-        s.external = external;
-        s.res = Some(res);
-        s
-    }
-
     /// A classifier that reads the typing of its arena when it needs it.
     pub(super) fn lazy(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
         Self::base(db, project, arena, stat_source(db, arena))
     }
 
-    fn fact(&self, e: ExprId) -> &Fact {
-        static NONE: Fact = Fact::None;
-        // An expression within an external name, as a bound of its subtype
-        // indication, is typed apart from the others (LRM 8.7).
-        match self.facts {
-            Some(f) => match f.get(e.0 as usize) {
-                Some(Fact::None) | None if !self.external.is_empty() => self
-                    .external
-                    .binary_search_by_key(&e, |x| x.0)
-                    .map_or(&NONE, |i| &self.external[i].1),
-                got => got.unwrap_or(&NONE),
-            },
-            None => self
-                .lazy_facts
-                .get_or_init(|| super::infer_arena(self.db, self.project, self.arena))
-                .fact(e)
-                .unwrap_or(&NONE),
-        }
+    /// Read the typing of every expression, which is `typed`.
+    pub(super) fn read_typing(&mut self, typed: Arc<Inferred>) {
+        self.typed = true;
+        self.lazy_facts = OnceCell::from(typed);
     }
 
-    fn res(&self, e: ExprId) -> Option<&Res> {
-        let map = match self.res {
-            Some(r) => r,
-            None => {
-                let (file, ast, key) = super::split(self.arena);
-                &self
-                    .lazy_res
-                    .get_or_init(|| stat_res_query(self.db, self.project, file, ast, key))
-                    .0
-            }
-        };
-        map.get(&e)
+    fn fact(&self, e: ExprId) -> &Fact {
+        static NONE: Fact = Fact::None;
+        self.lazy_facts
+            .get_or_init(|| super::infer_arena(self.db, self.project, self.arena))
+            .fact(e)
+            .unwrap_or(&NONE)
+    }
+
+    pub(super) fn res(&self, e: ExprId) -> Option<&Res> {
+        let (file, ast, key) = super::split(self.arena);
+        self.lazy_res
+            .get_or_init(|| stat_res_query(self.db, self.project, file, ast, key))
+            .0
+            .get(&e)
     }
 
     fn res_decl(&self, e: ExprId) -> Option<DeclKey> {
@@ -876,7 +835,7 @@ impl<'a> Stat<'a> {
             Some(Res::Def(Def::Decl(k))) => Some(k.clone()),
             // A simple name as a choice of an array aggregate, which typing
             // resolves.
-            Some(Res::Deferred(Defer::Choice)) if self.res.is_none() => self
+            Some(Res::Deferred(Defer::Choice)) => self
                 .lazy_choices
                 .get_or_init(|| {
                     let _ = self.fact(e);
@@ -968,7 +927,7 @@ impl<'a> Stat<'a> {
         // Another arena's facts are read only for the kinds of expression
         // whose class depends on how typing resolved them, so classifying
         // a declaration need not type its whole arena.
-        let resolved = self.facts.is_some()
+        let resolved = self.typed
             || match &expr {
                 Expr::Literal(Literal::Char(_))
                 | Expr::Name(_)
@@ -1100,7 +1059,7 @@ impl<'a> Stat<'a> {
     /// A physical literal: of type TIME globally static, of another type
     /// locally static (LRM 9.4.2 a, 9.4.3 a).
     fn physical(&mut self, e: ExprId) -> Static {
-        if self.facts.is_none()
+        if !self.typed
             && let Expr::Physical { unit, .. } = self.src.expr(e)
         {
             // The class of the unit, which is that of its type.
@@ -1120,7 +1079,7 @@ impl<'a> Stat<'a> {
     fn operator(&mut self, via: Option<Via>, operands: &[ExprId]) -> Static {
         // STANDARD declares no operator of its own: each one it applies is
         // an implicit operation (LRM 16.3).
-        if via.is_none() && self.standard && self.facts.is_none() {
+        if via.is_none() && self.standard && !self.typed {
             return self.all(operands.iter().copied(), Static::Local);
         }
         match via {

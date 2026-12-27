@@ -106,7 +106,9 @@ fn arena(db: &dyn Db, project: Project, a: Arena, problems: &mut Vec<String>) ->
                     ));
                 }
             }
-            for i in &run.out.issues {
+            let typed = || std::sync::Arc::new(run.out.clone());
+            let rules = super::super::static_rules::check(db, project, a, typed);
+            for i in run.out.issues.iter().chain(&rules.issues) {
                 if nodes.contains(&i.expr) {
                     problems.push(format!(
                         "{a:?} context {roots:?} with {leaf:?} {how}: {} {}",

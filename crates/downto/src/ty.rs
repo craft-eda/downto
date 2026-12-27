@@ -62,7 +62,9 @@ pub(crate) use report::units_in_order;
 pub use report::{
     TypeMetrics, TypesReport, TypesUnit, decl_line, implicit_line, report, unit_diagnostics,
 };
-pub(crate) use shape::{Shape, association, decl_kind, generic_map, shape, unknown_formal};
+pub(crate) use shape::{
+    Associated, Shape, association, decl_kind, generic_map, named_formal, shape, unknown_formal,
+};
 
 use crate::db::{Db, Project};
 use std::sync::Arc;
