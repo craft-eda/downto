@@ -70,6 +70,8 @@ fn package(k: usize, steps: &[(At, At)], signals: bool) -> (String, String) {
     let mut spec = format!(
         "package g{k} is\n generic (n{k} : integer := {DEFAULT}; \
          function m{k}(q{k} : integer) return integer);\n type t{k} is (u{k}, v{k});\n \
+         type r{k} is record d{k} : integer; end record;\n \
+         subtype a{k} is bit_vector(0 to 3);\n \
          {class} s{k} : integer := 1;\n constant c{k} : integer := n{k} + 1;\n \
          impure function f{k}(b{k} : integer) return integer;\n"
     );
@@ -122,7 +124,9 @@ fn package(k: usize, steps: &[(At, At)], signals: bool) -> (String, String) {
     let _ = write!(
         body,
         " impure function f{k}(b{k} : integer) return integer is\n{local}  \
-         variable x{k} : t{k} := v{k};\n  variable w{k} : integer := b{k};\n begin\n  \
+         variable x{k} : t{k} := v{k};\n  variable w{k} : integer := b{k};\n  \
+         variable k{k} : r{k};\n  variable l{k} : a{k};\n begin\n  \
+         k{k}.d{k} := w{k};\n  l{k}(0) := '1';\n  \
          if {early} then return h{k}(b{k}); end if;\n  return {result};\n end;\n\
          end package body;\n"
     );
@@ -197,6 +201,8 @@ struct Found {
     callees: usize,
     parameters: usize,
     values: usize,
+    /// Those that name a type of the other instance of the first package.
+    foreign_types: usize,
     /// Those with something unknown, and with an unknown callee.
     unknown: usize,
     uncalled: usize,
@@ -214,6 +220,16 @@ fn misplaced(way: &[&str]) -> bool {
     let own = way.last().and_then(|w| numbered(w)).filter(|(l, _)| !matches!(*l, "i" | "j"));
     way.iter().any(|w| matches!(numbered(w), Some(("g", _))))
         || own.is_some_and(|(_, n)| last != Some(n))
+}
+
+/// The instance of the first package that the type `t` is of, itself or its mark.
+fn of_type(u: &Unit, t: usize) -> Option<&str> {
+    let base = match u.types[t].base {
+        BaseType::Declared(d) => Some(d),
+        _ => None,
+    };
+    let mut ways = base.into_iter().chain(u.types[t].mark).map(|d| way(u, d));
+    ways.find_map(|w| w.into_iter().find(|n| ACTUALS.iter().any(|(i, _)| i == n)))
 }
 
 fn check(outer: Outer, steps: &[(At, At)], out: &mut Found) {
@@ -322,15 +338,25 @@ fn check(outer: Outer, steps: &[(At, At)], out: &mut Found) {
         );
         out.unknown += usize::from(!u.unknowns.is_empty());
     }
-    // A value is of the instance that the callee or global is of.
+    // A value and a type are of the instance that the callee, global or type is
+    // of: those of two instances are distinct (LRM 4.9, 6.2).
+    let top = report.design.units.iter().map(|u| &u.unit).find(|u| u.entity.as_str() == "top");
+    let top = top.unwrap();
     let shown = dump::design(&report);
-    let mut mixed = Vec::new();
+    let (mut mixed, mut foreign_types) = (Vec::new(), Vec::new());
     let mut own = None;
     for line in shown.lines().filter(|l| l.starts_with("  ")) {
         if !line.starts_with("    ") {
             own = ACTUALS.iter().find(|(i, _)| line.contains(&format!(".{i}")));
         }
         let line = line.rsplit_once(" at ").map_or(line, |(l, _)| l);
+        for t in line.split("type ").skip(1) {
+            let digits = t.split(|c: char| !c.is_ascii_digit()).next().unwrap_or_default();
+            let of = digits.parse().ok().and_then(|t| of_type(top, t));
+            if own.is_some_and(|(i, _)| of.is_some_and(|of| of != *i)) {
+                foreign_types.push(format!("a type of the other instance in {line}"));
+            }
+        }
         let numbers = line.split(|c: char| !c.is_ascii_alphanumeric()).filter_map(|w| {
             let n: i32 = w.parse().ok()?;
             (n % 1000 >= 100 && n < 10_000).then_some(n % 1000)
@@ -344,6 +370,8 @@ fn check(outer: Outer, steps: &[(At, At)], out: &mut Found) {
     }
     out.values += usize::from(!mixed.is_empty());
     wrong.extend(mixed);
+    out.foreign_types += usize::from(!foreign_types.is_empty());
+    wrong.extend(foreign_types);
     if !wrong.is_empty() {
         out.first.push(format!("{outer:?} {steps:?}\n  {}", wrong.join("\n  ")));
     }
@@ -362,7 +390,7 @@ fn check_all(cases: &[Case]) {
     let sum = |of: fn(&Found) -> usize| all.iter().map(of).sum::<usize>();
     println!(
         "{} sources: {} errors, {} DT0601, wrong: {} objects, {} types, {} callees, \
-         {} parameters, {} values; {} with an unknown, {} with an unknown callee",
+         {} parameters, {} values, {} types of the other instance; {} with an unknown, {} with an unknown callee",
         cases.len(),
         sum(|f| f.errors),
         sum(|f| f.internal),
@@ -371,6 +399,7 @@ fn check_all(cases: &[Case]) {
         sum(|f| f.callees),
         sum(|f| f.parameters),
         sum(|f| f.values),
+        sum(|f| f.foreign_types),
         sum(|f| f.unknown),
         sum(|f| f.uncalled),
     );
