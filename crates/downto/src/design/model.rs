@@ -150,8 +150,8 @@ pub struct Unit {
     pub entity_span: SpanId,
     pub architecture_span: SpanId,
     /// The declarations outside the unit's own tables that it names: of
-    /// types, subtypes, subprograms, packages and components. Two entries
-    /// are two declarations. Each stands after those its path names.
+    /// types, subtypes, subprograms, packages, components and attributes, and
+    /// what else an attribute belongs to. Two entries are two declarations. Each stands after those its path names.
     pub declarations: Vec<Declaration>,
     /// The subtypes of the unit, each after the subtypes it is made of.
     pub types: Vec<Type>,
@@ -183,8 +183,9 @@ pub struct Unit {
     /// The user-defined attributes of what the unit declares, and of the
     /// declarations it names.
     pub attributes: Vec<Attribute>,
-    /// What this version of the tool leaves out of the unit, whether or not
-    /// the design entity has any. A unit is complete when this is empty.
+    /// What this version of the tool leaves out of the unit or gives only in
+    /// part, whether or not the design entity has any. A unit is complete
+    /// when this is empty.
     pub pending: Vec<Part>,
 }
 
@@ -1419,7 +1420,8 @@ pub enum Attributed {
     Region(RegionId),
     /// A labelled sequential statement.
     Statement(StmtId),
-    /// Any other declaration the unit names, such as a type or component of
-    /// a package, an enumeration literal or a subprogram.
+    /// Any other declaration, such as a type or component of a package, an
+    /// enumeration literal, a subprogram, or the label of a statement that
+    /// gives nothing in the unit.
     Declaration(DeclarationId),
 }

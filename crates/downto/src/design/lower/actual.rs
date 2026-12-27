@@ -101,6 +101,8 @@ impl Build<'_> {
             _ => return broken(format!("instance {} is not elaborated", c.label)),
         };
         self.statement = None;
+        let id = InstanceId(self.instances.len() as u32);
+        self.labels(Some(&c.label), Attributed::Instance(id));
         self.instances.push(model::Instance {
             label: c.label.clone(),
             region: self.region,

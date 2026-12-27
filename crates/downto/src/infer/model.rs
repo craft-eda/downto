@@ -202,6 +202,20 @@ pub struct Inferred {
     /// The subprogram each generic subprogram the arena declares with a
     /// default subprogram name denotes by default (LRM 6.5.4).
     pub default_subprograms: Vec<(crate::resolve::DeclKey, crate::ty::Overload)>,
+    /// What the attribute specifications of the arena decorate, in the
+    /// order of the specifications.
+    pub decorations: Vec<Decoration>,
+}
+
+/// An attribute specification with the named entities it gives the attribute
+/// (LRM 7.2), without those an error keeps from having it. An alias stands
+/// for what it denotes. Predefined operations are left out: no declaration
+/// names them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Decoration {
+    pub spec: DeclId,
+    pub attribute: crate::resolve::DeclKey,
+    pub entities: Vec<crate::resolve::Def>,
 }
 
 impl Inferred {

@@ -805,7 +805,7 @@ impl<'a> Causes<'a> {
                 let scope = given.as_ref().map_or(unit.scope, |(s, _)| s);
                 let part = match subtype {
                     true => object_range(self.db, key, |o| Some(o.subtype)),
-                    false => None,
+                    false => specified_range(self.db, key),
                 };
                 let about = About {
                     scope,
@@ -1853,4 +1853,30 @@ fn object_range(
         let (start, end, _) = map.expr_node(part(o)?)?;
         Some(start..end)
     })
+}
+
+/// The text of the value of an attribute specification. The entities it
+/// names are no part of what the value depends on.
+fn specified_range(db: &dyn Db, key: &DeclKey) -> Option<Range<usize>> {
+    if !matches!(
+        crate::ty::decl_kind(db, key),
+        Some(DeclKind::AttributeSpec { .. })
+    ) {
+        return None;
+    }
+    let d = table_of(db, key.arena).find(key)?.0 as usize;
+    let value = |list: &[DeclData], map: &hir::SourceMap| match list.get(d)? {
+        DeclData::AttributeSpec { value, .. } => map.expr_node(*value).map(|(s, e, _)| s..e),
+        _ => None,
+    };
+    match key.arena {
+        Arena::Unit(u) => {
+            let (data, map) = hir::decl_exprs_with_source_map(db, u);
+            value(&data.decls, &map)
+        }
+        Arena::Body(b) => {
+            let (body, map) = hir::body_with_source_map(db, b);
+            value(&body.decl_data, &map)
+        }
+    }
 }
