@@ -23,9 +23,8 @@ pub use model::*;
 
 use crate::base::{Diagnostic, FastMap, FastSet, FileId, Severity};
 use crate::db::{Db, Project, SourceFile};
-use crate::elab::{ElabRequest, OpenPorts, RootUnit};
+use crate::elab::{ElabRequest, OpenPorts, RootUnit, unit_name, unit_node};
 use crate::eval::Stop;
-use crate::index::UnitSource;
 use cause::{Causes, Path};
 use lower::{Broken, Gap, Lowered, NOT_CALLED, Place, Tie};
 use std::collections::BTreeMap;
@@ -37,7 +36,7 @@ pub const FORMAT: &str = "downto-design";
 
 /// The version of the format. It grows with every change to what a reader
 /// of the version before relies on (DS-1).
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// Diagnostic codes of the design stage.
 pub mod code {
@@ -470,16 +469,4 @@ fn why(gap: &Gap) -> (Reason, String) {
             "is beyond a limit of the elaboration".to_owned(),
         ),
     }
-}
-
-/// The defining name of a design unit.
-fn unit_name(db: &dyn Db, unit: UnitSource) -> Option<Bytes<usize>> {
-    let name = crate::syntax::ast::LibraryUnit::cast(unit_node(db, unit)?)?.name()?;
-    Some(name.text_range())
-}
-
-fn unit_node(db: &dyn Db, unit: UnitSource) -> Option<crate::syntax::SyntaxNode> {
-    crate::index::ast_id_map(db, unit.file)
-        .ptr(unit.ast)?
-        .to_node(&crate::db::parse(db, unit.file).tree)
 }

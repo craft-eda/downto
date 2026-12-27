@@ -43,7 +43,10 @@ modules!(
     lit = "lit.rs",
     lsp = "lsp.rs",
     navigation = "navigation.rs",
+    nested_design = "nested_design.rs",
     nested_packages = "nested_packages.rs",
+    nested_values = "nested_values.rs",
+    nesting = "nesting.rs",
     overload_guard = "overload_guard.rs",
     overloads = "overloads.rs",
     parser = "parser.rs",
@@ -52,6 +55,7 @@ modules!(
     rings = "rings.rs",
     scaling = "scaling.rs",
     serve = "serve.rs",
+    self_instances = "self_instances.rs",
     session = "session.rs",
     spec = "spec.rs",
     stdlib = "stdlib.rs",
@@ -59,6 +63,7 @@ modules!(
     syntax = "syntax.rs",
     types = "types.rs",
     typing = "typing.rs",
+    work = "work.rs",
 );
 
 /// Test files that the package declares as binaries of their own, with the

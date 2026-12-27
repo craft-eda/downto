@@ -31,6 +31,7 @@ use crate::hir::{self, Actual as HirActual, DeclData, DeclId, DeclKind, ExprId, 
 use crate::hir::{EntryKind, ListKind, Owner, RegionData, RegionId};
 use crate::index::UnitKind;
 use crate::resolve::{Arena, Container, DeclKey, Def, Instance, RegionSeg, Res};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// What a generic map gives a generic type or a generic package.
@@ -783,11 +784,12 @@ pub(super) fn seen_through(db: &dyn Db, project: Project, t: &mut DeclTy, seen: 
     }
 }
 
-/// The subprogram `o`, written in an uninstantiated package, as the
-/// declaration `through` of an instance of the package sees it.
+/// The subprogram or predefined operation `o`, written in an uninstantiated
+/// package, as the declaration `through` of an instance of the package sees
+/// it. It asks for the types of whole arenas, so typing does not use it.
 pub(crate) fn seen_overload(db: &dyn Db, project: Project, through: &DeclKey, o: &mut Overload) {
     if let Some(s) = Subst::through(db, project, through) {
-        s.overload(o);
+        s.operation(o);
     }
 }
 
@@ -799,12 +801,18 @@ pub(crate) struct Subst<'a> {
     /// seen through, the package's arena and its region path there. None
     /// for a subprogram instance, whose profile alone is substituted.
     mark: Option<(Arc<Instance>, Arena, Arc<[RegionSeg]>)>,
+    /// Where the body of the package is, for what is written in it: its arena
+    /// and region path there.
+    body: Option<(Arena, Arc<[RegionSeg]>)>,
     actuals: Arc<InstanceTypes>,
     /// For an instance whose uninstantiated package is itself declared in
     /// an instance, as `new i.y` or one written in the generic package
     /// around both, the substitution of that one: the declarations of the
     /// package around the uninstantiated one are seen through it (LRM 4.9).
-    around: Option<Box<Subst<'a>>>,
+    around: Option<Rc<Subst<'a>>>,
+    /// That of the instance in which the instance is written, whose names
+    /// its generic map has.
+    outer: Option<Rc<Subst<'a>>>,
 }
 
 impl<'a> Subst<'a> {
@@ -821,7 +829,7 @@ impl<'a> Subst<'a> {
                     .as_ref()
                     .is_some_and(|i| i.depth < instance.depth) =>
             {
-                Self::through(db, project, p).map(Box::new)
+                Self::through(db, project, p).map(Rc::new)
             }
             _ => None,
         };
@@ -829,9 +837,52 @@ impl<'a> Subst<'a> {
             db,
             project,
             mark: Some((instance, seen.arena, prefix)),
+            body: None,
             actuals,
             around,
+            outer: None,
         })
+    }
+
+    /// The substitution for what is written in the declaration or the body
+    /// of the uninstantiated package of the instance `site`, whose actuals
+    /// `types` are as `outer`, the one for the instance around it, has them
+    /// (see [`Self::seen`]). `around` is the one for what is around the
+    /// uninstantiated package.
+    pub(crate) fn of_instance(
+        db: &'a dyn Db,
+        project: Project,
+        site: &Container,
+        types: Arc<InstanceTypes>,
+        around: Option<Rc<Self>>,
+        outer: Option<Rc<Self>>,
+    ) -> Option<Self> {
+        let shape = super::shape(db, project, site, types.of.as_ref()?)?;
+        Some(Self {
+            db,
+            project,
+            body: (shape.below.clone()).map(|p| (shape.body.unwrap_or(shape.spec), p)),
+            mark: Some((shape.inst, shape.spec, shape.prefix)),
+            actuals: types,
+            around,
+            outer,
+        })
+    }
+
+    /// The actuals `types` of an instance that is written in the package of
+    /// this one, as this instance has them (LRM 4.9).
+    pub(crate) fn seen(&self, mut types: Arc<InstanceTypes>) -> Arc<InstanceTypes> {
+        self.instance_types(Arc::make_mut(&mut types));
+        types
+    }
+
+    /// The declaration `k` that the generic map of the instance names.
+    pub(crate) fn given(&self, k: &mut DeclKey) {
+        let mut at = self.outer.as_deref();
+        while let Some(s) = at {
+            s.key(k);
+            at = s.outer.as_deref();
+        }
     }
 
     fn mapped(db: &'a dyn Db, project: Project, actuals: Arc<InstanceTypes>) -> Self {
@@ -839,8 +890,10 @@ impl<'a> Subst<'a> {
             db,
             project,
             mark: None,
+            body: None,
             actuals,
             around: None,
+            outer: None,
         }
     }
 
@@ -849,7 +902,12 @@ impl<'a> Subst<'a> {
     fn inside(&self, k: &DeclKey) -> bool {
         k.instance.is_none()
             && match &self.mark {
-                Some((_, arena, prefix)) => k.arena == *arena && k.region.starts_with(prefix),
+                Some((_, arena, prefix)) => {
+                    (k.arena == *arena && k.region.starts_with(prefix))
+                        || self.body.as_ref().is_some_and(|(arena, prefix)| {
+                            k.arena == *arena && k.region.starts_with(prefix)
+                        })
+                }
                 None => true,
             }
     }
@@ -872,7 +930,7 @@ impl<'a> Subst<'a> {
         self.of(k)?.actuals.actual(k)
     }
 
-    fn key(&self, k: &mut DeclKey) {
+    pub(crate) fn key(&self, k: &mut DeclKey) {
         match &k.instance {
             None => {
                 if let Some((instance, ..)) = self.of(k).and_then(|s| s.mark.as_ref()) {
@@ -943,7 +1001,7 @@ impl<'a> Subst<'a> {
         }
     }
 
-    fn ty(&self, t: &mut Ty) {
+    pub(crate) fn ty(&self, t: &mut Ty) {
         if let Ty::Decl(k) = t
             && let Some(a) = self.generic(k)
         {
@@ -1007,16 +1065,43 @@ impl<'a> Subst<'a> {
         }
     }
 
+    /// `o`, written in the package, as the instance has it. A predefined
+    /// operation is that of the same name and signature of what its type is
+    /// there, such as the `=` of the actual of a generic type (LRM 4.9,
+    /// 6.5.3). Its index can differ: an array of a generic type has fewer
+    /// operations than one of a discrete type (LRM 5.3.2.4, 9.2.3). None for
+    /// one in error, which has no operation, and no index then.
+    pub(crate) fn operation(&self, o: &mut Overload) -> Option<()> {
+        let written = o.clone();
+        self.overload(o);
+        let (Overload::Implicit(before, _), Overload::Implicit(t, i)) = (&written, o) else {
+            return Some(());
+        };
+        if t == before {
+            return Some(());
+        }
+        let ops = super::implicit_ops(self.db, self.project, before);
+        let op = ops.get(*i as usize)?;
+        let mut like = op.signature();
+        for t in like.params.iter_mut().chain(&mut like.result) {
+            self.ty(t);
+        }
+        let ops = super::implicit_ops(self.db, self.project, t);
+        let same = |o: &ImplicitOp| o.name == op.name && o.signature() == like;
+        let at = ops.iter().position(same);
+        *i = at.map_or(u32::MAX, |i| i as u32);
+        at.map(|_| ())
+    }
+
     fn overload(&self, o: &mut Overload) {
         match o {
             Overload::Decl(k) => self.key(k),
-            // The predefined `=` and `/=` of a generic type are those of
-            // its actual in the instance (LRM 6.5.3).
+            // Which operation of the type it is there, `operation` finds.
             Overload::Implicit(t, _) => self.ty(t),
         }
     }
 
-    fn decl_ty(&self, t: &mut DeclTy) {
+    pub(crate) fn decl_ty(&self, t: &mut DeclTy) {
         match t {
             DeclTy::Type(td) => {
                 // The generic type itself denotes its actual subtype.

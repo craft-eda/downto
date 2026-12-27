@@ -214,12 +214,7 @@ fn outline(
     }
     // The instance the uninstantiated unit is seen through, when it is
     // named through one: its code sees the declarations of that instance.
-    let within = match &of {
-        Uninstantiated::Subprogram(k) | Uninstantiated::Package(Container::Decl(k)) => {
-            k.instance.as_ref().map(|i| i.container.clone())
-        }
-        Uninstantiated::Package(Container::Unit(_)) => None,
-    };
+    let within = within_query(db, project, site.clone());
     let packages: Vec<(DeclKey, Container)> = types
         .actuals
         .iter()
@@ -272,6 +267,175 @@ fn outline(
         recursive: false,
     };
     Some((out, mapped))
+}
+
+/// The instance that the uninstantiated unit of `site` is seen through, where
+/// the instantiation names it through one.
+#[salsa::tracked(returns(clone), cycle_result = no_within)]
+pub(crate) fn within_query(db: &dyn Db, project: Project, site: Container) -> Option<Container> {
+    let types = ty::instance_types(db, project, site.clone());
+    let k = match types.of.as_ref()? {
+        Uninstantiated::Subprogram(k) | Uninstantiated::Package(Container::Decl(k)) => k,
+        Uninstantiated::Package(Container::Unit(_)) => return None,
+    };
+    k.instance.as_ref()?;
+    let seen = declaring(db, project, k, outer_of(&site));
+    seen.map(|i| i.container.clone())
+}
+
+fn no_within(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _site: Container,
+) -> Option<Container> {
+    None
+}
+
+/// The uninstantiated package that `c` is an instance of. None for a generic
+/// package, which is an instance declared elsewhere.
+pub(crate) fn package_of(db: &dyn Db, project: Project, c: &Container) -> Option<Container> {
+    if let Container::Decl(k) = c
+        && matches!(
+            decl_kind(db, &k.uninstantiated()),
+            Some(DeclKind::InterfacePackage { .. })
+        )
+    {
+        return None;
+    }
+    match ty::instance_types(db, project, c.clone()).of.as_ref()? {
+        Uninstantiated::Package(Container::Decl(k)) => Some(Container::Decl(k.uninstantiated())),
+        Uninstantiated::Package(unit) => Some(unit.clone()),
+        Uninstantiated::Subprogram(_) => None,
+    }
+}
+
+/// The instance that `c` is declared in.
+fn outer_of(c: &Container) -> Option<&Container> {
+    match c {
+        Container::Decl(k) => k.instance.as_ref().map(|i| &i.container),
+        Container::Unit(_) => None,
+    }
+}
+
+/// The innermost instance that both `c` and `outer` are or are seen through.
+/// Both are followed in turn, so that the work does not depend on how deep
+/// that instance is.
+fn common<'a>(
+    db: &dyn Db,
+    c: &'a Container,
+    outer: Option<&'a Container>,
+) -> Option<&'a Container> {
+    let mut ways = [Some(c), outer];
+    let mut met: [FastSet<&Container>; 2] = Default::default();
+    let mut links = 0;
+    let mut found = None;
+    // Where `c` ends without a common one, so does the search.
+    while ways[0].is_some() && found.is_none() {
+        for i in 0..2 {
+            let Some(c) = ways[i] else {
+                continue;
+            };
+            links += 1;
+            if found.is_none() && met[1 - i].contains(c) {
+                found = Some(c);
+            }
+            met[i].insert(c);
+            ways[i] = outer_of(c);
+        }
+    }
+    db.note_steps("instances around", links);
+    found
+}
+
+/// The instance that `k` is seen through, for a name written in the instance
+/// `outer`, with those it is seen through in turn. Typing does not relate the
+/// body of a package to its declaration: what is declared there and named in
+/// the body is then seen through no instance, or through one further out whose
+/// package does not declare it, and not through the one of the body (LRM 4.9).
+fn declaring(
+    db: &dyn Db,
+    project: Project,
+    k: &DeclKey,
+    outer: Option<&Container>,
+) -> Option<Arc<Instance>> {
+    // What `outer` itself is seen through is known.
+    let within = k.instance.as_ref().map(|i| &i.container);
+    let common = within.and_then(|c| common(db, c, outer));
+    let known = |k: &DeclKey| {
+        let i = k.instance.as_ref();
+        i.is_some_and(|i| Some(&i.container) == common || matches!(i.container, Container::Unit(_)))
+    };
+    let mut names = Vec::new();
+    for k in super::packages::around(k) {
+        names.push(k);
+        if known(k) {
+            break;
+        }
+    }
+    db.note_steps("instances around", names.len());
+    let mut last: Option<(&DeclKey, Option<Arc<Instance>>)> = None;
+    for k in names.into_iter().rev() {
+        let named = match (&k.instance, last) {
+            (Some(i), Some((of, seen))) if seen != of.instance => {
+                let container = Container::Decl(DeclKey {
+                    instance: seen,
+                    ..of.clone()
+                });
+                Some(Arc::new(Instance::new(container, i.depth)))
+            }
+            (i, _) => i.clone(),
+        };
+        last = Some((k, seen_through(db, project, k, named, outer)));
+    }
+    last?.1
+}
+
+/// [`declaring`] for `k` alone, which typing sees through `named`.
+fn seen_through(
+    db: &dyn Db,
+    project: Project,
+    k: &DeclKey,
+    named: Option<Arc<Instance>>,
+    outer: Option<&Container>,
+) -> Option<Arc<Instance>> {
+    let k = &k.uninstantiated();
+    let shape_of = |c: &Container| {
+        let types = ty::instance_types(db, project, c.clone());
+        shape(db, project, c, types.of.as_ref()?)
+    };
+    let known = match &named {
+        // Its package declares `k`, and no generic package in it does.
+        Some(i) => shape_of(&i.container).is_some_and(|s| {
+            let (file, ast, key) = crate::infer::split(k.arena);
+            let d = table_query(db, file, ast, key).find(k);
+            let nested = |d: DeclId| InNested::new(db, project, k.arena, &s).has(d.0 as usize);
+            s.inside(k) && d.is_some_and(|d| !nested(d))
+        }),
+        None => !super::instances::in_uninstantiated(db, project, k),
+    };
+    if known {
+        return named;
+    }
+    // The instances whose declarations the code of `outer` sees, from the
+    // innermost. One that is not among them is the one that is meant.
+    let mut found = None;
+    let mut next = outer.cloned();
+    while let Some(c) = next {
+        if named.as_ref().is_some_and(|n| n.container == c) {
+            return found.or(named);
+        }
+        let shape = shape_of(&c);
+        // The code of a library package sees nothing around the instance.
+        let library =
+            (shape.as_ref()).is_some_and(|s| s.prefix.is_empty() && s.subprogram.is_none());
+        if found.is_none() {
+            found = shape.filter(|s| s.inside(k)).map(|s| s.inst);
+        }
+        next = within_query(db, project, c.clone())
+            .or_else(|| outer_of(&c).filter(|_| !library).cloned());
+    }
+    named.or(found)
 }
 
 fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo> {
@@ -545,10 +709,7 @@ pub(crate) fn held_instances_query(
     let mut out = Vec::new();
     for arena in std::iter::once(shape.spec).chain(shape.body) {
         let (file, ast, key) = crate::infer::split(arena);
-        let tree = match arena {
-            Arena::Unit(u) => hir::item_tree(db, u),
-            Arena::Body(b) => Arc::new(hir::body(db, b).locals.clone()),
-        };
+        let tree = crate::resolve::arena_tree(db, arena);
         if !tree
             .decls
             .iter()
@@ -604,6 +765,12 @@ impl InNested {
         }
     }
 
+    /// The length of the region path of the innermost such package around
+    /// the declaration `i`.
+    pub(super) fn depth(&self, i: usize) -> usize {
+        self.depths.get(i).map_or(0, |&d| d as usize)
+    }
+
     pub(super) fn has(&self, i: usize) -> bool {
         self.depths.get(i).is_some_and(|&d| d > self.own)
     }
@@ -621,10 +788,7 @@ pub(crate) fn generic_depths_query(
     key: Option<crate::hir::BodyKey>,
 ) -> Arc<[u32]> {
     let arena = crate::infer::join(file, ast, key);
-    let tree = match arena {
-        Arena::Unit(u) => hir::item_tree(db, u),
-        Arena::Body(b) => Arc::new(hir::body(db, b).locals.clone()),
-    };
+    let tree = crate::resolve::arena_tree(db, arena);
     // The body of one may be in the unit of the body around the package.
     let bodies = crate::resolve::package_bodies_in_query(db, project, file, ast, key);
     let generic = |i: usize| {
@@ -741,6 +905,12 @@ fn on_cycle(v: &DeclVal) -> bool {
     )
 }
 
+/// Whether the instances of a library package evaluate a declaration that has
+/// the value `v` in the package: any other keeps that value.
+pub(super) fn of_instance(v: &DeclVal) -> bool {
+    needs_instance(v) || fails(v) || on_cycle(v)
+}
+
 /// Whether evaluation left the value `v` out.
 fn unknown(v: &DeclVal) -> bool {
     matches!(
@@ -834,7 +1004,7 @@ fn values_with(
             Some(b) => {
                 // None on a cycle of evaluations.
                 let v = (b.decls.get(i).cloned()).unwrap_or(DeclVal::Deferred(Why::Parts));
-                if inside && (needs_instance(&v) || fails(&v) || on_cycle(&v)) {
+                if inside && of_instance(&v) {
                     slots.push(Slot::Todo);
                     if !nested.has(i) {
                         todo.push(d);
@@ -1015,6 +1185,9 @@ pub(crate) struct Scopes {
     /// The package instances of the subprograms called, by the arena of the
     /// subprogram, as the environment has them.
     pub(super) called: FastMap<Arena, Vec<(Container, Arc<super::packages::ElabPackage>)>>,
+    /// The home each call under an instance runs in, if it needs one, with
+    /// what it calls there.
+    pub(super) homed: FastMap<(u32, DeclKey), Option<super::home::HomeCall>>,
 }
 
 impl Scopes {
@@ -1041,6 +1214,7 @@ impl Scopes {
     /// again. Whether any was known.
     pub(super) fn rebind(&mut self) -> bool {
         self.called.clear();
+        self.homed.clear();
         if self.ids.is_empty() {
             return false;
         }
@@ -1183,14 +1357,64 @@ impl Ev<'_> {
             .shape
             .as_ref()
             .is_some_and(|s| s.prefix.is_empty() && s.subprogram.is_none());
-        match info
-            .within
-            .as_ref()
-            .or(info.outer.as_ref().filter(|_| !library))
-        {
-            Some(o) => self.scope_id(o).unwrap_or(0),
-            None => 0,
+        match &info.within {
+            // The instantiation names it as it does the instance it is in.
+            Some(o) if common(self.db, o, info.outer.as_ref()).is_some() => {
+                self.scope_id(o).unwrap_or(0)
+            }
+            Some(o) => {
+                // What the body of a subprogram declares is named as in the
+                // uninstantiated package, so it is seen from the instance that
+                // has the instantiation (LRM 4.9).
+                let outer = self.outer_scope(info).unwrap_or(0);
+                let saved = std::mem::replace(&mut self.inst.cur, outer);
+                let o = self.map_container(o);
+                self.inst.cur = saved;
+                self.scope_id(&o).unwrap_or(0)
+            }
+            None if library => 0,
+            None => self.outer_scope(info).unwrap_or(0),
         }
+    }
+
+    /// The id of the instance that has the instantiation of `info`, 0 where
+    /// none has it; None when evaluation does not follow that instance.
+    pub(super) fn outer_scope(&mut self, info: &InstanceInfo) -> Option<u32> {
+        if let Some(o) = &info.outer {
+            return self.scope_id(o);
+        }
+        // An instance in the body of a subprogram is named as in the
+        // uninstantiated package, also where the subprogram is of an instance
+        // (LRM 4.9).
+        let Some(Container::Decl(k)) = info.shape.as_ref().map(|s| &s.inst.container) else {
+            return Some(0);
+        };
+        let Some(c) = (self.env.as_ref()).and_then(|e| e.holder(k.arena)).cloned() else {
+            return Some(0);
+        };
+        match self.is_within_itself(info, &c) {
+            true => Some(0),
+            false => self.scope_id(&c),
+        }
+    }
+
+    /// Whether the instance `holder`, or one around it, is another one of the
+    /// package of `info`, an instance in its body. A name in the generic map
+    /// is then one of either instance (LRM 4.9), so evaluation does not follow
+    /// the one around.
+    fn is_within_itself(&self, info: &InstanceInfo, holder: &Container) -> bool {
+        let package = |c: &Container| package_of(self.db, self.project, c);
+        let Some(own) = info.shape.as_ref().and_then(|s| package(&s.inst.container)) else {
+            return false;
+        };
+        let mut around = std::iter::successors(Some(holder), |c| match c {
+            Container::Decl(DeclKey {
+                instance: Some(i), ..
+            }) => Some(&i.container),
+            Container::Decl(k) => self.env.as_ref()?.holder(k.arena),
+            Container::Unit(_) => None,
+        });
+        around.any(|c| package(c).as_ref() == Some(&own))
     }
 
     /// `c` as the current instance sees it: an interface package of the
@@ -1203,15 +1427,23 @@ impl Ev<'_> {
         };
         // An instance declared in another instance: the latter as the
         // current instance sees it.
-        if let Some(j) = &ck.instance {
-            let outer = self.map_container(&j.container);
-            if outer == j.container {
-                return c.clone();
+        if ck.instance.is_some() {
+            let within: Vec<&DeclKey> = super::packages::around(ck).collect();
+            self.db.note_steps("instances around", within.len());
+            let mut outer: Option<Container> = None;
+            for k in within.into_iter().rev() {
+                outer = match (&k.instance, outer) {
+                    (Some(j), Some(outer)) => (outer != j.container).then(|| {
+                        Container::Decl(DeclKey {
+                            instance: Some(Arc::new(Instance::new(outer, j.depth))),
+                            ..k.clone()
+                        })
+                    }),
+                    (Some(_), None) => None,
+                    (None, _) => Some(self.map_container(&Container::Decl(k.clone()))),
+                };
             }
-            return Container::Decl(DeclKey {
-                instance: Some(Arc::new(Instance::new(outer, j.depth))),
-                ..ck.clone()
-            });
+            return outer.unwrap_or_else(|| c.clone());
         }
         let Some(sc) = self.inst.get(self.inst.owner(ck)) else {
             return c.clone();
@@ -1520,10 +1752,7 @@ impl Ev<'_> {
             match ty::instance_types(self.db, self.project, sc.site.clone()).actual(k) {
                 Some(ty::Actual::Type(a)) => {
                     let base = a.base.clone();
-                    let outer = match &sc.info.outer {
-                        Some(o) => self.scope_id(o).unwrap_or(0),
-                        None => 0,
-                    };
+                    let outer = self.outer_scope(&sc.info).unwrap_or(0);
                     let saved = std::mem::replace(&mut self.inst.cur, outer);
                     let r = self.info(&base);
                     self.inst.cur = saved;
@@ -1654,10 +1883,7 @@ impl Ev<'_> {
             if sc.elab.as_ref().is_some_and(|p| !p.runs(self.db, &a)) {
                 return Err(Stop::NotStatic(Why::Instance));
             }
-            let outer = match &sc.info.outer {
-                Some(o) => self.scope_id(o).unwrap_or(0),
-                None => 0,
-            };
+            let outer = self.outer_scope(&sc.info).unwrap_or(0);
             let saved = std::mem::replace(&mut self.inst.cur, outer);
             let t = self.target(&a);
             self.inst.cur = saved;
@@ -1715,7 +1941,7 @@ impl Ev<'_> {
         key: &DeclKey,
         actuals: &[crate::ir::Actual],
     ) -> R<Option<super::Value>> {
-        let Some((ty, i)) = self.implicit_actual(key) else {
+        let Some(operation) = self.implicit_actual(key) else {
             return Ok(None);
         };
         let mut args = Vec::with_capacity(actuals.len());
@@ -1725,19 +1951,28 @@ impl Ev<'_> {
                 _ => return Err(Stop::NotStatic(Why::Generic)),
             }
         }
+        self.implicit_values(e, key, operation, args).map(Some)
+    }
+
+    /// The predefined operation `i` of the type `ty`, the actual of the
+    /// generic subprogram `key`, applied to `args`.
+    pub(super) fn implicit_values(
+        &mut self,
+        e: ExprId,
+        key: &DeclKey,
+        (ty, i): (Ty, u32),
+        args: Vec<super::Value>,
+    ) -> R<super::Value> {
         // The operation is that of the type named where the instantiation
         // is.
         let outer = match self.scoped(key).and_then(|(s, _)| self.inst.get(s)) {
-            Some(sc) => match sc.info.outer.clone() {
-                Some(o) => self.scope_id(&o).unwrap_or(0),
-                None => 0,
-            },
+            Some(sc) => self.outer_scope(&sc.info).unwrap_or(0),
             None => 0,
         };
         let saved = std::mem::replace(&mut self.inst.cur, outer);
         let r = self.apply_implicit(e, &ty, i, args);
         self.inst.cur = saved;
-        r.map(Some)
+        r
     }
 }
 

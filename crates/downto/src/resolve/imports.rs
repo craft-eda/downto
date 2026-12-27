@@ -7,7 +7,7 @@ use super::visible::{
     Selected, alias_members, container_of, item_def_in, lookup, resolve_path, select, what,
 };
 use super::{Arena, Def, Issue, NameUse, Pos, Res, ScopeId, Site, code};
-use crate::base::{FastMap, Name};
+use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project};
 use crate::hir::{DeclKind, EntryKind, ItemTree, RegionId, Seg};
 use crate::index::{Expect, UnitKind, UnitLookup, UnitSource, lookup_unit};
@@ -424,6 +424,9 @@ fn region_exports(db: &dyn Db, project: Project, arena: Arena, region: RegionId)
     let lookup = t.lookup.get(region.0 as usize).copied().unwrap_or(region);
     for (name, list) in t.region(lookup).sorted_names() {
         let mut plain = false;
+        // The predefined operators of every type share their names, so a list
+        // can be as long as the region. Only a long one is worth hashing.
+        let mut met: FastSet<Def> = FastSet::default();
         for item in list {
             if matches!(item.def, ItemDef::Library(_) | ItemDef::Unit) {
                 continue;
@@ -439,7 +442,11 @@ fn region_exports(db: &dyn Db, project: Project, arena: Arena, region: RegionId)
             if let Some(def) = item_def_in(db, &t, arena, item) {
                 // An incomplete type and its full declaration are one.
                 let defs = out.names.entry(name.clone()).or_default();
-                if !defs.contains(&def) {
+                let new = match list.len() {
+                    0..=64 => !defs.contains(&def),
+                    _ => met.insert(def.clone()),
+                };
+                if new {
                     defs.push(def);
                 }
             }

@@ -717,6 +717,7 @@ impl<'a> Elab<'a> {
                         &site,
                         self.typing.types.as_ref(),
                         &self.typing.subs,
+                        &self.cev,
                     );
                     let other = super::block::Generic::Other;
                     let g = p.map_or(other, super::block::Generic::Package);
@@ -1345,7 +1346,7 @@ impl<'a> Elab<'a> {
                 });
             own.or_else(|| {
                 let around = resolve::Container::Decl(k.clone());
-                self.cev.package_actual(&around).container()
+                self.cev.package_declared(&around)
             })
         };
         Some((

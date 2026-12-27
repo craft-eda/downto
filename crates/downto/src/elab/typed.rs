@@ -221,6 +221,7 @@ pub(super) fn package_names(
     site: &Container,
     scope: Option<&Arc<TypeScope>>,
     subs: &FastMap<DeclKey, SubActual>,
+    ev: &Ev<'_>,
 ) -> Names {
     let through = |c: &Container, types: &ty::InstanceTypes| {
         let shape = ty::shape(db, project, c, types.of.as_ref()?)?;
@@ -230,6 +231,11 @@ pub(super) fn package_names(
     // Nesting ends with that of the declarations.
     let mut todo = vec![(Container::Decl(formal.clone()), site.clone())];
     while let Some((formal, site)) = todo.pop() {
+        // What is elaborated is given up once the limit on work is passed.
+        ev.spend(1);
+        if ev.spent() {
+            break;
+        }
         let types = ty::instance_types(db, project, formal.clone());
         let given = ty::instance_types(db, project, site.clone());
         let (Some(inst), Some(from)) = (through(&formal, &types), through(&site, &given)) else {
@@ -252,7 +258,7 @@ pub(super) fn package_names(
                 }
                 (DeclKind::InterfaceSubprogram { .. }, _) => {
                     let o = Overload::Decl(seen(&from));
-                    let s = denoted(db, project, &o, scope, subs);
+                    let s = denoted(db, project, &o, scope, subs, &|_, _| {});
                     out.subprograms.extend(s.map(|s| (seen(&inst), s)));
                 }
                 (DeclKind::InterfacePackage { .. }, a) => {
@@ -389,20 +395,23 @@ impl Scope<'_> {
         formal: &DeclKey,
     ) -> Option<SubActual> {
         let o = self.chosen.get(&(self.at, formal.clone()))?;
-        denoted(db, project, o, self.types, self.subs)
+        denoted(db, project, o, self.types, self.subs, &|_, _| {})
     }
 }
 
 /// The subprogram `o` denotes where the generic types and subprograms of
 /// `types` and `subs` are visible: through aliases and generic subprograms,
 /// those of package instances included. None where a generic subprogram
-/// denotes none that is known.
+/// denotes none that is known. `seen` gives what the generic map of an
+/// instance names as the instances around it have it, where typing does not
+/// know these.
 pub(crate) fn denoted(
     db: &dyn Db,
     project: Project,
     o: &Overload,
     types: Option<&Arc<TypeScope>>,
     subs: &FastMap<DeclKey, SubActual>,
+    seen: &dyn Fn(&Container, &mut DeclKey),
 ) -> Option<SubActual> {
     let mut o = o.clone();
     let mut met = crate::base::FastSet::default();
@@ -445,6 +454,9 @@ pub(crate) fn denoted(
         let generic = k.uninstantiated();
         let (_, next) = info.subprograms.iter().find(|(f, _)| *f == generic)?;
         o = next.clone();
+        if let Overload::Decl(k) = &mut o {
+            seen(site, k);
+        }
         if let Container::Decl(site) = site {
             ty::seen_overload(db, project, site, &mut o);
         }
@@ -515,6 +527,23 @@ pub(super) fn bind(env: &mut Env, k: &DeclKey, g: &Generic) {
     }
 }
 
+/// Bind the generic package `k` of a design entity to `p`, which the
+/// instance above it passed. With `externals`, the project has external
+/// names, and how far above the home of `p` is matters.
+pub(super) fn bind_passed(
+    env: &mut Env,
+    k: &DeclKey,
+    p: &crate::eval::PackageActual,
+    externals: bool,
+) {
+    let site = Container::Decl(k.clone());
+    if externals {
+        env.bind_passed(site, p);
+    } else {
+        env.bind_package(site, p);
+    }
+}
+
 /// The evaluators of a design entity in the environment of one of its
 /// blocks, made again from what elaboration kept.
 pub(crate) struct Replay<'a> {
@@ -557,7 +586,10 @@ impl<'a> Replay<'a> {
             env.aliases.extend(aliases);
         }
         for (k, g) in h.generics.iter() {
-            bind(&mut env, k, g);
+            match g {
+                Generic::Package(p) => bind_passed(&mut env, k, p, rec.on),
+                g => bind(&mut env, k, g),
+            }
         }
         for (k, s) in h.ports.iter() {
             env.decls.insert(k.clone(), DeclVal::Object(s.clone()));
@@ -630,6 +662,57 @@ impl<'a> Replay<'a> {
         let part = |a: &Arena| matches!(a, Arena::Unit(_) | Arena::Body(BodyId::Concurrent(_)));
         self.evs.retain(|a, _| part(a));
         self.leave(outer);
+    }
+
+    /// Enter a call of the subprogram with the body `arena`, whose parameters
+    /// are `parameters`: its declarative part is elaborated for each call
+    /// (LRM 14.6). It is one of the package instance `site`, if any. What is
+    /// written in the body can be evaluated until [`Replay::leave_subprogram`];
+    /// none when evaluation does not follow the instance.
+    pub(crate) fn enter_subprogram(
+        &mut self,
+        arena: Arena,
+        site: Option<(&Container, Rc<ty::Subst<'a>>)>,
+        parameters: Vec<(DeclKey, DeclVal)>,
+    ) -> Option<Outer> {
+        let (db, project) = (self.db, self.project);
+        let mut env = Env::inside(self.env.clone());
+        env.decls.extend(parameters);
+        env.holder = site.as_ref().map(|(c, _)| (arena, (*c).clone()));
+        let env = Rc::new(env);
+        let mut ev = match site {
+            None => Ev::elaborating(db, project, arena, env, &mut self.cxs),
+            Some((c, seen)) => {
+                let mut ev = Ev::in_instance(db, project, c, arena, &[], env, &mut self.cxs)?;
+                ev.seen = Some(seen);
+                ev
+            }
+        };
+        ev.views = true;
+        ev.forget_all();
+        super::block::process_part(db, project, arena, &mut ev);
+        let env = ev.env_rc().unwrap_or_else(|| self.env.clone());
+        self.evs.insert(arena, ev);
+        let env = std::mem::replace(&mut self.env, env);
+        Some(Outer {
+            env,
+            rel: self.rel.len(),
+        })
+    }
+
+    /// Leave the subprogram with the body `arena`.
+    pub(crate) fn leave_subprogram(&mut self, arena: Arena, outer: Outer) {
+        self.evs.remove(&arena);
+        self.leave(outer);
+    }
+
+    /// Keep what the process or subprogram with the body `arena` declares for
+    /// the subprograms declared in it.
+    pub(crate) fn keep(&mut self, arena: Arena) {
+        let declared = self.ev(arena).declared();
+        let mut env = Env::inside(self.env.clone());
+        env.decls.extend(declared);
+        self.env = Rc::new(env);
     }
 
     /// The evaluator of `arena`, the declaration or the body of the package

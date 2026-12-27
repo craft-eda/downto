@@ -152,8 +152,11 @@ impl std::hash::Hasher for FastHasher {
     fn write_usize(&mut self, i: usize) {
         self.add(i as u64);
     }
+    /// The multiplication carries upwards only, so the low bits, which choose
+    /// the bucket, hold little of a key such as a name that differs in its
+    /// last characters: the high bits take their place.
     fn finish(&self) -> u64 {
-        self.0
+        self.0.rotate_left(26)
     }
 }
 

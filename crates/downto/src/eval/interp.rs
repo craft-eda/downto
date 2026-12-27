@@ -30,6 +30,8 @@ use crate::resolve::{Arena, DeclKey};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod home;
+
 type R<T> = Result<T, Stop>;
 /// The body a called subprogram resolves to, the declaration of the root
 /// arena that encloses it, if any, whether the body is in the body of the
@@ -47,6 +49,9 @@ pub(super) struct Link {
     pub fscope: u32,
     pub formal: Option<Rc<DeclKey>>,
 }
+/// The actuals of a call evaluated by its caller, by parameter, each with
+/// its expression; none for a parameter that takes its default.
+type Given = Vec<Option<(Value, ExprId)>>;
 /// A lowered body, per expression of it the slot of its own frame the
 /// expression names, and the context of its arena.
 type Lowered = (Arc<IrBody>, Rc<[u32]>, Rc<Cx>);
@@ -188,6 +193,10 @@ pub(crate) struct Run {
     pub(super) frames: Vec<Frame>,
     pub(super) site: Option<Site>,
     pub(super) steps: u64,
+    /// The steps that the budget of the elaboration has counted, and the most
+    /// that the call under way may take: [`STEPS`], or what the budget leaves.
+    counted: u64,
+    pub(super) most: Most,
     pub(super) elements: u64,
     /// While library packages are elaborated, how many reads and calls
     /// lacked a value because of a need; debug builds check that no
@@ -228,6 +237,16 @@ pub(crate) struct Run {
     pub(super) bodies: FastMap<DeclKey, Option<Arc<IrBody>>>,
     /// The native subprogram of each called declaration, if it has one.
     pub(super) natives: FastMap<DeclKey, Option<super::native::Native>>,
+}
+
+/// A limit on the steps of a call.
+#[derive(Clone, Copy)]
+pub(super) struct Most(pub(super) u64);
+
+impl Default for Most {
+    fn default() -> Self {
+        Self(STEPS)
+    }
 }
 
 /// What [`Run::enter_decl`] set aside.
@@ -701,6 +720,72 @@ impl Ev<'_> {
         None
     }
 
+    /// Start a call evaluated from a declaration, with limits of its own.
+    pub(super) fn open_site(&mut self, site: Site) {
+        self.run.site = Some(site);
+        self.run.steps = 0;
+        self.run.counted = 0;
+        self.run.elements = 0;
+        self.meet_budget();
+    }
+
+    /// End the call under way.
+    pub(super) fn close_site(&mut self) {
+        self.count_steps();
+        self.run.site = None;
+    }
+
+    /// Count the steps the call under way took since they were last counted in
+    /// the budget of the elaboration.
+    #[inline]
+    pub(super) fn count_steps(&mut self) {
+        if self.run.site.is_some()
+            && let Some(m) = &self.meter
+        {
+            m.spend(self.run.steps.saturating_sub(self.run.counted));
+            self.run.counted = self.run.steps;
+        }
+    }
+
+    /// Let the call under way, whose steps are counted, take no more steps
+    /// than the budget leaves: past them the budget is used up, and what is
+    /// elaborated is given up.
+    #[inline]
+    pub(super) fn meet_budget(&mut self) {
+        if let Some(m) = &self.meter {
+            self.run.most = Most(STEPS.min(self.run.steps.saturating_add(m.left())));
+        }
+    }
+
+    /// Count the steps of the call under way as a declaration it reads is
+    /// evaluated.
+    #[cold]
+    pub(super) fn pause_budget(&mut self) {
+        self.count_steps();
+    }
+
+    /// Go on with that call, whose steps are counted, with what the
+    /// declaration left of the budget.
+    #[cold]
+    pub(super) fn resume_budget(&mut self) {
+        self.run.counted = self.run.steps;
+        self.meet_budget();
+    }
+
+    /// Count `n` units of work in the budget of the elaboration.
+    #[inline]
+    pub(crate) fn spend(&self, n: u64) {
+        if let Some(m) = &self.meter {
+            m.spend(n);
+        }
+    }
+
+    /// Whether the budget of the elaboration is used up.
+    #[inline]
+    pub(crate) fn spent(&self) -> bool {
+        self.meter.as_ref().is_some_and(|m| m.over())
+    }
+
     /// Stop at a limit, with a warning at `at` or at the call under way.
     pub(super) fn limit<T>(&mut self, at: ExprId, what: String) -> R<T> {
         self.report(
@@ -712,14 +797,14 @@ impl Ev<'_> {
     }
 
     /// Charge `n` steps for the array elements an operation at `at` reads,
-    /// before it reads them, when a call evaluated from a declaration is
-    /// under way; outside one no step is counted.
+    /// before it reads them. Outside a call evaluated from a declaration they
+    /// count in the budget of the elaboration alone.
     pub(super) fn charge(&mut self, at: ExprId, n: u64) -> R<()> {
         if self.run.site.is_none() {
-            return Ok(());
+            return self.count(at, n);
         }
         self.run.steps = self.run.steps.saturating_add(n);
-        if self.run.steps > STEPS {
+        if self.run.steps > self.run.most.0 {
             return self.limit(at, format!("more than {STEPS} steps"));
         }
         Ok(())
@@ -735,7 +820,39 @@ impl Ev<'_> {
             );
         }
         self.run.elements = total as u64;
+        self.count(at, n as u64)
+    }
+
+    /// Count `n` elements or values that `at` reads or creates in the budget of
+    /// the elaboration, with the steps taken so far, before it does.
+    #[inline]
+    pub(super) fn count(&mut self, at: ExprId, n: u64) -> R<()> {
+        // Static evaluation has no budget: the rest is kept out of its way.
+        if self.meter.is_none() || n == 0 {
+            return Ok(());
+        }
+        self.count_metered(at, n)
+    }
+
+    #[inline(never)]
+    fn count_metered(&mut self, at: ExprId, n: u64) -> R<()> {
+        self.count_steps();
+        self.spend(n);
+        if self.spent() {
+            return self.limit(at, "the work of the elaboration is at its limit".to_owned());
+        }
+        self.meet_budget();
         Ok(())
+    }
+
+    /// Go back to `steps` steps of the call under way, for work that is done
+    /// again in another way. The budget of the elaboration keeps the steps
+    /// given up: they were taken.
+    pub(super) fn give_up_steps(&mut self, steps: u64) {
+        self.count_steps();
+        self.run.steps = steps;
+        self.run.counted = steps;
+        self.meet_budget();
     }
 
     /// What a call of the declared operator `key` at `e` in a chain of
@@ -751,7 +868,10 @@ impl Ev<'_> {
         if self.run.host >= HOST {
             return Some(self.host_limit(e));
         }
-        if self.intrinsic_of(key).is_some() || self.implicit_actual(key).is_some() {
+        if self.intrinsic_of(key).is_some()
+            || self.implicit_actual(key).is_some()
+            || self.homed_call(key).is_some()
+        {
             return None;
         }
         match self.callee_body(e, key) {
@@ -775,9 +895,7 @@ impl Ev<'_> {
             None if self.intrinsic_of(key).is_some() => key.name.clone(),
             None => return false,
         };
-        self.run.site = Some(Site { expr: e, callee });
-        self.run.steps = 0;
-        self.run.elements = 0;
+        self.open_site(Site { expr: e, callee });
         true
     }
 
@@ -847,6 +965,9 @@ impl Ev<'_> {
                 if let Some(v) = self.intrinsic_call(e, key, &actuals)? {
                     return Ok(v);
                 }
+                if let Some(v) = self.home_call(e, key, &actuals)? {
+                    return v.ok_or(Stop::NotStatic(Why::Typing));
+                }
                 if let Some(v) = self.implicit_generic(e, key, &actuals)? {
                     return Ok(v);
                 }
@@ -865,12 +986,10 @@ impl Ev<'_> {
         let top = self.run.site.is_none();
         if top {
             let name = self.ir(body).name.clone();
-            self.run.site = Some(Site {
+            self.open_site(Site {
                 expr: e,
                 callee: name,
             });
-            self.run.steps = 0;
-            self.run.elements = 0;
         }
         let base = self.run.frames.len();
         let saved_cx = self.cx.clone();
@@ -893,7 +1012,7 @@ impl Ev<'_> {
         self.cx = saved_cx;
         self.inst.cur = saved_scope;
         if top {
-            self.run.site = None;
+            self.close_site();
         }
         match r? {
             Some(v) => Ok(v),
@@ -906,8 +1025,23 @@ impl Ev<'_> {
     pub(crate) fn run_thunk(&mut self, ir: Arc<IrBody>, hint: Option<Sub>) -> R<Value> {
         let base = self.run.frames.len();
         let saved_cx = self.cx.clone();
-        self.run.frames.push(Frame {
-            slots: Vec::new(),
+        let frame = self.outermost(ir, Vec::new(), hint);
+        self.run.frames.push(frame);
+        let saved_scope = self.inst.cur;
+        let r = self.exec(base);
+        self.run.frames.truncate(base);
+        self.cx = saved_cx;
+        self.inst.cur = saved_scope;
+        match r? {
+            Some(v) => Ok(v),
+            None => Err(Stop::NotStatic(Why::Typing)),
+        }
+    }
+
+    /// A frame that no call entered, with the objects `slots`.
+    fn outermost(&self, ir: Arc<IrBody>, slots: Vec<Slot>, result: Option<Sub>) -> Frame {
+        Frame {
+            slots,
             ir,
             names: Rc::from(Vec::new()),
             cx: self.cx.clone(),
@@ -915,7 +1049,7 @@ impl Ev<'_> {
             holes: Holes::default(),
             conds: Holes::default(),
             link: None,
-            result: hint,
+            result,
             call: ExprId(u32::MAX),
             dest: Dest::Hole,
             outs: Vec::new(),
@@ -925,15 +1059,6 @@ impl Ev<'_> {
             held: 0,
             scope: self.inst.cur,
             lacks: None,
-        });
-        let saved_scope = self.inst.cur;
-        let r = self.exec(base);
-        self.run.frames.truncate(base);
-        self.cx = saved_cx;
-        self.inst.cur = saved_scope;
-        match r? {
-            Some(v) => Ok(v),
-            None => Err(Stop::NotStatic(Why::Typing)),
         }
     }
 
@@ -949,6 +1074,22 @@ impl Ev<'_> {
         actuals: &[Actual],
         dest: Dest,
         via: &Link,
+    ) -> R<Frame> {
+        self.enter_with(e, key, body, actuals, dest, via, None)
+    }
+
+    /// [`Self::enter`], with the values `given` of the actuals another
+    /// evaluator evaluated instead of `actuals`.
+    #[allow(clippy::too_many_arguments)]
+    fn enter_with(
+        &mut self,
+        e: ExprId,
+        key: &DeclKey,
+        body: BodyId,
+        actuals: &[Actual],
+        dest: Dest,
+        via: &Link,
+        mut given: Option<Given>,
     ) -> R<Frame> {
         if self.run.frames.len() >= DEPTH {
             return self.limit(e, format!("more than {DEPTH} nested calls"));
@@ -974,7 +1115,9 @@ impl Ev<'_> {
         for (i, p) in ir.params.iter().enumerate() {
             let actual = actuals.get(i).copied().unwrap_or(Actual::Default);
             let fsub = formals.params[i].clone();
+            let known = given.as_mut().and_then(|g| g.get_mut(i)?.take());
             let (value, at) = match actual {
+                _ if let Some(v) = known => v,
                 Actual::Value(x) => {
                     if !matches!(fsub, Sub::Scalar(_))
                         && let Some(place) = self.within(caller, |ev| Ok(ev.named_place(x)))?
@@ -1030,7 +1173,11 @@ impl Ev<'_> {
                 let sub = shape_of(&fsub, &value);
                 (self.default_value(&sub)?, sub)
             } else {
-                self.within(caller, |ev| ev.bind(at, value, fsub))?
+                let bound = self.within(caller, |ev| ev.bind(at, value, fsub))?;
+                if self.meter.is_some() && p.mode == hir::Mode::Inout {
+                    self.count(e, super::direct::elements(&bound.0))?;
+                }
+                bound
             };
             slots[i] = Slot::Object {
                 value,
@@ -1056,15 +1203,7 @@ impl Ev<'_> {
             reach.push(f);
             l = self.run.frames[f].link;
         }
-        for (k, (_, a, _)) in outs.iter().enumerate() {
-            let composite = !matches!(a.sub, Sub::Scalar(_));
-            if outs[k + 1..].iter().any(|(_, b, _)| overlaps(a, b))
-                || (composite && shared.iter().any(|b| overlaps(a, b)))
-                || (composite && reach.contains(&a.frame))
-            {
-                return Err(Stop::NotStatic(Why::Overlap));
-            }
-        }
+        overlap(&outs, &shared, &reach)?;
         Ok(Frame {
             ir,
             names,
@@ -1165,7 +1304,7 @@ impl Ev<'_> {
             }
             let pc = self.run.frames[fi].pc;
             self.run.steps += 1;
-            if self.run.steps > STEPS {
+            if self.run.steps > self.run.most.0 {
                 return self.limit(self.run.frames[fi].call, format!("more than {STEPS} steps"));
             }
             if self.cx.arena != ir.arena {
@@ -1368,6 +1507,17 @@ impl Ev<'_> {
                         Dest::Hole => f.holes.insert(c.e, v),
                         Dest::Cond => f.conds.insert(c.e, v),
                         Dest::Discard => {}
+                    }
+                    return Ok(None);
+                }
+                if let Some(v) = self.home_call(c.e, &c.callee, actuals)? {
+                    if let Some(v) = v {
+                        let f = &mut self.run.frames[fi];
+                        match c.dest {
+                            Dest::Hole => f.holes.insert(c.e, v),
+                            Dest::Cond => f.conds.insert(c.e, v),
+                            Dest::Discard => {}
+                        }
                     }
                     return Ok(None);
                 }
@@ -1717,6 +1867,10 @@ impl Ev<'_> {
                 let (value, sub) = match (init, &sub) {
                     (Some(x), _) => {
                         let v = self.expr_in(*x, Some(&sub))?;
+                        // A variable holds a copy of its own.
+                        if self.meter.is_some() && matches!(decl.kind, DeclKind::Variable { .. }) {
+                            self.count(*x, super::direct::elements(&v))?;
+                        }
                         self.convert_to(*x, v, &sub)?
                     }
                     // An object of a protected type is created by
@@ -1883,6 +2037,7 @@ impl Ev<'_> {
                 }))
             }
             Sub::Record(r) => {
+                self.count(ExprId(u32::MAX), r.fields.len() as u64)?;
                 let mut fields = Vec::with_capacity(r.fields.len());
                 for (_, s) in &r.fields {
                     fields.push(self.default_value(s)?);
@@ -2224,6 +2379,7 @@ impl Ev<'_> {
             v = match (step, &v) {
                 (Step::Elem(o), Value::Array(a)) => a.data.get(*o),
                 (Step::Slice { from, len }, Value::Array(a)) => {
+                    self.spend(*len as u64);
                     let b = a.dims[0];
                     let start = match b.dir {
                         Dir::To => b.left + *from as i64,
@@ -2486,6 +2642,21 @@ impl Ev<'_> {
         }
         Ok(())
     }
+}
+
+/// Whether the writable actuals `outs` of a call overlap each other, the
+/// composite actuals `shared` of mode in, or a frame in `reach`.
+fn overlap(outs: &[(u32, Place, ExprId)], shared: &[Place], reach: &[usize]) -> R<()> {
+    for (k, (_, a, _)) in outs.iter().enumerate() {
+        let composite = !matches!(a.sub, Sub::Scalar(_));
+        if outs[k + 1..].iter().any(|(_, b, _)| overlaps(a, b))
+            || (composite && shared.iter().any(|b| overlaps(a, b)))
+            || (composite && reach.contains(&a.frame))
+        {
+            return Err(Stop::NotStatic(Why::Overlap));
+        }
+    }
+    Ok(())
 }
 
 /// Whether two places share an element: the same object, and paths that

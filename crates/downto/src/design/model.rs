@@ -150,8 +150,8 @@ pub struct Unit {
     pub entity_span: SpanId,
     pub architecture_span: SpanId,
     /// The declarations outside the unit's own tables that it names: of
-    /// types, subtypes, subprograms, packages and components. Two entries
-    /// are two declarations. Each stands after those its path names.
+    /// types, subtypes, subprograms, packages, components and attributes, and
+    /// what else an attribute belongs to. Two entries are two declarations. Each stands after those its path names.
     pub declarations: Vec<Declaration>,
     /// The subtypes of the unit, each after the subtypes it is made of.
     pub types: Vec<Type>,
@@ -183,8 +183,9 @@ pub struct Unit {
     /// The user-defined attributes of what the unit declares, and of the
     /// declarations it names.
     pub attributes: Vec<Attribute>,
-    /// What this version of the tool leaves out of the unit, whether or not
-    /// the design entity has any. A unit is complete when this is empty.
+    /// What this version of the tool leaves out of the unit or gives only in
+    /// part, whether or not the design entity has any. A unit is complete
+    /// when this is empty.
     pub pending: Vec<Part>,
 }
 
@@ -531,9 +532,11 @@ pub enum DynamicRange {
     },
 }
 
-/// The range of a scalar subtype, slice or loop. The expressions of a
-/// dynamic range are evaluated where the declaration, name or statement it
-/// belongs to is elaborated or evaluated.
+/// The range of a scalar subtype, slice or loop. The expressions of the
+/// dynamic range of a slice or loop are evaluated where the name or statement
+/// is. Those of a subtype, its index ranges included, read only constants,
+/// index ranges and [`ObjectKind::Bound`], so they have the value that they had
+/// at the elaboration of the declaration wherever it is used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Bounds<T = i64> {
     Static(Range<T>),
@@ -578,8 +581,9 @@ pub enum IndexRange {
     Dynamic(DynamicRange),
     /// Undefined in the subtype, as in the designated subtype of an access
     /// to an unconstrained array, whose objects each have their own, in the
-    /// actual of a generic type, or in the type of the values of a file, and
-    /// in a constant whose value has its range only when the design runs. The
+    /// actual of a generic type, or in the type of the values of a file. It
+    /// is so too in a constant whose value, a parameter whose argument, and a
+    /// function result that has its range only when the design runs. The
     /// subtype of any other object is never open.
     Open,
     Unknown(UnknownId),
@@ -771,6 +775,13 @@ pub enum ObjectKind {
     LoopParameter,
     /// A formal parameter of a subprogram.
     Parameter,
+    /// A bound of the subtype of a declaration in a subprogram, or an array
+    /// whose index range that has, where the source gives it with an expression
+    /// that can have another value later. It has its initial value, taken when
+    /// the declaration is elaborated, for as long as the call runs (LRM
+    /// 14.4.2.4, 14.6). The source has no such object. The name says what it is
+    /// of, such as `a'left` or `r.f'right`.
+    Bound,
 }
 
 /// The file open information of a file declaration (LRM 6.4.2.5).
@@ -1334,7 +1345,8 @@ pub struct Subprogram {
     pub within: Option<Scope>,
     pub kind: SubprogramKind,
     pub parameters: Vec<Parameter>,
-    /// The objects its declarative part declares.
+    /// The objects its declarative part declares, in the order of their
+    /// elaboration, after the bounds that its parameters have.
     pub locals: Vec<ObjectId>,
     pub body: Body,
     pub span: SpanId,
@@ -1408,7 +1420,8 @@ pub enum Attributed {
     Region(RegionId),
     /// A labelled sequential statement.
     Statement(StmtId),
-    /// Any other declaration the unit names, such as a type or component of
-    /// a package, an enumeration literal or a subprogram.
+    /// Any other declaration, such as a type or component of a package, an
+    /// enumeration literal, a subprogram, or the label of a statement that
+    /// gives nothing in the unit.
     Declaration(DeclarationId),
 }

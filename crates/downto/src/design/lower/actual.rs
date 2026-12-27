@@ -1,10 +1,11 @@
 //! The instances of a unit with their associations, and the expressions
 //! these are made of: names of objects and values (LRM 6.5.7, 7.3.3, 8).
 use super::block::{Formals, MAX_PACKAGES, default_value};
+use super::subprogram::UNINSTANTIATED;
 use super::*;
 use crate::elab::{BoundPort, Child, ChildKind, Component, Slot};
 use crate::hir::{Actual as HirActual, Assoc, Expr as HirExpr, StmtKind};
-use crate::infer::{StaticClass, Via};
+use crate::infer::Via;
 
 /// A name of an object being lowered, from the inside out.
 pub(super) struct Named {
@@ -100,6 +101,8 @@ impl Build<'_> {
             _ => return broken(format!("instance {} is not elaborated", c.label)),
         };
         self.statement = None;
+        let id = InstanceId(self.instances.len() as u32);
+        self.labels(Some(&c.label), Attributed::Instance(id));
         self.instances.push(model::Instance {
             label: c.label.clone(),
             region: self.region,
@@ -269,7 +272,7 @@ impl Build<'_> {
         while let Some((key, p, from)) = todo.pop() {
             let p = match p {
                 eval::PackageActual::Elaborated(p) => p,
-                eval::PackageActual::Named(c) => {
+                eval::PackageActual::Named(c) | eval::PackageActual::Block(c, _) => {
                     for (k, stop, from) in self.library_lacks(&key, &c) {
                         lack(k, stop, from);
                     }
@@ -445,7 +448,7 @@ impl Build<'_> {
             at: vec![(arena, Loc::Expr(x))],
             around,
             stop,
-            limit: None,
+            limit: self.no_value(stop),
         }
     }
 
@@ -522,9 +525,10 @@ impl Build<'_> {
             (Actual::Subprogram(s), _) => {
                 BlackBoxGenericKind::Subprogram(Known::Known(self.subprogram_actual(s)?))
             }
-            (Actual::Package(eval::PackageActual::Named(c)), _) => {
-                BlackBoxGenericKind::Package(Known::Known(self.container(c)?))
-            }
+            (
+                Actual::Package(eval::PackageActual::Named(c) | eval::PackageActual::Block(c, _)),
+                _,
+            ) => BlackBoxGenericKind::Package(Known::Known(self.container(c)?)),
             (Actual::Package(eval::PackageActual::Elaborated(p)), _) => match p.site() {
                 Some(c) => BlackBoxGenericKind::Package(Known::Known(self.container(c)?)),
                 None => return broken(format!("generic package {} is no instance", key.name)),
@@ -790,16 +794,17 @@ impl Build<'_> {
                     DeclTy::Alias(AliasTy::Object(_))
                 )
         };
-        let aliased = ev.fact_via(root) == Some(Via::Value) && ev.denotes(root).is_some_and(alias);
+        let aliased =
+            ev.seen_via(root) == Some(Via::Value) && ev.seen_decl(root).is_some_and(alias);
         let whole = links.is_empty()
-            && ev.fact_via(root) == Some(Via::Value)
-            && ev.type_of(root).is_some_and(composite)
-            && ev.denotes(root).is_some_and(constant);
+            && ev.seen_via(root) == Some(Via::Value)
+            && ev.seen_type(root).is_some_and(composite)
+            && ev.seen_decl(root).is_some_and(constant);
         match object {
             Ok(Some(_)) => self.tree(arena, x, sub, what, span),
             // It has no value before the design runs, and evaluation could
             // copy a large constant before it finds out.
-            Ok(None) if typed && !aliased && self.class(arena, x) == StaticClass::None => {
+            Ok(None) if typed && !aliased && !self.can_know(arena, x)? => {
                 self.tree(arena, x, sub, what, span)
             }
             Ok(None) if whole => self.tree(arena, x, sub, what, span),
@@ -853,7 +858,7 @@ impl Build<'_> {
         span: SpanId,
     ) -> R<ExprId> {
         let ev = self.replay()?.ev(arena);
-        let ty = ev.type_of(x);
+        let ty = ev.seen_type(x);
         let sub = match (sub, &ty) {
             (Some(s), _) => Ok(s.clone()),
             (None, Some(t)) => ev.first_subtype(t),
@@ -893,7 +898,12 @@ impl Build<'_> {
             Some(&o) => (self.objects[o.index()].ty, ExprKind::Object(o)),
             // Of a subprogram in a process.
             None if matches!(key.arena, Arena::Body(_)) && key.instance.is_none() => {
-                let gap = Gap::Unsupported("is declared in a subprogram, which is not lowered");
+                let gap = Gap::Unsupported("is of a body that is not lowered");
+                let u = self.unknown(gap, format!("the object {}", key.name), span);
+                (Known::Unknown(u), ExprKind::Unknown(u))
+            }
+            None if self.is_uninstantiated(key) => {
+                let gap = Gap::Unsupported(UNINSTANTIATED);
                 let u = self.unknown(gap, format!("the object {}", key.name), span);
                 (Known::Unknown(u), ExprKind::Unknown(u))
             }
@@ -964,6 +974,11 @@ impl Build<'_> {
     /// The object `n` as the alias `key` views it: with the index ranges of
     /// the alias where these differ (LRM 6.6.2).
     pub(super) fn view(&mut self, key: &DeclKey, n: Named, what: &str, span: SpanId) -> R<Named> {
+        if let Some(&t) = self.dynamics.get(key) {
+            let ty = Known::Known(t);
+            let expr = self.expr(ty, ExprKind::Convert(n.expr), span);
+            return Ok(Named { expr, ty });
+        }
         let arena = self.statement_arena();
         let ev = self.replay()?.ev(arena);
         let sub = match ev.env_alias(key) {
@@ -976,7 +991,8 @@ impl Build<'_> {
         };
         // An alias of a package: elaboration views no object with it.
         let sub = match sub {
-            Err(Stop::NotStatic(Why::Alias)) => {
+            // Nor is the value of one of a parameter known.
+            Err(stop) if stop == Stop::NotStatic(Why::Alias) || self.is_inside() => {
                 let (source, d) = self.declaration_of(key)?;
                 match source.data().get(d.0 as usize) {
                     Some(DeclData::Alias {
@@ -990,7 +1006,7 @@ impl Build<'_> {
             }
             sub => sub,
         };
-        let d = match ty::decl_type(self.db, self.project, key) {
+        let d = match self.decl_type(key) {
             DeclTy::Alias(AliasTy::Object(s)) => s,
             _ => return broken(format!("alias {} is of no object", key.name)),
         };
@@ -1046,7 +1062,7 @@ impl Build<'_> {
                 _ => None,
             })
             .collect();
-        match (ev.fact_via(l), &base.kind) {
+        match (ev.seen_via(l), &base.kind) {
             (Some(Via::Element(name)), TypeKind::Record { fields }) => {
                 let Some(i) = fields.iter().position(|f| f.name == name) else {
                     return broken(format!("{what} names no element {name}"));

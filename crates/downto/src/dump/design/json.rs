@@ -486,7 +486,7 @@ enums! {
     Mode { In, Out, Inout, Buffer, Linkage;; }
     Init {; Value, Expr; }
     ObjectKind {
-        Constant, LoopParameter, Parameter;;
+        Constant, LoopParameter, Parameter, Bound;;
         Port { resolution }, Signal { resolution, guarded }, Variable { shared }, File { open }
     }
     SignalKind { Register, Bus;; }

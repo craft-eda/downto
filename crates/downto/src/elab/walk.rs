@@ -6,7 +6,7 @@ use super::typed::{Cut, Node};
 use super::{ElabIssue, ElabMetrics, ElabReport, ElabRequest, Line, code};
 use crate::base::{Diagnostic, FastSet, Name};
 use crate::db::{Db, Project};
-use crate::eval::{Contexts, Env, Ev, Severity, Stop};
+use crate::eval::{Contexts, Env, Ev, Meter, Severity, Stop};
 use crate::hir::{BodyId, ItemTree};
 use crate::index::UnitSource;
 use crate::ir::FastMap;
@@ -28,6 +28,8 @@ pub(super) struct Walk<'a> {
     admitted: usize,
     /// Whether the limit was reached and reported.
     stopped: bool,
+    /// The work done, by the walks before this one too, and its limit.
+    pub(super) meter: Rc<Meter>,
     /// The limit reports made so far, and those withheld beyond
     /// [`LIMIT_REPORTS`] with the first of them.
     limit_reports: usize,
@@ -181,7 +183,12 @@ pub(super) fn segment(n: &Name) -> String {
 }
 
 impl<'a> Walk<'a> {
-    pub(super) fn new(db: &'a dyn Db, project: Project, req: &'a ElabRequest) -> Self {
+    pub(super) fn new(
+        db: &'a dyn Db,
+        project: Project,
+        req: &'a ElabRequest,
+        meter: Rc<Meter>,
+    ) -> Self {
         Self {
             db,
             project,
@@ -192,6 +199,7 @@ impl<'a> Walk<'a> {
             diagnostics: Vec::new(),
             admitted: 1,
             stopped: false,
+            meter,
             limit_reports: 0,
             shared: FastMap::default(),
             withheld: 0,
@@ -273,7 +281,7 @@ impl<'a> Walk<'a> {
         let arch_name = unit_id_of(self.db, arch)
             .and_then(|i| i.secondary)
             .map_or_else(|| "?".to_owned(), |n| segment(&n));
-        let mut cxs = Contexts::default();
+        let mut cxs = Contexts::metered(self.meter.clone());
         let mut issues = Vec::new();
         // The external names of the root's generic and port clauses, bound
         // as the walk bound them (LRM 8.7).
@@ -284,7 +292,7 @@ impl<'a> Walk<'a> {
                 .binds
                 .iter()
                 .filter(|(r, ..)| r.is_empty())
-                .map(|(_, a, e, b)| ((*a, *e), b.clone()))
+                .map(|(_, k, b)| (k.clone(), b.clone()))
                 .collect();
             env.ext = Some(Rc::new(map));
         }
@@ -307,7 +315,12 @@ impl<'a> Walk<'a> {
             ItemTree::ROOT,
             Actuals::Host(&self.req.generics),
             &mut issues,
-        )?;
+        );
+        // What a used up budget stopped is no fault of a value of the host.
+        if self.meter.over() {
+            return Ok(());
+        }
+        let h = h?;
         let header = Header {
             entity,
             arch,
@@ -473,6 +486,13 @@ impl<'a> Walk<'a> {
                 self.req.arch_default,
                 self.req.max_instances,
             );
+            // An instance takes the work of its block also where another one
+            // with an equal header was elaborated before, in this request or
+            // an earlier one.
+            self.meter.spend_below(b.work);
+            if self.meter.over() {
+                return;
+            }
             self.instance(&v, &b);
             let root = if v.key.is_empty() {
                 self.root_name.clone()

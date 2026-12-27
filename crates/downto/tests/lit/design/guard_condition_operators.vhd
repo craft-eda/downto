@@ -10,7 +10,6 @@
 -- CHECK-NEXT: type 3: std.standard.bit enumeration ('0', '1') range '0' to '1'
 -- CHECK-NEXT: type 4: work.top(a).t enumeration (x, y) range x to y
 -- CHECK-NEXT: type 5: boolean = std.standard.boolean enumeration (false, true) range false to true
--- CHECK-NEXT: unknown 0: subprogram "=": unsupported, DT0600 at t.vhd:{{[0-9.]+}}: subprogram "=" is not lowered (in work.top(a))
 -- CHECK-NEXT: signal s : type 0, unresolved at
 -- CHECK-NEXT: signal u : type 0, unresolved at
 -- CHECK-NEXT: signal q : type 1, unresolved at
@@ -19,7 +18,7 @@
 -- CHECK-NEXT: signal s : type 1, unresolved at
 -- CHECK-NEXT: block 2 inner in 1: block guarded by guard at
 -- CHECK-NEXT: signal guard : type 2, unresolved at
--- CHECK-NEXT: block 3 other in 2: block guarded by ((s = '1') and unknown 0(u, x)) : type 2 at
+-- CHECK-NEXT: block 3 other in 2: block guarded by ((s = '1') and subprogram 0(u, x)) : type 2 at
 -- CHECK-NEXT: signal guard : type 2, unresolved at
 -- CHECK-NEXT: block 4 operators in 1: block guarded by (u = y) : type 2 at
 -- CHECK-NEXT: signal guard : type 2, unresolved at
@@ -27,7 +26,10 @@
 -- CHECK-NEXT: process in block 2: assignment on guard at
 -- CHECK-NEXT: if guard
 -- CHECK-NEXT: q <= '1'
--- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0600]: subprogram "=" is not lowered (in work.top(a))
+-- CHECK-NEXT: subprogram 0: function work.top(a).outer.inner."="[work.top(a).t, work.top(a).t return std.standard.boolean] return type 5 in block 2 at
+-- CHECK-NEXT: parameter l : constant in type 0 at
+-- CHECK-NEXT: parameter r : constant in type 0 at
+-- CHECK-NEXT: return value false
 -- FILE: t.vhd
 entity top is
 end entity;

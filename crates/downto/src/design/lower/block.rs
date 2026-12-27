@@ -17,6 +17,8 @@ struct Declaring {
     package: Option<Package>,
     /// The package instance it is seen through.
     instance: Option<Arc<Instance>>,
+    /// How many package instances it lies in, each declared in the next.
+    depth: u32,
 }
 
 /// What an object of a package names as its package.
@@ -78,7 +80,9 @@ impl<'a> Build<'a> {
             next: 0,
             package: None,
             instance: None,
+            depth: 0,
         }];
+        let deepest = self.project.max_nesting(self.db);
         while let Some(top) = stack.last_mut() {
             let source = top.source.clone();
             let entry = source.tree().region(top.region).entries.get(top.next);
@@ -88,12 +92,14 @@ impl<'a> Build<'a> {
             };
             top.next += 1;
             let (package, instance) = (top.package.clone(), top.instance.clone());
+            let depth = top.depth;
             let inside = |region, package| Declaring {
                 source: source.clone(),
                 region,
                 next: 0,
                 package,
                 instance: instance.clone(),
+                depth,
             };
             let d = match entry.kind {
                 EntryKind::Decl(d) => d,
@@ -149,23 +155,31 @@ impl<'a> Build<'a> {
                     let within = inside(r, Some(Package::Declared(key)));
                     stack.push(within);
                 }
-                (DeclKind::PackageInstance, _) if self.instantiated == MAX_PACKAGES => {
+                (DeclKind::PackageInstance, _)
+                    if self.instantiated == MAX_PACKAGES || depth >= deepest =>
+                {
                     if self.regions[self.region.index()].undeclared.is_none() {
                         let span = self.span(&key);
-                        let what = format!(
-                            "what package instance {} and any after it declare",
-                            key.name
-                        );
-                        let gap = Gap::Unsupported(
-                            "is beyond the limit of 65536 package instances in a design unit",
-                        );
+                        let name = &key.name;
+                        let (what, why) = if depth >= deepest {
+                            (
+                                format!("what package instance {name} and any as deep declare"),
+                                "is beyond the limit on how deep package instances nest",
+                            )
+                        } else {
+                            (
+                                format!("what package instance {name} and any after it declare"),
+                                "is beyond the limit of 65536 package instances in a design unit",
+                            )
+                        };
+                        let gap = Gap::Unsupported(why);
                         let u = self.unknown(gap, what, span);
                         self.regions[self.region.index()].undeclared = Some(u);
                     }
                 }
                 (DeclKind::PackageInstance, _) => {
                     self.instantiated += 1;
-                    let parts = self.instance_parts(&key)?;
+                    let parts = self.instance_parts(&key, depth + 1)?;
                     // An instance that leads to another of its own package
                     // has no end; its values are not known (LRM 4.9).
                     let endless = parts.iter().any(|p| {
@@ -175,6 +189,23 @@ impl<'a> Build<'a> {
                     });
                     if !endless {
                         stack.extend(parts);
+                    }
+                }
+                // Those of a subprogram are elaborated at each call (LRM 14.6).
+                (DeclKind::AttributeSpec { .. }, _) if !self.is_inside() => {
+                    self.specified(&source, d, instance.as_ref())?;
+                }
+                (DeclKind::Subtype, _) if self.is_inside() && key.instance.is_none() => {
+                    if let Some(DeclData::Subtype(x)) = source.data().get(d.0 as usize) {
+                        self.local_subtype(&key, *x)?;
+                    }
+                }
+                (DeclKind::Alias { .. }, _) if self.is_inside() && key.instance.is_none() => {
+                    if let Some(DeclData::Alias {
+                        subtype: Some(x), ..
+                    }) = source.data().get(d.0 as usize)
+                    {
+                        self.local_alias(&key, *x)?;
                     }
                 }
                 _ => {}
@@ -193,7 +224,7 @@ impl<'a> Build<'a> {
 
     /// The declaration and the body of the package instance `key`, the one
     /// to lower first last.
-    fn instance_parts(&mut self, key: &DeclKey) -> R<Vec<Declaring>> {
+    fn instance_parts(&mut self, key: &DeclKey, depth: u32) -> R<Vec<Declaring>> {
         let site = Container::Decl(key.clone());
         let types = ty::instance_types(self.db, self.project, site.clone());
         // An instantiation with an error names no package.
@@ -250,6 +281,7 @@ impl<'a> Build<'a> {
                     false => Package::Declared(key.clone()),
                 }),
                 instance: Some(shape.inst.clone()),
+                depth,
             });
         }
         Ok(parts)
@@ -410,8 +442,13 @@ impl<'a> Build<'a> {
         let mut holder = Holder::new(what, span);
         // Its value gives an index range left open (LRM 5.3.2.2).
         holder.free = true;
+        let moving = match &sub {
+            Ok(_) => None,
+            Err(_) => self.dynamic(key, *subtype, what, span)?,
+        };
         let ty = match (&sub, self.indication(key)) {
             (Ok(s), Some(d)) => self.subtype(s, &d, &mut holder)?,
+            (Err(_), _) if let Some(t) = moving => t,
             (Ok(_), None) => return broken(format!("{what} has a subtype and no type")),
             (Err(stop), _) => {
                 let gap = self.stopped(key, *stop, true);
@@ -422,7 +459,8 @@ impl<'a> Build<'a> {
         let of = self.exprs[value.index()].ty;
         let ty = match (ty, of) {
             (Known::Known(own), Known::Known(v))
-                if self.is_open(ty)
+                if moving.is_none()
+                    && self.is_open(ty)
                     && !self.is_open(of)
                     && self.types[own.index()].base == self.types[v.index()].base =>
             {
@@ -473,6 +511,12 @@ impl<'a> Build<'a> {
             }
             (Ok(_), None) => broken(format!("{what} has a subtype and no type")),
             (Err(stop), _) => {
+                let (source, d) = self.declaration_of(&key.uninstantiated())?;
+                if let Some(DeclData::Object { subtype, .. }) = source.data().get(d.0 as usize)
+                    && let Some(t) = self.dynamic(key, *subtype, what, span)?
+                {
+                    return Ok(t);
+                }
                 let gap = self.stopped(key, stop, true);
                 let what = format!("the subtype of {what}");
                 Ok(Known::Unknown(self.unknown(gap, what, span)))
@@ -545,6 +589,12 @@ impl<'a> Build<'a> {
             // The subtype it must belong to is not known either.
             (_, Known::Unknown(u)) => return Ok(Init::Value(Known::Unknown(*u))),
             (Ok(s), _) => s,
+            // Its index range is known only when the subprogram is called.
+            (Err(_), Known::Known(_)) if self.is_inside() => {
+                let at = self.at_expr(key.arena, x, span);
+                let what = format!("the initial value of {what}");
+                return Ok(Init::Expr(self.tree(key.arena, x, None, &what, at)?));
+            }
             (Err(_), Known::Known(_)) => return broken(format!("{what} has no subtype")),
         };
         let v = match given {
@@ -574,7 +624,7 @@ impl<'a> Build<'a> {
     fn reads(&mut self, key: &DeclKey, x: hir::ExprId, stop: Stop) -> R<bool> {
         let local = matches!(key.arena, Arena::Body(_)) && key.instance.is_none();
         Ok(local
-            && matches!(stop, Stop::NotStatic(_))
+            && (matches!(stop, Stop::NotStatic(_)) || self.is_inside())
             && self.replay()?.ev(key.arena).is_typed(x)
             && self.runs(key.arena, x, stop)?)
     }
@@ -677,6 +727,7 @@ impl<'a> Build<'a> {
                     self.generated(c, next, span, &mut steps)?;
                 }
                 Step::Leave(outer, scope, marks) => {
+                    self.end()?;
                     self.replay()?.leave(outer);
                     self.scope = scope;
                     self.own_marks = marks;
@@ -751,6 +802,8 @@ impl<'a> Build<'a> {
             (None, None) => return broken(format!("{what} is not known for no reason")),
         };
         if instance {
+            let id = InstanceId(self.instances.len() as u32);
+            self.labels(Some(label), Attributed::Instance(id));
             self.instances.push(model::Instance {
                 label: label.clone(),
                 region: around,
@@ -855,6 +908,7 @@ impl<'a> Build<'a> {
     /// Add a block of the statement `c` within the one being lowered.
     fn enter(&mut self, c: &Child, kind: RegionKind, span: SpanId) -> RegionId {
         let id = RegionId(self.regions.len() as u32);
+        self.labels(Some(&c.label), Attributed::Region(id));
         self.regions.push(Region {
             parent: Some(self.region),
             label: Some(c.label.clone()),
@@ -905,6 +959,7 @@ impl<'a> Build<'a> {
         let marks = std::mem::take(&mut self.own_marks);
         steps.push(Step::Leave(outer, self.scope.clone(), marks));
         self.region = id;
+        self.begin(Scope::Region(id), None);
         if t.types.is_some() {
             self.scope = t.types.clone();
         }
@@ -1034,6 +1089,7 @@ impl<'a> Build<'a> {
         let marks = std::mem::take(&mut self.own_marks);
         steps.push(Step::Leave(outer, self.scope.clone(), marks));
         self.region = id;
+        self.begin(Scope::Region(id), None);
         self.named_statement = None;
         if let Some(i) = index {
             self.steps[id.index()].path.push_str(&format!("({i})"));

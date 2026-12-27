@@ -1,5 +1,6 @@
 //! The project-wide resolution result: every name use with its byte range
 //! and a stable textual description, and all diagnostics.
+use super::cycles::components;
 use super::data::{all_bodies, items, unit_id, unit_kind};
 use super::table::{RegionSeg, Table, split, table};
 use super::visible::{decl_kind, decl_of};
@@ -117,6 +118,9 @@ pub fn report_with(
     let mut out = BindReport::default();
     let index = index::report(db, project, index::Listing::Host);
     out.diagnostics.extend(index.diagnostics.iter().cloned());
+    for unit in super::cycles::named_first(db, project) {
+        let _ = resolved(db, project, Arena::Unit(unit));
+    }
     let mut keyed = Vec::new();
     let mut graph = Vec::new();
     for &file in project.files(db).iter() {
@@ -329,13 +333,20 @@ pub fn cycle_ids(db: &dyn Db, cycle: &[usize], unit: impl Fn(usize) -> UnitSourc
 pub fn shortest_cycles(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
     let mut out = Vec::new();
     let mut done = vec![false; edges.len()];
+    // A path back to a node stays in its strongly connected component, so the
+    // nodes on no cycle, most of them, need no search.
+    let mut component = vec![0; edges.len()];
+    for (c, nodes) in components(edges).into_iter().enumerate() {
+        for n in nodes {
+            component[n] = c;
+        }
+    }
     for start in 0..edges.len() {
         if done[start] {
             continue;
         }
-        let mut prev: Vec<Option<usize>> = vec![None; edges.len()];
+        let mut prev: FastMap<usize, usize> = FastMap::default();
         let mut queue = std::collections::VecDeque::from([start]);
-        let mut seen = vec![false; edges.len()];
         let mut back = None;
         while let Some(i) = queue.pop_front() {
             for &j in &edges[i] {
@@ -343,9 +354,8 @@ pub fn shortest_cycles(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
                     back = Some(i);
                     break;
                 }
-                if !seen[j] && !done[j] {
-                    seen[j] = true;
-                    prev[j] = Some(i);
+                if component[j] == component[start] && !done[j] && !prev.contains_key(&j) {
+                    prev.insert(j, i);
                     queue.push_back(j);
                 }
             }
@@ -355,7 +365,7 @@ pub fn shortest_cycles(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
         }
         let Some(mut last) = back else { continue };
         let mut cycle = vec![last];
-        while let Some(p) = prev[last] {
+        while let Some(&p) = prev.get(&last) {
             cycle.push(p);
             last = p;
         }

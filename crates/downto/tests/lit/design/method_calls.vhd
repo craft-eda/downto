@@ -6,8 +6,8 @@
 -- CHECK: type 0: integer = std.standard.integer range -2147483648 to 2147483647
 -- CHECK-NEXT: type 1: counter = work.pack.counter protected
 -- CHECK-NEXT: type 2: std.standard.integer range -2147483648 to 2147483647
--- CHECK-NEXT: unknown 0: subprogram get: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: subprogram get is not lowered (in work.top(rtl))
--- CHECK-NEXT: unknown 1: subprogram next_one: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: subprogram next_one is not lowered (in work.top(rtl))
+-- CHECK-NEXT: unknown 0: subprogram get: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: subprogram get is a method of a protected type, which is not lowered (in work.top(rtl))
+-- CHECK-NEXT: unknown 1: subprogram next_one: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: subprogram next_one is a method of a protected type, which is not lowered (in work.top(rtl))
 -- CHECK-NEXT: port i : in type 0, unresolved at
 -- CHECK-NEXT: shared variable p1 : type 1 at
 -- CHECK-NEXT: shared variable p2 : type 1 at
@@ -27,8 +27,8 @@
 -- CHECK-NEXT: q4 <= p2.unknown 1() : type 0
 -- CHECK-NEXT: process in block 0: assignment on i at
 -- CHECK-NEXT: q5 <= (global 0.unknown 1() + i) : type 2
--- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0600]: subprogram get is not lowered (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: subprogram next_one is not lowered (in work.top(rtl))
+-- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0600]: subprogram get is a method of a protected type, which is not lowered (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: subprogram next_one is a method of a protected type, which is not lowered (in work.top(rtl))
 -- FILE: t.vhd
 package pack is
   type counter is protected

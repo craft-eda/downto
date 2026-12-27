@@ -36,20 +36,20 @@ mod shape;
 mod slice;
 
 pub use arena::{
-    ArenaIndex, ArenaTypes, At, Issue, arena_index_query, arena_types, arena_types_query,
-    decl_type, decl_type_query, operator_signature_query, type_def,
+    ArenaIndex, ArenaTypes, At, Issue, alias_operation_query, arena_index_query, arena_types,
+    arena_types_query, decl_type, decl_type_query, operator_signature_query, type_def,
 };
 pub use element::{
     constrains_field, constrains_something, element_subtype, field_subtype, fully_constrained,
     merge as merge_constraint, unconstrained,
 };
-pub(crate) use generic::seen_overload;
 pub use generic::{
     Actual, Associating, Formal, InstanceTypes, Uninstantiated, classless_generic, formal_type,
     generics, instance_types, instance_types_query, instantiated_subprogram,
     interface_map_mismatch, interface_package, is_uninstantiated_subprogram, mapped_type,
     type_actual,
 };
+pub(crate) use generic::{Subst, seen_overload};
 pub use hiding::{Entry, Hidden, Overloads, hide_by_profile, hide_by_profile_query, overloads_at};
 pub use implicit::{implicit_ops, implicit_ops_query, implicit_type, op_profile};
 pub use lang::{Lang, LangItems, lang_items_query};
@@ -58,6 +58,7 @@ pub use model::{
     Param, Profile, ResolutionInd, Signature, Subtype, Ty, TypeDef, TypeKind, Untyped, Visibility,
 };
 pub use narrow::{bind_report, narrowed, narrowed_query, unit_bind_report, unit_bind_report_query};
+pub(crate) use report::units_in_order;
 pub use report::{
     TypeMetrics, TypesReport, TypesUnit, decl_line, implicit_line, report, unit_diagnostics,
 };

@@ -52,8 +52,9 @@ thread_local! {
 struct State {
     /// The database and revision `seen` holds steps for.
     tag: (u64, Option<salsa::Revision>),
-    /// The steps evaluated, or walked by a preparation, in that revision.
-    seen: FastSet<Step>,
+    /// The steps evaluated, or walked by a preparation, in that revision,
+    /// each with whether it is evaluated.
+    seen: FastMap<Step, bool>,
     /// The steps being evaluated on this thread, outermost first.
     active: Vec<Step>,
 }
@@ -62,7 +63,7 @@ fn tag(db: &dyn Db) -> (u64, Option<salsa::Revision>) {
     (db.identity(), Some(salsa::plumbing::current_revision(db)))
 }
 
-fn with<T>(db: &dyn Db, f: impl FnOnce(&mut FastSet<Step>, &[Step]) -> T) -> T {
+fn with<T>(db: &dyn Db, f: impl FnOnce(&mut FastMap<Step, bool>) -> T) -> T {
     let t = tag(db);
     STATE.with(|s| {
         let mut s = s.borrow_mut();
@@ -70,8 +71,7 @@ fn with<T>(db: &dyn Db, f: impl FnOnce(&mut FastSet<Step>, &[Step]) -> T) -> T {
             s.tag = t;
             s.seen.clear();
         }
-        let State { seen, active, .. } = &mut *s;
-        f(seen, active)
+        f(&mut s.seen)
     })
 }
 
@@ -95,8 +95,8 @@ impl Drop for Active {
 
 /// Note that `step` is evaluated in this revision.
 pub(super) fn evaluated(db: &dyn Db, step: Step) {
-    with(db, |seen, _| {
-        seen.insert(step);
+    with(db, |seen| {
+        seen.insert(step, true);
     });
 }
 
@@ -107,7 +107,7 @@ pub(super) fn before(db: &dyn Db, project: Project, step: impl FnOnce() -> Step)
         return;
     }
     let step = step();
-    if !with(db, |seen, _| seen.contains(&step)) {
+    if !with(db, |seen| seen.contains_key(&step)) {
         prepare(db, project, step);
     }
 }
@@ -123,8 +123,10 @@ fn bundled(db: &dyn Db, arena: Arena) -> bool {
     matches!(file.origin(db), crate::db::Origin::Bundled(_))
 }
 
-/// What evaluating `step` can read.
-fn reads(db: &dyn Db, project: Project, step: &Step) -> Vec<Step> {
+/// What evaluating `step` can read. For the declarations of an instance of a
+/// library package that depends on the values the package itself has, which
+/// are read first: once those are evaluated, with `late`, the rest is known.
+fn reads(db: &dyn Db, project: Project, step: &Step, late: bool) -> Vec<Step> {
     db.note_steps("eval arena order read", 1);
     let mut r = Reads {
         db,
@@ -133,12 +135,20 @@ fn reads(db: &dyn Db, project: Project, step: &Step) -> Vec<Step> {
         keys: FastSet::default(),
     };
     match step {
+        Step::Values(c, a) if late => {
+            r.values(c, *a);
+        }
         Step::Arena(a) => r.arena(*a),
         Step::Info(c) => {
             r.info(c);
         }
         Step::Values(c, a) => {
-            r.values(c, *a);
+            // Its declarations that wait for no generic keep the values the
+            // arena has.
+            r.out.push(Step::Info(c.clone()));
+            if r.shape(c).is_some_and(|s| library(&s)) {
+                r.out.push(Step::Arena(*a));
+            }
         }
         Step::Held(c) => r.held(c),
     }
@@ -153,6 +163,12 @@ fn reads(db: &dyn Db, project: Project, step: &Step) -> Vec<Step> {
     r.out
 }
 
+/// Whether an instance of `shape` is one of a library package, whose arenas
+/// are evaluated apart from it.
+fn library(shape: &ty::Shape) -> bool {
+    shape.prefix.is_empty() && shape.subprogram.is_none()
+}
+
 struct Reads<'a> {
     db: &'a dyn Db,
     project: Project,
@@ -165,7 +181,8 @@ impl Reads<'_> {
     /// package bodies with the full declarations of deferred constants it
     /// names (LRM 4.8), the bodies of the subprograms it names, and the
     /// instances whose declarations it names. What an uninstantiated
-    /// package reads of an instance declared in it waits for its generics.
+    /// package reads of an instance declared in it waits for its generics:
+    /// it is what the package of that instance has.
     fn arena(&mut self, arena: Arena) {
         let (file, ast, key) = crate::infer::split(arena);
         let names = super::arena_names_query(self.db, self.project, file, ast, key);
@@ -179,7 +196,13 @@ impl Reads<'_> {
             let waits = uninstantiated
                 && matches!(&i.container, Container::Decl(q)
                     if q.instance.is_none() && q.arena == arena);
-            if !waits {
+            if waits {
+                // The values of its package that wait for no generic.
+                self.out.push(Step::Info(i.container.clone()));
+                if let Some(s) = self.shape(&i.container) {
+                    self.out.push(Step::Arena(s.spec));
+                }
+            } else {
                 self.instance(&i.container);
             }
         }
@@ -255,22 +278,22 @@ impl Reads<'_> {
     /// The declarations of `arena`, the declaration or the body of the
     /// package of the instance `c`.
     fn values(&mut self, c: &Container, arena: Arena) -> Option<()> {
-        self.out.push(Step::Info(c.clone()));
         let shape = self.shape(c)?;
-        let library = shape.prefix.is_empty() && shape.subprogram.is_none();
-        if library {
-            // Its declarations that wait for no generic keep the values the
-            // arena has.
-            self.out.push(Step::Arena(arena));
-        }
         let (file, ast, key) = crate::infer::split(arena);
+        let step = Step::Arena(arena);
+        let base = (library(&shape) && with(self.db, |seen| seen.get(&step) == Some(&true)))
+            .then(|| super::arena_values_query(self.db, self.project, file, ast, key));
+        let kept = |i: usize| {
+            let v = base.as_ref().and_then(|b| b.decls.get(i));
+            v.is_some_and(|v| !super::instance::of_instance(v))
+        };
         let table = crate::resolve::table_query(self.db, file, ast, key);
         let nested = super::instance::InNested::new(self.db, self.project, arena, &shape);
         let data = Data::of(self.db, arena);
         let mut roots = Vec::new();
         for i in 0..data.len() {
             let d = DeclId(i as u32);
-            if !nested.has(i) && table.key(d).is_some_and(|k| shape.inside(k)) {
+            if !kept(i) && !nested.has(i) && table.key(d).is_some_and(|k| shape.inside(k)) {
                 data.roots(d, &mut roots);
             }
         }
@@ -379,29 +402,29 @@ impl Reads<'_> {
 }
 
 /// The expressions and declarations of an arena.
-enum Data {
-    Unit(Arc<hir::DeclExprs>),
+pub(super) enum Data {
+    Unit(Arc<hir::DeclExprs>, Arc<hir::ItemTree>),
     Body(Arc<hir::Body>),
 }
 
 impl Data {
-    fn of(db: &dyn Db, arena: Arena) -> Self {
+    pub(super) fn of(db: &dyn Db, arena: Arena) -> Self {
         match arena {
-            Arena::Unit(u) => Data::Unit(hir::decl_exprs(db, u)),
+            Arena::Unit(u) => Data::Unit(hir::decl_exprs(db, u), hir::item_tree(db, u)),
             Arena::Body(b) => Data::Body(hir::body(db, b)),
         }
     }
 
     fn len(&self) -> usize {
         match self {
-            Data::Unit(x) => x.decls.len(),
+            Data::Unit(x, _) => x.decls.len(),
             Data::Body(b) => b.decl_data.len(),
         }
     }
 
-    fn expr(&self, e: ExprId) -> hir::Expr {
+    pub(super) fn expr(&self, e: ExprId) -> hir::Expr {
         let list = match self {
-            Data::Unit(x) => &x.exprs,
+            Data::Unit(x, _) => &x.exprs,
             Data::Body(b) => &b.exprs,
         };
         list.get(e.0 as usize)
@@ -411,10 +434,14 @@ impl Data {
 
     /// The expressions the value or subtype of the declaration `d` is
     /// computed from.
-    fn roots(&self, d: DeclId, out: &mut Vec<ExprId>) {
+    pub(super) fn roots(&self, d: DeclId, out: &mut Vec<ExprId>) {
         let list = match self {
-            Data::Unit(x) => &x.decls,
+            Data::Unit(x, _) => &x.decls,
             Data::Body(b) => &b.decl_data,
+        };
+        let tree = match self {
+            Data::Unit(_, tree) => tree,
+            Data::Body(b) => &b.locals,
         };
         match list.get(d.0 as usize) {
             Some(DeclData::Object { subtype, init }) => {
@@ -438,10 +465,78 @@ impl Data {
                     }));
                     out.push(*element);
                 }
+                // The subtypes of the elements.
+                hir::TypeDef::Record => {
+                    let region = tree.decl(d).region.map(|r| tree.region(r));
+                    for e in region.iter().flat_map(|r| &r.entries) {
+                        if let hir::EntryKind::Decl(f) = e.kind
+                            && let Some(DeclData::Object { subtype, .. }) = list.get(f.0 as usize)
+                        {
+                            out.push(*subtype);
+                        }
+                    }
+                }
                 _ => {}
             },
             _ => {}
         }
+    }
+}
+
+/// A node [`prepare`] has not entered.
+const NEW: usize = usize::MAX;
+
+/// A step [`prepare`] meets.
+struct Node {
+    step: Step,
+    /// The steps it reads.
+    edges: Vec<usize>,
+    next: usize,
+    /// Whether what it reads late, if anything, is among the edges.
+    late: bool,
+    index: usize,
+    low: usize,
+    on_stack: bool,
+    /// The component, once it is complete.
+    comp: Option<usize>,
+}
+
+impl Node {
+    fn new(step: Step) -> Self {
+        Self {
+            late: !matches!(step, Step::Values(..)),
+            step,
+            edges: Vec::new(),
+            next: 0,
+            index: NEW,
+            low: NEW,
+            on_stack: false,
+            comp: None,
+        }
+    }
+}
+
+/// Add edges from the node `v` to the steps `found`, but to those evaluated or
+/// walked before.
+fn link(
+    db: &dyn Db,
+    nodes: &mut Vec<Node>,
+    at: &mut FastMap<Step, usize>,
+    v: usize,
+    found: Vec<Step>,
+) {
+    for a in found {
+        let w = match at.get(&a) {
+            Some(&w) => w,
+            None if with(db, |seen| seen.contains_key(&a)) => continue,
+            None => {
+                let w = nodes.len();
+                nodes.push(Node::new(a.clone()));
+                at.insert(a, w);
+                w
+            }
+        };
+        nodes[v].edges.push(w);
     }
 }
 
@@ -450,27 +545,8 @@ impl Data {
 /// strongly connected components of the reads are found with an explicit
 /// stack (Tarjan), each after those it reads.
 fn prepare(db: &dyn Db, project: Project, root: Step) {
-    const NEW: usize = usize::MAX;
-    struct Node {
-        step: Step,
-        edges: Vec<usize>,
-        next: usize,
-        index: usize,
-        low: usize,
-        on_stack: bool,
-        /// The component, once it is complete.
-        comp: Option<usize>,
-    }
     let active: FastSet<Step> = STATE.with(|s| s.borrow().active.iter().cloned().collect());
-    let mut nodes: Vec<Node> = vec![Node {
-        step: root.clone(),
-        edges: Vec::new(),
-        next: 0,
-        index: NEW,
-        low: NEW,
-        on_stack: false,
-        comp: None,
-    }];
+    let mut nodes = vec![Node::new(root.clone())];
     let mut at: FastMap<Step, usize> = FastMap::default();
     at.insert(root.clone(), 0);
     // Whether each complete component keeps the order of the reads.
@@ -487,26 +563,8 @@ fn prepare(db: &dyn Db, project: Project, root: Step) {
         nodes[v].on_stack = true;
         order.push(v);
         call.push(v);
-        let mut edges = Vec::new();
-        for a in reads(db, project, &nodes[v].step) {
-            if let Some(&w) = at.get(&a) {
-                edges.push(w);
-            } else if !with(db, |seen, _| seen.contains(&a)) {
-                let w = nodes.len();
-                nodes.push(Node {
-                    step: a.clone(),
-                    edges: Vec::new(),
-                    next: 0,
-                    index: NEW,
-                    low: NEW,
-                    on_stack: false,
-                    comp: None,
-                });
-                at.insert(a, w);
-                edges.push(w);
-            }
-        }
-        nodes[v].edges = edges;
+        let found = reads(db, project, &nodes[v].step, false);
+        link(db, &mut nodes, &mut at, v, found);
         while let Some(&v) = call.last() {
             let k = nodes[v].next;
             if let Some(&w) = nodes[v].edges.get(k) {
@@ -518,6 +576,12 @@ fn prepare(db: &dyn Db, project: Project, root: Step) {
                 if nodes[w].on_stack {
                     nodes[v].low = nodes[v].low.min(nodes[w].index);
                 }
+                continue;
+            }
+            if !nodes[v].late {
+                nodes[v].late = true;
+                let found = reads(db, project, &nodes[v].step, true);
+                link(db, &mut nodes, &mut at, v, found);
                 continue;
             }
             call.pop();
@@ -553,9 +617,9 @@ fn prepare(db: &dyn Db, project: Project, root: Step) {
                             .any(|&x| nodes[x].comp.is_some_and(|d| d != c && tainted[d]))
                 });
             tainted.push(bad);
-            with(db, |seen, _| {
+            with(db, |seen| {
                 for &w in &members {
-                    seen.insert(nodes[w].step.clone());
+                    seen.entry(nodes[w].step.clone()).or_insert(false);
                 }
             });
             if bad {

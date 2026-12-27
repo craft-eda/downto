@@ -29,6 +29,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod ahead;
+#[cfg(test)]
+pub(crate) use ahead::AHEAD_OFF;
 mod chain;
 mod names;
 
@@ -344,12 +347,18 @@ pub(crate) struct Ev<'a> {
     /// subtype for display: an element subtype that cannot be evaluated is
     /// left opaque instead of stopping.
     pub(super) shape: bool,
+    /// The budget of the elaboration that the evaluator works for.
+    pub(super) meter: Option<Rc<super::env::Meter>>,
     /// The instances of generic packages and subprograms met, and the one
     /// the code being evaluated belongs to.
     pub(crate) inst: super::instance::Scopes,
     /// The external names met while evaluating, by arena, each with the
     /// place it was met at, for elaboration to bind (LRM 8.7).
     pub(super) externals: Vec<(Arena, ExprId, u32)>,
+    /// Those met in the homes of passed package instances.
+    pub(super) home_names: Vec<super::env::HomeName>,
+    /// For the evaluator of a home, the elaboration its calls are part of.
+    pub(super) lent: Option<super::env::Lent>,
     /// The place in the order of elaboration that elaboration gives what
     /// is evaluated next: the generic or port of a header being elaborated,
     /// or 0.
@@ -367,6 +376,11 @@ pub(crate) struct Ev<'a> {
     /// that waits for another part can be undone; in a block, since a
     /// package instance was last elaborated.
     pub(super) journal: Vec<u32>,
+    /// How many declarations of this arena are being evaluated, each read by
+    /// the one before it (`direct/ahead.rs`).
+    declaring: u32,
+    /// What the declarations evaluated ahead reported, until they are read.
+    ahead: ahead::Ahead,
     /// The design unit whose arenas the evaluator reads one declaration at
     /// a time: that of an instantiation in a subprogram, which the
     /// evaluation of the arena that declares the subprogram may call.
@@ -381,6 +395,16 @@ pub(crate) struct Ev<'a> {
     /// For the checks of statements, which read the declarations that wait
     /// for a conditional elaboration as if elaborated (`stmts.rs`).
     pub(super) open: Option<Box<super::stmts::Open<'a>>>,
+    /// The instance of the subprogram body the evaluator is of, for the
+    /// design stage, which names types and declarations as it has them.
+    pub(crate) seen: Option<Rc<ty::Subst<'a>>>,
+    /// Whether an attribute of an object alias has the value that the subtype
+    /// of the alias gives, as in the body of a call the design stage lowers.
+    pub(crate) views: bool,
+    /// Whether a package bound in the environment has a home, and the
+    /// evaluators of the homes that calls ran in.
+    pub(super) homes_bound: bool,
+    pub(super) homes: Vec<(Arc<super::home::Home>, Box<Ev<'a>>)>,
 }
 
 fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
@@ -398,7 +422,11 @@ impl<'a> Ev<'a> {
     /// An evaluator over the arena of `cx`, a context built before.
     pub(super) fn with_cx(db: &'a dyn Db, project: Project, cx: Rc<Cx>, own: Own) -> Self {
         let arena = cx.arena;
-        let conditional = conditional(db, arena, cx.src.tree());
+        // One that reads values computed before computes none.
+        let conditional = match &own {
+            Own::Done(_) => Vec::new(),
+            Own::Lazy(_) => conditional(db, arena, cx.src.tree()),
+        };
         let mut cxs = FastMap::default();
         cxs.insert(arena, cx.clone());
         Self {
@@ -420,19 +448,28 @@ impl<'a> Ev<'a> {
             conditional,
             global_subtypes: Vec::new(),
             run: super::interp::Run::default(),
+            meter: None,
             shape: false,
             inst: super::instance::Scopes::default(),
             shared: None,
             externals: Vec::new(),
+            home_names: Vec::new(),
+            lent: None,
             place: 0,
             watch: None,
             alias_reads: Vec::new(),
             library: None,
             journal: Vec::new(),
+            declaring: 0,
+            ahead: ahead::Ahead::default(),
             apart: None,
             early: None,
             given: Vec::new(),
             open: None,
+            seen: None,
+            views: false,
+            homes_bound: false,
+            homes: Vec::new(),
         }
     }
 
@@ -448,6 +485,7 @@ impl<'a> Ev<'a> {
         if self.inst.rebind() {
             self.run.rebind();
         }
+        self.homes_bound = env.as_ref().is_some_and(|e| e.has_homes());
         self.env = env;
         self.types.clear();
         self.recent.clear();
@@ -909,6 +947,7 @@ impl<'a> Ev<'a> {
             issues: self.issues.len(),
             effects: self.effects.len(),
             externals: self.externals.len(),
+            home_names: self.home_names.len(),
             alias_reads: self.alias_reads.len(),
         }
     }
@@ -922,6 +961,7 @@ impl<'a> Ev<'a> {
         self.issues.truncate(mark.issues);
         self.effects.truncate(mark.effects);
         self.externals.truncate(mark.externals);
+        self.home_names.truncate(mark.home_names);
         self.alias_reads.truncate(mark.alias_reads);
         for d in self.journal.drain(..) {
             let i = d as usize;
@@ -966,10 +1006,19 @@ impl<'a> Ev<'a> {
     /// The evaluated declaration `d` of this arena.
     pub(super) fn own_decl(&mut self, d: DeclId) -> DeclVal {
         let i = d.0 as usize;
+        if self.declaring >= ahead::DEEP
+            && matches!(&self.own, Own::Lazy(s) if matches!(s.get(i), Some(Slot::Todo)))
+        {
+            self.ahead(d);
+        }
         match &mut self.own {
             Own::Done(v) => return v.decls.get(i).cloned().unwrap_or(DeclVal::None),
             Own::Lazy(slots) => match slots.get(i) {
-                Some(Slot::Done(v)) => return v.clone(),
+                Some(Slot::Done(v)) => {
+                    let v = v.clone();
+                    self.read_ahead(d);
+                    return v;
+                }
                 Some(Slot::Shared) => {
                     return self
                         .shared
@@ -987,9 +1036,18 @@ impl<'a> Ev<'a> {
         // interpreted call reads it first: its errors are its own.
         let cx = std::mem::replace(&mut self.cx, self.root_cx.clone());
         let scope = std::mem::replace(&mut self.inst.cur, self.inst.root);
+        // The steps of a call that reads it are counted before its own are, and
+        // the call goes on with what it leaves of the budget.
+        let calling = self.meter.is_some() && self.run.site.is_some();
+        if calling {
+            self.pause_budget();
+        }
         let run = self.run.enter_decl(d);
+        let apart = self.set_apart(d);
         let failures = self.issues.len();
+        self.declaring += 1;
         let v = kept(self.compute_decl(d));
+        self.declaring -= 1;
         // A read without a name of its own, as of the type of a value, is
         // reported at the declaration.
         if let Some(k) = self.early.take() {
@@ -1009,6 +1067,9 @@ impl<'a> Ev<'a> {
         if !effects.is_empty() && !super::deferred(&v) {
             self.effects.push((d, effects.into()));
         }
+        if let Some(outer) = apart {
+            self.hold_back(d, outer);
+        }
         if self.global
             && matches!(v, DeclVal::Subtype(Ok(_)))
             && let Some(g) = self.global_subtypes.get_mut(i)
@@ -1016,6 +1077,9 @@ impl<'a> Ev<'a> {
             *g = true;
         }
         self.run.leave_decl(run);
+        if calling {
+            self.resume_budget();
+        }
         self.cx = cx;
         self.inst.cur = scope;
         self.global = outer;
@@ -1260,7 +1324,8 @@ impl<'a> Ev<'a> {
                         }
                     }
                 }
-                let element = match self.indication(*element) {
+                let at = *element;
+                let element = match self.indication(at) {
                     Err(Stop::NotStatic(_)) if self.shape => match &td.kind {
                         TypeKind::Array { element, .. } => {
                             Sub::Other(Arc::new(element.base.clone()))
@@ -1269,12 +1334,14 @@ impl<'a> Ev<'a> {
                     },
                     s => s?,
                 };
+                let levels = self.nested(at, &element)?;
                 Ok(Sub::Array(Arc::new(ArraySub {
                     name: None,
                     ty,
                     index,
                     bounds: constrained.then_some(bounds),
                     element,
+                    levels,
                 })))
             }
             (TypeKind::Record { .. }, HirTypeDef::Record) => {
@@ -1296,6 +1363,7 @@ impl<'a> Ev<'a> {
                     })
                     .unwrap_or_default();
                 let mut fields = Vec::new();
+                let mut levels = 1;
                 for f in entries {
                     let decl = self.cx.src.tree().decl(f).clone();
                     let (DeclKind::Field, Some(name)) = (&decl.kind, decl.name) else {
@@ -1305,16 +1373,38 @@ impl<'a> Ev<'a> {
                     else {
                         return Err(Stop::NotStatic(Why::Typing));
                     };
-                    fields.push((name, self.indication(subtype)?));
+                    let element = self.indication(subtype)?;
+                    levels = levels.max(self.nested(subtype, &element)?);
+                    fields.push((name, element));
                 }
                 Ok(Sub::Record(Arc::new(RecordSub {
                     name: None,
                     ty,
                     fields,
+                    levels,
                 })))
             }
             _ => Ok(Sub::Other(Arc::new(ty))),
         }
+    }
+
+    /// How many levels deep a composite type with elements of the subtype
+    /// `element`, written at `at`, nests. A type past the limit has no first
+    /// subtype, and so none of those made of it have one: every walk over a
+    /// subtype or value recurses at most as often as the limit says.
+    fn nested(&mut self, at: ExprId, element: &Sub) -> R<u32> {
+        let limit = self.project.max_nesting(self.db);
+        let levels = element.levels().saturating_add(1);
+        if levels > limit {
+            return self.limit(
+                at,
+                format!(
+                    "this type nests more than {limit} array and record types, so it and the \
+                     types made of it have no value"
+                ),
+            );
+        }
+        Ok(levels)
     }
 
     // ---------------------------------------------------------------
@@ -1898,6 +1988,7 @@ impl<'a> Ev<'a> {
         };
         let el_ty = a.element.ty().clone();
         let el = self.info(&el_ty)?;
+        self.spend(s.len() as u64);
         let mut items = Vec::with_capacity(s.len());
         for c in s.chars() {
             let d = Name::character(&format!("'{c}'"));
@@ -2209,11 +2300,7 @@ impl<'a> Ev<'a> {
         let Some(d) = table.find(k) else {
             return Why::Object;
         };
-        let tree = match k.arena {
-            Arena::Unit(u) => hir::item_tree(self.db, u),
-            Arena::Body(b) => Arc::new(hir::body(self.db, b).locals.clone()),
-        };
-        match tree.decl(d).kind {
+        match crate::resolve::arena_tree(self.db, k.arena).decl(d).kind {
             // A parameter, read where a default expression is evaluated.
             DeclKind::InterfaceObject {
                 list: hir::ListKind::Parameter,
@@ -3059,6 +3146,12 @@ impl<'a> Ev<'a> {
                         x.dims.clone()
                     }
                 };
+                if self.meter.is_some() {
+                    let same = matches!(a.element, Sub::Scalar(_) | Sub::Other(_));
+                    if !same || dims != x.dims {
+                        self.count(e, x.data.len() as u64)?;
+                    }
+                }
                 let mut data = None;
                 match &a.element {
                     Sub::Scalar(es) => {
@@ -3102,6 +3195,7 @@ impl<'a> Ev<'a> {
                 if fields.len() != r.fields.len() {
                     return Err(Stop::NotStatic(Why::Typing));
                 }
+                self.count(e, fields.len() as u64)?;
                 let mut out = Vec::with_capacity(fields.len());
                 let mut subs = Vec::with_capacity(fields.len());
                 for ((name, s), f) in r.fields.iter().zip(fields.iter()) {
@@ -3113,6 +3207,7 @@ impl<'a> Ev<'a> {
                     name: r.name.clone(),
                     ty: r.ty.clone(),
                     fields: subs,
+                    levels: r.levels,
                 }));
                 Ok((Value::Record(Arc::new(out)), sub))
             }
@@ -3178,6 +3273,12 @@ impl<'a> Ev<'a> {
                     }),
                     DeclVal::Object(s) => s,
                     DeclVal::Deferred(w) => Err(Stop::NotStatic(w)),
+                    DeclVal::None if self.views => {
+                        match self.env.as_ref().and_then(|env| env.alias(&k)) {
+                            Some(s) => Ok(s.clone()),
+                            None => self.mark(p),
+                        }
+                    }
                     _ => self.mark(p),
                 }
             }
@@ -3913,6 +4014,7 @@ pub(crate) struct Mark {
     issues: usize,
     effects: usize,
     externals: usize,
+    home_names: usize,
     alias_reads: usize,
 }
 

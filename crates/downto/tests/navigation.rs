@@ -374,7 +374,7 @@ fn check(name: &str, files: &[(String, String, String)]) -> Counts {
                     if *t == plain {
                         class = Some("chosen");
                     } else if class.is_none()
-                        && session.alias_target(t).is_some_and(|a| aliases(session, a, &plain))
+                        && session.alias_target(t).is_some_and(|a| aliases(session, a, chose))
                     {
                         class = Some("alias");
                     }
@@ -551,7 +551,8 @@ fn definition_agrees_with_bind_and_references_invert_it() {
     assert!(wrong.is_empty(), "{} occurrences against typing: {wrong:#?}", wrong.len());
     let classes: Vec<&str> = allowed.keys().copied().collect();
     assert_eq!(classes, ["alias"], "{allowed:#?}");
-    let aliases = allowed["alias"].len();
+    // The fixtures of aliases of operators have one in most of their lines.
+    let aliases = allowed["alias"].iter().filter(|w| !w.contains("/alias_of_operator_")).count();
     assert!(
         uses > 80_000
             && typed > 9_000
@@ -586,20 +587,34 @@ fn via_of(line: &str) -> Option<(std::ops::Range<usize>, String)> {
 
 /// Whether an alias whose name with a signature denotes `aliased` denotes
 /// what typing chose: the same overload, or, for an alias of an operation
-/// of a generic type seen through an instance, the operation of the same
-/// designator of the actual (LRM 6.5.3).
+/// seen through an instance, the operation of the same designator there: of
+/// the actual of a generic type (LRM 6.5.3), or of the same type, which can
+/// have other operations beside it than in the generic package, with
+/// parameters of the type in the same places.
 fn aliases(session: &downto::api::Session, aliased: Target, chose: &Target) -> bool {
     let aliased = aliased.plain();
-    if aliased == *chose {
+    let plain = chose.clone().plain();
+    if aliased == plain {
         return true;
     }
-    let (Target::Implicit(downto::ty::Ty::Decl(k), _), Target::Implicit(..)) = (&aliased, chose) else {
+    let (Target::Implicit(downto::ty::Ty::Decl(k), _), Target::Implicit(of, _)) = (&aliased, &plain) else {
         return false;
     };
     let generic = session.describe_target(&Target::Def(Def::Decl(k.clone())), "");
-    let designator = |t: &Target| {
+    // The designator, and for each parameter whether it is of the type.
+    let operation = |t: &Target| {
         let text = session.overload_text(t)?;
-        Some(text.strip_prefix("implicit ")?.split_once(" [")?.0.to_owned())
+        let (designator, rest) = text.strip_prefix("implicit ")?.split_once(" [")?;
+        let (parameters, ty) = rest.split_once("] of ")?;
+        let own: Vec<bool> = parameters.split(", ").map(|p| p == ty).collect();
+        Some((designator.to_owned(), own))
     };
-    generic.ends_with("@generic-type") && designator(&aliased).is_some() && designator(&aliased) == designator(chose)
+    let (Some(a), Some(c)) = (operation(&aliased), operation(chose)) else {
+        return false;
+    };
+    if *of == downto::ty::Ty::Decl(k.clone()) {
+        a == c
+    } else {
+        generic.ends_with("@generic-type") && a.0 == c.0
+    }
 }

@@ -10,6 +10,7 @@
 //! they are neither evaluated nor reported again, so an error that static
 //! evaluation found is reported once, by the eval stage.
 use super::direct::{Cx, Ev, Own, Slot};
+use super::instance::InNested;
 use super::subtype::{Pairs, Sub};
 use super::value::Value;
 use super::{DeclVal, Issue, Stop, Why, arena_values};
@@ -53,6 +54,16 @@ pub(crate) struct Env {
     /// The package instances elaborated here, and what each generic package
     /// denotes (LRM 14.3.3.5, 14.4.2.9).
     pub(crate) packages: FastMap<crate::resolve::Container, super::packages::PackageActual>,
+    /// For the body of a subprogram of a package instance that is entered,
+    /// the instance: what the body declares is of it too (LRM 4.9).
+    pub(crate) holder: Option<(Arena, crate::resolve::Container)>,
+    /// Whether one of them has a home ([`super::home`]).
+    pub(crate) homes: bool,
+    /// For code that runs in the home of a package, the blocks there,
+    /// consulted after every enclosing one.
+    pub(crate) around: Option<std::sync::Arc<super::home::Layer>>,
+    /// What a home made of this block shares.
+    pub(crate) layer: super::home::Layered,
     /// While the instances of the libraries are elaborated, their table.
     pub(crate) instances: Option<Rc<super::instances::Instances>>,
 }
@@ -283,10 +294,10 @@ pub(crate) struct Local {
 impl Env {
     /// What the external name `e` of `arena` is bound to, here or in an
     /// enclosing block.
-    pub(crate) fn external(&self, arena: Arena, e: ExprId) -> Option<&ExtBind> {
+    pub(crate) fn external(&self, name: &ExtKey) -> Option<&ExtBind> {
         let mut env = self;
         for _ in 0..4096 {
-            if let Some(b) = env.ext.as_ref().and_then(|m| m.get(&(arena, e))) {
+            if let Some(b) = env.ext.as_ref().and_then(|m| m.get(name)) {
                 return Some(b);
             }
             env = env.parent.as_deref()?;
@@ -295,8 +306,51 @@ impl Env {
     }
 }
 
-/// The bindings of external names, by arena and expression.
-pub(crate) type ExtMap = FastMap<(Arena, ExprId), ExtBind>;
+/// The bindings of external names.
+pub(crate) type ExtMap = FastMap<ExtKey, ExtBind>;
+
+/// One external name as code evaluated in an instance reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExtKey {
+    pub arena: Arena,
+    pub expr: ExprId,
+    /// How many instances above that one the code belongs to: 0 but for
+    /// what runs in the home of a passed package instance.
+    pub up: u32,
+    /// The package instance the code belongs to, for what runs in a home:
+    /// the concurrent region of a relative pathname (LRM 8.7).
+    pub within: Option<crate::resolve::Container>,
+}
+
+impl ExtKey {
+    /// The name `expr` of `arena`, in code of the instance itself.
+    pub(crate) fn here(arena: Arena, expr: ExprId) -> Self {
+        Self {
+            arena,
+            expr,
+            up: 0,
+            within: None,
+        }
+    }
+}
+
+/// An external name met in the home of a package instance passed to the
+/// block being elaborated.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct HomeName {
+    pub home: std::sync::Arc<super::home::Home>,
+    pub key: ExtKey,
+    pub place: u32,
+}
+
+/// The elaboration under way that a call in a home is part of.
+pub(super) struct Lent {
+    /// The environment of the block being elaborated.
+    pub env: Option<Rc<Env>>,
+    pub home: std::sync::Arc<super::home::Home>,
+    /// How many instances above that block the home is in.
+    pub up: u32,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ExtBind {
@@ -355,7 +409,22 @@ impl Env {
             if let Some(v) = env.lib.as_ref().and_then(|l| l.get(key)) {
                 return Some(v);
             }
-            env = env.parent.as_deref()?;
+            match env.parent.as_deref() {
+                Some(p) => env = p,
+                None => return env.around.as_ref()?.decl(key),
+            }
+        }
+    }
+
+    /// The package instance that the body `arena` of a subprogram is of,
+    /// where the call entered is of one.
+    pub(crate) fn holder(&self, arena: Arena) -> Option<&crate::resolve::Container> {
+        let mut env = self;
+        loop {
+            match &env.holder {
+                Some((a, c)) if *a == arena => return Some(c),
+                _ => env = env.parent.as_deref()?,
+            }
         }
     }
 
@@ -402,7 +471,10 @@ impl Env {
             if let Some(s) = env.aliases.get(key) {
                 return Some(s);
             }
-            env = env.parent.as_deref()?;
+            match env.parent.as_deref() {
+                Some(p) => env = p,
+                None => return env.around.as_ref()?.alias(key),
+            }
         }
     }
 }
@@ -446,6 +518,7 @@ fn filled(view: &Sub, object: &Sub, known: &mut FastMap<(usize, usize), Sub>) ->
                     index: v.index.clone(),
                     bounds,
                     element,
+                    levels: v.levels,
                 }))
             }
         }
@@ -463,6 +536,7 @@ fn filled(view: &Sub, object: &Sub, known: &mut FastMap<(usize, usize), Sub>) ->
                     name: None,
                     ty: v.ty.clone(),
                     fields,
+                    levels: v.levels,
                 }))
             }
         }
@@ -558,10 +632,76 @@ pub(crate) struct Contexts {
     pub(crate) watch: Rc<std::cell::RefCell<crate::base::FastSet<DeclKey>>>,
     /// Whether the project has an external name, once asked.
     externals: Option<bool>,
+    /// The budget of the elaboration, where one is.
+    pub(crate) meter: Option<Rc<Meter>>,
+}
+
+/// The work one elaboration does and the most it may do. A unit is a step of a
+/// call, an array element created, or a declaration, statement or block
+/// elaborated: what is counted depends on what is elaborated alone, never on
+/// what the database holds already.
+#[derive(Debug)]
+pub(crate) struct Meter {
+    spent: std::cell::Cell<u64>,
+    /// The part of it that other elaborations did, of instances below.
+    below: std::cell::Cell<u64>,
+    most: u64,
+}
+
+impl Meter {
+    pub(crate) fn new(most: u64) -> Rc<Self> {
+        Rc::new(Self {
+            spent: std::cell::Cell::new(0),
+            below: std::cell::Cell::new(0),
+            most,
+        })
+    }
+
+    pub(crate) fn spend(&self, n: u64) {
+        self.spent.set(self.spent.get().saturating_add(n));
+    }
+
+    /// Count the work of an instance below, elaborated on its own.
+    pub(crate) fn spend_below(&self, n: u64) {
+        self.below.set(self.below.get().saturating_add(n));
+        self.spend(n);
+    }
+
+    /// The work done. Past the limit it is one unit more, whatever was done:
+    /// nothing is elaborated then.
+    pub(crate) fn spent(&self) -> u64 {
+        self.spent.get().min(self.most.saturating_add(1))
+    }
+
+    /// Note the work done here, that of instances below not included, where
+    /// there is a limit.
+    pub(crate) fn note(&self, db: &dyn Db) {
+        if self.most != u64::MAX {
+            let own = self.spent.get().saturating_sub(self.below.get());
+            db.note_steps("elab work", own as usize);
+        }
+    }
+
+    pub(crate) fn left(&self) -> u64 {
+        self.most.saturating_sub(self.spent.get())
+    }
+
+    /// Whether more was done than may be.
+    pub(crate) fn over(&self) -> bool {
+        self.spent.get() > self.most
+    }
 }
 
 impl Contexts {
-    pub(super) fn get(&mut self, db: &dyn Db, project: Project, arena: Arena) -> Rc<Cx> {
+    /// Contexts whose evaluators count their work in `meter`.
+    pub(crate) fn metered(meter: Rc<Meter>) -> Self {
+        Self {
+            meter: Some(meter),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn get(&mut self, db: &dyn Db, project: Project, arena: Arena) -> Rc<Cx> {
         self.cxs
             .entry(arena)
             .or_insert_with(|| Rc::new(Cx::new(db, project, arena)))
@@ -597,6 +737,7 @@ impl<'a> Ev<'a> {
             })
             .collect();
         let mut ev = Self::with_cx(db, project, cx, Own::Lazy(slots));
+        ev.meter = contexts.meter.clone();
         ev.shared = Some(values);
         if external {
             ev.watch = Some(contexts.watch.clone());
@@ -660,12 +801,33 @@ impl<'a> Ev<'a> {
     /// elaboration can bind it (LRM 8.7).
     pub(super) fn external_bind(&mut self, e: ExprId) -> Option<ExtBind> {
         let arena = self.cx.arena;
-        let met = (arena, e, self.place);
-        if self.externals.last() != Some(&met) {
-            self.externals.push(met);
-        }
-        let env = self.env.as_ref()?;
-        let mut b = env.external(arena, e).cloned()?;
+        let (env, key) = match &self.lent {
+            None => {
+                let met = (arena, e, self.place);
+                if self.externals.last() != Some(&met) {
+                    self.externals.push(met);
+                }
+                (self.env.as_ref()?, ExtKey::here(arena, e))
+            }
+            Some(l) => {
+                let key = ExtKey {
+                    arena,
+                    expr: e,
+                    up: l.up,
+                    within: self.inst.get(self.inst.cur).map(|s| s.site.clone()),
+                };
+                let met = HomeName {
+                    home: l.home.clone(),
+                    key: key.clone(),
+                    place: self.place,
+                };
+                if self.home_names.last() != Some(&met) {
+                    self.home_names.push(met);
+                }
+                (l.env.as_ref()?, key)
+            }
+        };
+        let mut b = env.external(&key).cloned()?;
         // An object elaborated already in this instance or below it is
         // read as elaboration left it; a read before it has no value.
         if !b.late
@@ -717,6 +879,15 @@ impl<'a> Ev<'a> {
         let mut v = std::mem::take(&mut self.externals);
         let mut seen = crate::base::FastSet::default();
         v.retain(|x| seen.insert(*x));
+        v
+    }
+
+    /// The external names met since the last call in the homes that calls
+    /// ran in, as [`Self::take_externals`] gives the others.
+    pub(crate) fn take_home_names(&mut self) -> Vec<HomeName> {
+        let mut v = std::mem::take(&mut self.home_names);
+        let mut seen = crate::base::FastSet::default();
+        v.retain(|x| seen.insert(x.clone()));
         v
     }
 
@@ -812,6 +983,7 @@ impl<'a> Ev<'a> {
                 let Ok(b) = super::ops::positional(left, index.range.dir, items.len(), base) else {
                     return Ok(None);
                 };
+                self.spend(items.len() as u64);
                 let dims = vec![b];
                 Ok(Some(super::ops::array(super::value::ArrayVal {
                     dims,
@@ -1057,6 +1229,60 @@ impl Ev<'_> {
     /// How typing took expression `e`: as a value, a call, a conversion.
     pub(crate) fn fact_via(&self, e: ExprId) -> Option<Via> {
         self.fact(e).map(|t| t.via.clone())
+    }
+
+    /// [`Ev::type_of`] as the instance the body is of has the type.
+    pub(crate) fn seen_type(&self, e: ExprId) -> Option<crate::ty::Ty> {
+        let mut t = self.type_of(e)?;
+        if let Some(s) = &self.seen {
+            s.ty(&mut t);
+        }
+        Some(t)
+    }
+
+    /// [`Ev::denotes`] as the instance the body is of has the declaration.
+    pub(crate) fn seen_decl(&self, e: ExprId) -> Option<DeclKey> {
+        let mut k = self.denotes(e)?;
+        if let Some(s) = &self.seen {
+            s.key(&mut k);
+        }
+        Some(k)
+    }
+
+    /// [`Ev::fact_via`] as the instance the body is of has the subprogram.
+    pub(crate) fn seen_via(&self, e: ExprId) -> Option<Via> {
+        let mut v = self.fact_via(e)?;
+        if let (Some(s), Via::Overload(o)) = (&self.seen, &mut v) {
+            s.operation(o)?;
+        }
+        Some(v)
+    }
+
+    /// The declarations of the evaluator's own arena with what they are
+    /// here, but those without a value.
+    pub(crate) fn declared(&mut self) -> Vec<(DeclKey, DeclVal)> {
+        let mut out = Vec::new();
+        // The declarations of a generic package are elaborated with each of
+        // its instances alone (LRM 14.4.2.9).
+        let nested = InNested::of(self.db, self.project, self.root_arena());
+        for i in (0..self.decl_count()).filter(|&i| !nested.has(i)) {
+            let Some(k) = self.root_cx.table_key(DeclId(i as u32)) else {
+                continue;
+            };
+            let v = self.decl_val(&k);
+            if !matches!(v, DeclVal::None | DeclVal::Deferred(_)) {
+                out.push((k, v));
+            }
+        }
+        self.take_issues();
+        out
+    }
+
+    /// Evaluate every declaration of the arena anew, as those of a
+    /// subprogram body are for each call (LRM 14.6).
+    pub(crate) fn forget_all(&mut self) {
+        let all: Vec<DeclId> = (0..self.decl_count()).map(|i| DeclId(i as u32)).collect();
+        self.forget(&all);
     }
 }
 

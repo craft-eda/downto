@@ -161,7 +161,9 @@ pub fn holding_cycles_query(db: &dyn Db, project: Project) -> Arc<FastMap<UnitSo
         .collect();
     let mut out = FastMap::default();
     for (i, cycle) in components(&edges).into_iter().enumerate() {
-        if cycle.len() > 1 {
+        // One package can lead back to itself through its body, which is
+        // another unit.
+        if cycle.len() > 1 || edges[cycle[0]].contains(&cycle[0]) {
             for n in cycle {
                 out.extend(nodes[n].iter().map(|&u| (u, i as u32)));
             }
