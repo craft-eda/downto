@@ -25,7 +25,7 @@ use crate::hir::{
     Literal, ObjectClass, Purity, TypeDef as HirTypeDef,
 };
 use crate::index::FileAstId;
-use crate::resolve::{Arena, DeclKey, Def, Defer, Res, Site};
+use crate::resolve::{Arena, DeclKey, Def, Defer, Res};
 use crate::ty::{self, Class, DeclTy, Lang, Overload, Ty};
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -573,7 +573,7 @@ fn stat_decl_cycle(_db: &dyn Db, _id: salsa::Id, _project: Project, _key: DeclKe
 /// The resolution of each name expression of an arena, narrowed by
 /// profile, as expression typing reads it.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct StatRes(HashMap<ExprId, Res>);
+pub struct StatRes(FastMap<ExprId, Res>);
 
 #[salsa::tracked(returns(clone))]
 pub fn stat_res_query(
@@ -584,16 +584,7 @@ pub fn stat_res_query(
     key: Option<BodyKey>,
 ) -> Arc<StatRes> {
     let arena = super::join(file, unit_ast, key);
-    let resolved = ty::narrowed(db, project, arena);
-    let mut res = HashMap::new();
-    for u in &resolved.uses {
-        if let Site::Expr(a, e) = &u.site
-            && *a == arena
-        {
-            res.entry(*e).or_insert_with(|| u.res.clone());
-        }
-    }
-    Arc::new(StatRes(res))
+    Arc::new(StatRes(super::resolution(db, project, arena)))
 }
 
 /// For each declaration of an arena, whether it is on a cycle of the

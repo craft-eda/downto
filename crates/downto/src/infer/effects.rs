@@ -30,7 +30,7 @@ use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{self, BodyId, BodyKey, DeclKind, Expr, ExprId, Purity, StmtKind, SubprogramForm};
 use crate::index::{Expect, FileAstId, UnitKind, UnitLookup, UnitSource};
-use crate::resolve::{Arena, DeclKey, Def, RegionSeg, Res, Site};
+use crate::resolve::{Arena, DeclKey, Def, RegionSeg, Res};
 use crate::ty::Overload;
 
 /// What a procedure body references that a pure function, as a parent of
@@ -304,7 +304,7 @@ pub fn calls_query(
         return Arc::from([]);
     }
     let inferred = super::infer_arena(db, project, arena);
-    let res = resolution(db, project, arena);
+    let res = super::resolution(db, project, arena);
     let mut seen: FastSet<BodyId> = FastSet::default();
     called
         .into_iter()
@@ -425,7 +425,7 @@ fn own_effects(db: &dyn Db, project: Project, id: BodyId) -> Effects {
         out.assigns = Some(name.clone());
     }
     let inferred = super::infer_arena(db, project, arena);
-    let res = resolution(db, project, arena);
+    let res = super::resolution(db, project, arena);
     let fact = |e: ExprId| inferred.facts.get(e.0 as usize);
     // The prefix of an attribute name is not taken as a reference, as
     // for the pure function itself (see `Engine::purity`).
@@ -519,21 +519,6 @@ fn procedure_name(db: &dyn Db, id: BodyId) -> Name {
         .unwrap_or_else(|| Name::new("subprogram"))
 }
 
-/// The resolution of the names of an arena, narrowed by profile, as
-/// expression typing reads it.
-fn resolution(db: &dyn Db, project: Project, arena: Arena) -> HashMap<ExprId, Res> {
-    let resolved = crate::ty::narrowed(db, project, arena);
-    let mut res = HashMap::new();
-    for u in &resolved.uses {
-        if let Site::Expr(a, e) = &u.site
-            && *a == arena
-        {
-            res.entry(*e).or_insert_with(|| u.res.clone());
-        }
-    }
-    res
-}
-
 /// The procedure a call statement calls: as typing chose it, or, when
 /// typing did not settle the call, the one procedure name resolution found.
 /// A procedure instance is followed so whatever its call's fact; an
@@ -542,7 +527,7 @@ fn resolution(db: &dyn Db, project: Project, arena: Arena) -> HashMap<ExprId, Re
 fn callee(
     db: &dyn Db,
     fact: Option<&Fact>,
-    res: &HashMap<ExprId, Res>,
+    res: &FastMap<ExprId, Res>,
     body: &hir::Body,
     e: ExprId,
 ) -> Option<DeclKey> {
@@ -599,7 +584,7 @@ pub fn call_rules_query(
         return Arc::from([]);
     }
     let inferred = super::infer_arena(db, project, arena);
-    let res = resolution(db, project, arena);
+    let res = super::resolution(db, project, arena);
     let mut out = Vec::new();
     let mut reported: Vec<DeclKey> = Vec::new();
     for (i, s) in body.stmts.iter().enumerate() {

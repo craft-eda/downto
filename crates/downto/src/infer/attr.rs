@@ -2725,14 +2725,7 @@ pub(crate) fn alias_targets_query(
     if targets.is_empty() {
         return std::sync::Arc::new(Vec::new());
     }
-    let mut res = HashMap::new();
-    for u in &ty::narrowed(db, project, arena).uses {
-        if let Site::Expr(a, e) = &u.site
-            && *a == arena
-        {
-            res.entry(*e).or_insert_with(|| u.res.clone());
-        }
-    }
+    let res = super::resolution(db, project, arena);
     std::sync::Arc::new(
         targets
             .into_iter()
@@ -2747,7 +2740,7 @@ fn alias_target(
     db: &dyn crate::db::Db,
     project: crate::db::Project,
     src: &super::engine::Src,
-    res: &HashMap<ExprId, Res>,
+    res: &crate::base::FastMap<ExprId, Res>,
     e: ExprId,
 ) -> Target {
     match src.expr(e) {
