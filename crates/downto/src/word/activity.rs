@@ -6,8 +6,10 @@
 //! signal has no items where the design can turn its activity into a value.
 //!
 //! What the design does not know is taken to read the activity of all it can
-//! name.
+//! name. So is what can stand below a part of the hierarchy that is missing
+//! ([`is_incomplete`]).
 use super::expr::operands;
+use super::sources::Sources;
 use crate::base::{FastMap, FastSet};
 use crate::design::{
     Attributed, Binding, BlackBoxGenericKind, Body, Call, Callee, Connection, Conversion, Design,
@@ -25,6 +27,8 @@ pub(super) enum Reader {
     Attribute,
     /// By an architecture or subprogram with the attribute FOREIGN.
     Foreign,
+    /// By a PSL verification unit, which the design does not have.
+    Verification,
     /// By something the design does not know.
     Unknown,
 }
@@ -199,6 +203,25 @@ pub(super) fn is_foreign(unit: &Unit) -> bool {
     })
 }
 
+/// Whether a part of the hierarchy below the unit is missing: it has an
+/// instance, a block or the blocks of a generate statement that elaboration
+/// stopped at, for whatever reason. The hierarchy of a design is complete if
+/// this holds for none of its units.
+///
+/// The design has an entry for each such part (DS-12), so this is all there is
+/// to ask. A component bound to no design entity is no such part: its
+/// elaboration has no effect (LRM 14.5.4).
+pub(super) fn is_incomplete(d: &DesignUnit) -> bool {
+    let regions = d.unit.regions.iter();
+    let instances = d.unit.instances.iter();
+    regions
+        .map(|r| &r.kind)
+        .any(|k| matches!(k, RegionKind::Unknown(_)))
+        || instances
+            .map(|i| &i.binding)
+            .any(|b| matches!(b, Binding::Unknown(_)))
+}
+
 /// Whether something in the unit that is not known can read a signal each time
 /// it runs. A subtype, value or generic that elaboration gives once is no such
 /// thing: no signal is active then (LRM 14.7.3.1).
@@ -206,6 +229,9 @@ fn is_blind(d: &DesignUnit) -> bool {
     let unit = &*d.unit;
     if unit.unknowns.is_empty() {
         return false;
+    }
+    if is_incomplete(d) {
+        return true;
     }
     let mut once = vec![false; unit.unknowns.len()];
     for (once, e) in once.iter_mut().zip(&d.explanations) {
@@ -315,7 +341,7 @@ struct Seeds {
     blind: bool,
 }
 
-fn seeds(design: &Design, external: bool) -> Seeds {
+fn seeds(design: &Design, sources: Sources) -> Seeds {
     let mut s = Seeds {
         known: Vec::with_capacity(design.units.len()),
         given: Vec::with_capacity(design.units.len()),
@@ -365,6 +391,13 @@ fn seeds(design: &Design, external: bool) -> Seeds {
         s.given.push(given);
         if is_blind(d) {
             s.blind = true;
+            // A subprogram or package that a generic denotes can be of a design
+            // entity around the unit and name the signals there.
+            let brings =
+                |g: &GenericKind| matches!(g, GenericKind::Subprogram(_) | GenericKind::Package(_));
+            if unit.generics.iter().any(|g| brings(&g.kind)) {
+                s.any = s.any.or(Some(Reader::Unknown));
+            }
             let objects = (0..).map(ObjectId).zip(&unit.objects);
             let signals = objects.filter(|(_, o)| {
                 matches!(o.kind, ObjectKind::Port { .. } | ObjectKind::Signal { .. })
@@ -403,9 +436,15 @@ fn seeds(design: &Design, external: bool) -> Seeds {
     if design.units.iter().any(|d| is_foreign(&d.unit)) {
         s.any = Some(Reader::Foreign);
     }
-    // An external name reaches every signal (LRM 8.7).
-    if s.any.is_none() && s.blind && external {
+    // Such an architecture can be in a part that is missing. An external name
+    // reaches every signal too (LRM 8.7).
+    if s.any.is_none() && s.blind && (sources.external || sources.foreign) {
         s.any = Some(Reader::Unknown);
+    }
+    // A verification unit names the signals of the design entity it is bound to,
+    // which can be any (LRM 12.2, 14.2).
+    if s.any.is_none() && sources.verification {
+        s.any = Some(Reader::Verification);
     }
     s
 }
@@ -568,9 +607,8 @@ fn after(list: &[(u32, u32)], n: u32) -> impl Iterator<Item = u32> + '_ {
 impl Observed {
     /// Find the observed signals of `design`. A signal is observed with every
     /// signal of its net, and in a unit if it is in one instance of it.
-    /// `external` says whether the sources can have an external name.
-    pub fn new(design: &Design, external: bool) -> Self {
-        let seeds = seeds(design, external);
+    pub fn new(design: &Design, sources: Sources) -> Self {
+        let seeds = seeds(design, sources);
         let mut observed = Self {
             known: Reached::default(),
             given: Reached::default(),

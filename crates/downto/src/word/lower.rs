@@ -1120,6 +1120,10 @@ impl<'a> Lower<'a> {
                     "what has the attribute FOREIGN can read the activity of {} (LRM 20.4.2, 20.5)",
                     shown()
                 ),
+                Reader::Verification => format!(
+                    "a PSL verification unit can read the activity of {} (LRM 14.2)",
+                    shown()
+                ),
                 Reader::Unknown => format!(
                     "the design has something it does not know, which can read the activity of {}",
                     shown()

@@ -164,7 +164,8 @@ pub fn check_report(report: &WordReport) -> Counts<'static> {
     counts
 }
 
-/// Whether an expression, statement, callee or body of the unit is unknown.
+/// Whether an expression, statement, callee or body of the unit is unknown, or
+/// what is below it.
 fn has_unknown(u: &design::Unit) -> bool {
     let unknown = |c: &design::Call| matches!(c.callee, Callee::Unknown(_));
     let exprs = u.exprs.iter().any(|e| match &e.kind {
@@ -178,7 +179,14 @@ fn has_unknown(u: &design::Unit) -> bool {
         _ => false,
     });
     let body = |s: &design::Subprogram| matches!(s.body, design::Body::Unknown(_));
-    exprs || stmts || u.subprograms.iter().any(body)
+    exprs || stmts || u.subprograms.iter().any(body) || is_incomplete(u)
+}
+
+/// Whether a part of the hierarchy below the unit is missing.
+fn is_incomplete(u: &design::Unit) -> bool {
+    let region = |r: &design::Region| matches!(r.kind, design::RegionKind::Unknown(_));
+    let instance = |i: &design::Instance| matches!(i.binding, design::Binding::Unknown(_));
+    u.regions.iter().any(region) || u.instances.iter().any(instance)
 }
 
 /// Whether the architecture has the attribute FOREIGN of STANDARD.
@@ -1621,6 +1629,124 @@ fn a_process_has_a_budget_of_steps() {
     assert_eq!(run(8), Counts::from([("items", 1), ("limit", 1)]));
     assert_eq!(run(1), Counts::from([("items", 1), ("limit", 1)]));
     assert_eq!(run(0), Counts::from([("limit", 2)]));
+}
+
+/// A part of the hierarchy that is missing, in whatever way, observes what
+/// anything in the sources could observe there: the signals of packages, those
+/// of its unit with their nets, and all where a source has an external name or
+/// any library an architecture with the attribute FOREIGN of STANDARD (WS-2).
+#[test]
+fn a_missing_part_of_the_hierarchy_observes_what_it_can_hold() {
+    let instance = "m : entity work.model port map (p, o);";
+    // How it can be missing: the statement of `mid`, the limits on depth and
+    // on instances, and whether it is there after all.
+    let ways = [
+        (format!("g : if given = 1 generate {instance} end generate;"), 128, 100, false),
+        (
+            format!(
+                "g : if p'length = 0 generate elsif given = 1 generate {instance} \
+                 else generate end generate;"
+            ),
+            128,
+            100,
+            false,
+        ),
+        (format!("g : for i in 1 to given generate {instance} end generate;"), 128, 100, false),
+        (
+            format!(
+                "g : case given generate when 1 => {instance} when others => end generate;"
+            ),
+            128,
+            100,
+            false,
+        ),
+        (
+            format!(
+                "b : block begin g : if true generate h : if given = 1 generate {instance} \
+                 end generate; end generate; end block;"
+            ),
+            128,
+            100,
+            false,
+        ),
+        ("m : entity work.ranged generic map (0) port map (p, o);".to_owned(), 128, 100, false),
+        ("m : entity work.ranged generic map (given) port map (p, o);".to_owned(), 128, 100, false),
+        ("m : entity work.absent port map (p, o);".to_owned(), 128, 100, false),
+        ("m : entity work.model(absent) port map (p, o);".to_owned(), 128, 100, false),
+        ("m : configuration work.absent port map (p, o);".to_owned(), 128, 100, false),
+        ("m : component absent port map (p, o);".to_owned(), 128, 100, false),
+        (instance.to_owned(), 1, 100, false),
+        (instance.to_owned(), 128, 2, false),
+        (format!("b : block begin {instance} end block;"), 128, 2, false),
+        (format!("g : if true generate {instance} end generate;"), 128, 2, false),
+        (format!("g : for i in 1 to 9 generate {instance} end generate;"), 128, 4, false),
+        (format!("g : for i in 1 to 9 generate {instance} end generate;"), 128, 8, false),
+        // Not missing: elaborated, not generated, and bound to nothing.
+        (instance.to_owned(), 128, 100, true),
+        (format!("g : if false generate {instance} end generate;"), 128, 100, true),
+        ("m : component cell port map (p, o);".to_owned(), 128, 100, true),
+    ];
+    let foreign = "entity other is end;\narchitecture c of other is\n\
+                   attribute foreign of c : architecture is \"lib m\";\nbegin end;\n";
+    // What a source can have, and whether each part of the design is seen then.
+    let contents = [
+        ("", false),
+        (foreign, true),
+        (
+            "entity other is end;\narchitecture c of other is\nattribute foreign : string;\n\
+             attribute foreign of c : architecture is \"lib m\";\nbegin end;\n",
+            false,
+        ),
+        (
+            "entity other is end;\narchitecture c of other is\n\
+             attribute foreign of all : architecture is \"lib m\";\nbegin end;\n",
+            false,
+        ),
+        (
+            "package other is\nalias far is << signal .top.apart : bit >>;\nend;\n",
+            true,
+        ),
+    ];
+    for (statement, max_depth, max_instances, complete) in &ways {
+        for (content, all) in contents {
+            for library in ["work", "elsewhere"] {
+                let text = format!(
+                    "package p is\nsignal common : bit;\nfunction given return integer;\n\
+                     attribute foreign of given : function is \"lib given\";\nend;\n\
+                     entity model is port (p : in bit; o : out bit); end;\n\
+                     architecture rtl of model is begin end;\n\
+                     entity ranged is generic (k : positive); port (p : in bit; o : out bit); end;\n\
+                     architecture rtl of ranged is begin\n\
+                     g : if k = 3 generate {instance} end generate;\nend;\n\
+                     use work.p.all;\n\
+                     entity mid is port (p : in bit; o : out bit); end;\n\
+                     architecture rtl of mid is\n\
+                     component cell is port (p : in bit; o : out bit); end component;\n\
+                     begin\n{statement}\nend;\n\
+                     entity top is port (a : in bit); end;\n\
+                     architecture rtl of top is signal apart, near, out_of : bit; begin\n\
+                     apart <= a;\nwork.p.common <= a;\nnear <= a;\n\
+                     m : entity work.mid port map (near, out_of);\nend;\n"
+                );
+                let s = session(&[("t.vhd", "work", &text), ("u.vhd", library, content)]);
+                let mut req = ElabRequest::new("work", "top");
+                (req.max_depth, req.max_instances) = (*max_depth, *max_instances);
+                let report = s.word(&req, WordLimits::default()).unwrap();
+                check_report(&report);
+                let units = report.design.units.iter();
+                let missing = units.filter(|d| is_incomplete(&d.unit)).count();
+                assert_eq!(missing == 0, *complete, "{statement}");
+                let top = report.units.last().unwrap();
+                let items = top.items.len();
+                let expected = match (complete, all) {
+                    (true, _) => 3,
+                    (false, true) => 0,
+                    (false, false) => 1,
+                };
+                assert_eq!(items, expected, "{statement}\nwith {library}:\n{content}");
+            }
+        }
+    }
 }
 
 /// Long expressions, many conditions and wide targets are lowered and

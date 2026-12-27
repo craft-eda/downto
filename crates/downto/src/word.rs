@@ -8,14 +8,15 @@
 //! every simulation cycle, and refuses with a reason each process for which
 //! it has none (WS-2, WS-12).
 //!
-//! It reads the design alone, and of the texts only whether one can have an
-//! external name. This version lowers concurrent signal
+//! It reads the design alone, and of the sources only what a part that the
+//! design does not have could hold. This version lowers concurrent signal
 //! assignments that assign their target on every path.
 mod activity;
 mod expr;
 mod lower;
 mod model;
 mod names;
+mod sources;
 
 pub use model::*;
 pub(crate) use names::shown;
@@ -25,6 +26,7 @@ use crate::db::{Db, Project};
 use crate::design::{Design, DesignReport, DesignUnit, SourceSpan};
 use crate::elab::ElabRequest;
 use activity::Observed;
+use sources::Sources;
 use std::sync::Arc;
 
 /// The name of the format the dumps begin with.
@@ -63,12 +65,7 @@ pub(crate) fn report(
         design,
         mut diagnostics,
     } = crate::design::report(db, project, req)?;
-    let external = || {
-        let files = project.files(db);
-        files.iter().any(|f| f.text(db).contains("<<"))
-    };
-    let blank = design.units.iter().all(|d| d.unit.unknowns.is_empty());
-    let units = units(&design, !blank && external(), limits);
+    let units = units(&design, Sources::new(db, project, &design), limits);
     diagnostics.extend(warnings(&design, &units));
     crate::design::sort(&mut diagnostics);
     Ok(WordReport {
@@ -78,10 +75,9 @@ pub(crate) fn report(
     })
 }
 
-/// The words of each unit of `design`. `external` says whether the sources can
-/// have an external name (LRM 8.7), which begins with `<<`.
-fn units(design: &Design, external: bool, limits: WordLimits) -> Vec<WordUnit> {
-    let observed = Observed::new(design, external);
+/// The words of each unit of `design`.
+fn units(design: &Design, sources: Sources, limits: WordLimits) -> Vec<WordUnit> {
+    let observed = Observed::new(design, sources);
     let outside = outside(design);
     let units = design.units.iter().zip(outside).enumerate();
     units
