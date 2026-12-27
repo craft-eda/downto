@@ -216,7 +216,8 @@ fn outline(
     // named through one: its code sees the declarations of that instance.
     let within = match &of {
         Uninstantiated::Subprogram(k) | Uninstantiated::Package(Container::Decl(k)) => {
-            k.instance.as_ref().map(|i| i.container.clone())
+            let named = k.instance.as_ref().map(|i| i.container.clone());
+            named.map(|c| declaring(db, project, &k.uninstantiated(), c, outer.as_ref()))
         }
         Uninstantiated::Package(Container::Unit(_)) => None,
     };
@@ -272,6 +273,40 @@ fn outline(
         recursive: false,
     };
     Some((out, mapped))
+}
+
+/// The instance that the uninstantiated `k` is seen through, for one written
+/// in the instance `outer` that typing sees through `named`. Typing does not
+/// relate the body of a package to its declaration: a package declared there
+/// and named in the body is then seen through an instance further out, whose
+/// package does not declare it, and not through the one of the body (LRM 4.9).
+fn declaring(
+    db: &dyn Db,
+    project: Project,
+    k: &DeclKey,
+    named: Container,
+    outer: Option<&Container>,
+) -> Container {
+    // How deep the package of an instance is that has `k` in it, or 0.
+    let depth = |c: &Container| {
+        let types = ty::instance_types(db, project, c.clone());
+        (types.of.as_ref())
+            .and_then(|of| shape(db, project, c, of))
+            .filter(|s| s.inside(k))
+            .map_or(0, |s| s.inst.depth)
+    };
+    let mut at = outer;
+    let own = if at.is_some() { depth(&named) } else { 0 };
+    while let Some(c) = at {
+        if depth(c) > own {
+            return c.clone();
+        }
+        at = match c {
+            Container::Decl(k) => k.instance.as_ref().map(|i| &i.container),
+            Container::Unit(_) => None,
+        };
+    }
+    named
 }
 
 fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo> {
@@ -1187,14 +1222,25 @@ impl Ev<'_> {
             .shape
             .as_ref()
             .is_some_and(|s| s.prefix.is_empty() && s.subprogram.is_none());
-        match info
-            .within
-            .as_ref()
-            .or(info.outer.as_ref().filter(|_| !library))
-        {
+        match &info.within {
             Some(o) => self.scope_id(o).unwrap_or(0),
-            None => 0,
+            None if library => 0,
+            None => self.outer_scope(info),
         }
+    }
+
+    /// The id of the instance that has the instantiation of `info`, or 0.
+    pub(super) fn outer_scope(&mut self, info: &InstanceInfo) -> u32 {
+        if let Some(o) = &info.outer {
+            return self.scope_id(o).unwrap_or(0);
+        }
+        // The body of a subprogram of an instance names those it declares as
+        // the uninstantiated package does.
+        let Some(Container::Decl(k)) = info.shape.as_ref().map(|s| &s.inst.container) else {
+            return 0;
+        };
+        let holder = (self.env.as_ref()).and_then(|e| e.holder(k.arena)).cloned();
+        holder.and_then(|c| self.scope_id(&c)).unwrap_or(0)
     }
 
     /// `c` as the current instance sees it: an interface package of the
@@ -1524,10 +1570,7 @@ impl Ev<'_> {
             match ty::instance_types(self.db, self.project, sc.site.clone()).actual(k) {
                 Some(ty::Actual::Type(a)) => {
                     let base = a.base.clone();
-                    let outer = match &sc.info.outer {
-                        Some(o) => self.scope_id(o).unwrap_or(0),
-                        None => 0,
-                    };
+                    let outer = self.outer_scope(&sc.info);
                     let saved = std::mem::replace(&mut self.inst.cur, outer);
                     let r = self.info(&base);
                     self.inst.cur = saved;
@@ -1658,10 +1701,7 @@ impl Ev<'_> {
             if sc.elab.as_ref().is_some_and(|p| !p.runs(self.db, &a)) {
                 return Err(Stop::NotStatic(Why::Instance));
             }
-            let outer = match &sc.info.outer {
-                Some(o) => self.scope_id(o).unwrap_or(0),
-                None => 0,
-            };
+            let outer = self.outer_scope(&sc.info);
             let saved = std::mem::replace(&mut self.inst.cur, outer);
             let t = self.target(&a);
             self.inst.cur = saved;
@@ -1744,10 +1784,7 @@ impl Ev<'_> {
         // The operation is that of the type named where the instantiation
         // is.
         let outer = match self.scoped(key).and_then(|(s, _)| self.inst.get(s)) {
-            Some(sc) => match sc.info.outer.clone() {
-                Some(o) => self.scope_id(&o).unwrap_or(0),
-                None => 0,
-            },
+            Some(sc) => self.outer_scope(&sc.info),
             None => 0,
         };
         let saved = std::mem::replace(&mut self.inst.cur, outer);

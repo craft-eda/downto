@@ -1043,6 +1043,7 @@ impl Ev<'_> {
         ev.inst.root = root;
         ev.inst.cur = root;
         ev.give_enclosing();
+        ev.elaborate_around();
         for (d, v) in &info.values {
             if !matches!(open_stop(v), Some(w) if w != Why::Limit) {
                 ev.set_own(*d, v.clone());
@@ -1230,6 +1231,7 @@ fn instance_part(
     ev.inst.root = root;
     ev.inst.cur = root;
     ev.give_enclosing();
+    ev.elaborate_around();
     let mut parts = Vec::new();
     let many = super::held::instance_left(db, project, seen).many;
     for i in 0..n {
@@ -1333,6 +1335,22 @@ impl Ev<'_> {
                 .is_some_and(|k| shape.inside(&k))
             {
                 self.conditional[i] = None;
+            }
+        }
+    }
+
+    /// [`Self::elaborate_inside`] for the instances around the root one: each
+    /// is elaborated in the same block or call, up to the one in it.
+    fn elaborate_around(&mut self) {
+        let mut at = self.inst.root;
+        while let Some(s) = self.inst.get(at)
+            && s.parent < at
+        {
+            at = s.parent;
+            if let Some(s) = self.inst.get(at)
+                && let Some(shape) = s.shape()
+            {
+                self.elaborate_inside(shape);
             }
         }
     }
