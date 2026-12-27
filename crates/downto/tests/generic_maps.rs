@@ -197,10 +197,10 @@ impl Source {
         for _ in 0..3 {
             self.instance(&mut text, "  ", &mut scope);
         }
-        for i in 0..scope.outer.len() {
-            let (o, name) = (scope.outer[i].clone(), self.fresh("lc"));
+        for o in &scope.outer {
+            let name = self.fresh("lc");
             let _ = writeln!(text, "  constant {name} : integer := {}.c;", o.name);
-            let v = self.c(&o);
+            let v = self.c(o);
             self.want.push((format!("v{name}"), v));
         }
         self.units.push(text + "end package;\n");
@@ -276,9 +276,8 @@ impl Source {
         for _ in 0..n {
             self.instance(out, pad, scope);
         }
-        for i in 0..scope.outer.len() {
-            let o = scope.outer[i].clone();
-            let v = self.c(&o);
+        for o in &scope.outer {
+            let v = self.c(o);
             self.read(out, pad, &format!("{}.c", o.name), v);
             let g = &self.generics[o.g];
             let mut users = Vec::new();
@@ -295,10 +294,9 @@ impl Source {
                 self.read(out, pad, &format!("{name}.c"), v);
             }
         }
-        for i in 0..scope.inner.len() {
-            let j = scope.inner[i].clone();
-            let o = scope.outer[j.of].clone();
-            let v = self.inner_c(&o, j.m);
+        for j in &scope.inner {
+            let o = &scope.outer[j.of];
+            let v = self.inner_c(o, j.m);
             self.read(out, pad, &format!("{}.c", j.name), v);
             let u = self.fresh("w");
             let maps = [
@@ -308,7 +306,7 @@ impl Source {
             ];
             let map = &maps[self.r.below(3)];
             let _ = writeln!(out, "{pad}package {u} is new work.u{} generic map ({map});", o.g);
-            let all = 1000 * self.c(&o) + 10 * v + self.inner_c(&o, 2);
+            let all = 1000 * self.c(o) + 10 * v + self.inner_c(o, 2);
             self.read(out, pad, &format!("{u}.c"), all);
             // A generic package here, with an interface package for it.
             let (t, u) = (self.fresh("t"), self.fresh("w"));
