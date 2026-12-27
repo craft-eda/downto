@@ -15,7 +15,7 @@ The model already has part of the forms: an access type with its designated subt
 ## What the language says
 
 - **Creation.** An object of a protected type is created by elaborating the declarations of the body in order, so each object has its own instance of every variable there (LRM 14.4.2.5). Elaborating the body alone creates nothing (LRM 14.4.2.3).
-- **Where.** A shared variable is of a protected type, and stands in an entity, architecture, block, generate statement or a package outside processes, subprograms and protected type bodies. A variable of a process, subprogram or protected type body can be of a protected type too, but not of the one whose body it is in (LRM 6.4.2.4). No array or record holds a protected object (LRM 5.3.1), and no generic type denotes a protected type (LRM 6.4.2.4, note 6).
+- **Where.** A shared variable is of a protected type, and stands in an entity, architecture, block, generate statement or a package outside processes, subprograms and protected type bodies. A variable of a process, subprogram or protected type body can be of a protected type too, but not of the one whose body it is in (LRM 6.4.2.4). The body of a protected type can declare further protected types (LRM 5.6.3). No array or record holds a protected object (LRM 5.3.1), and no generic type denotes a protected type (LRM 6.4.2.4, note 6).
 - **Use.** A protected object has no value to assign (LRM 10.6.2.1). It is named before a method (LRM 8.3) or passed to a parameter of mode `inout`, by reference (LRM 4.2.2.2).
 - **Exclusion.** A call of a method waits until it alone has the object that stands before the method, and gives it back when the body is done (LRM 4.3, 14.6). Nothing that runs in a method can execute a wait statement (LRM 10.2).
 - **Access values.** Only variables have an access type (LRM 5.4.1). Constants, signals, generics, ports, attributes and the elements of files have none, nor an element of one (LRM 5.5.1, 6.4.2.2, 6.4.2.3, 6.5.2, 6.7), and neither have the parameters and results of a method (LRM 5.6.2). Such a parameter is passed by copy (LRM 4.2.2.2), so both copies designate one object.
@@ -39,13 +39,17 @@ Alternatives:
 - Copy the variables for each object, and with them each method, as a method would name the variables of one object. Two objects of one type double the text. A parameter of a protected type can be any object, so its methods would still need the general form. Two types whose bodies hold objects of each other would have no end.
 - One entry for each protected type and place that elaborates it, which says what each object of the type has.
 
-Decision: the second. The entry of a type leads to its state, so an object, a parameter and a private variable find it in the same way. The place counts for the reason it does for callees (0066): a type in a generate statement can read the parameter of its block, and one in a subprogram what the call gives. The initial value of a private variable is a value where it is the same for all objects, and otherwise an expression, evaluated when an object is created.
+Decision: the second. The entry of a type leads to its state, so an object, a parameter and a private variable find it in the same way. The place counts for the reason it does for callees (0066): a type in a generate statement can read the parameter of its block, and one in a subprogram what the call gives. A type that the body of another declares has the state of that one as its place, and its methods can name the variables and subprograms there. What such a name means is the object of the state that declares it, which is the caller's own or one around it, as a nested subprogram reaches the variables of those around it. To take the caller's object always would give a method of the inner type the wrong one.
+
+Two types can have private variables of each other. The table is finite, but no object of either is ever completely created (LRM 14.4.2.5), so DS-15 warns a consumer that reserves storage. The initial value of a private variable is a value where it is the same for all objects, and otherwise an expression, evaluated when an object is created.
 
 ## Which object it is
 
 A consumer must be able to tell that two calls work on one object. An object declared in the unit or in a protected type body has an entry in `objects`, and one of a library package has one in `globals`, whose path is the same in every unit. What the entry stands for follows from where it is declared: once for each instance of the unit, for each call of a callee, for each object that has the state. A parameter stands for the object of its argument.
 
 A generic package gives a unit names for the declarations of an instance made elsewhere (LRM 6.5.5). Where the generic names that instance, a shared variable reached through it is the one of the instance. Where it gives only the uninstantiated package with its generics (DS-4), nothing says which instance it was, and two units could name one object without a consumer noticing. Alternatives: a name that hides this, a new form for objects of the design entity around the unit, or an unknown. Decision: the unknown, until the slice that adds that form for callees too (D4b). No design of the corpus has one.
+
+A method can also be reached by a name that shows no object: an alias of the subprogram (LRM 6.6.3), or a generic subprogram with a method as its actual (LRM 6.5.4). The object is then in the declaration of the alias or in the generic map. The entry of a generic subprogram has a declaration only (DS-4), which is the same for `a.step` and `b.step`, so two instances could share a unit that has lost the object. Alternatives: the object in the call and in the entry of the generic, which can be one of another unit and must tell units apart; or an unknown. Decision: the unknown, which keeps the units apart by DS-2. The form for objects around the unit (D4b) would serve the generic as well.
 
 ## Access values
 
@@ -69,7 +73,7 @@ Decision: the third. A subtype with static ranges is complete in the table and t
 
 ## Version
 
-The version of the format becomes 6. By the rule of DS-1 a member or variant that is added or changed raises it, and this record adds the table `states` and the place `state`, gives the variant `protected` a member, and changes `allocate`. That access types, `null` and dereferences become known does not raise it, as version 5 has their forms. All new forms arrive with the first slice that needs one (D4d), so consumers adapt once; what the next slice fills is unknown until then.
+The version of the format becomes 6. By the rule of DS-1 a member or variant that is added or changed raises it, and this record adds the table `states` and the place `state`, of subprograms and of states, gives the variant `protected` a member, and changes `allocate`. That access types, `null` and dereferences become known does not raise it, as version 5 has their forms. All new forms arrive with the first slice that needs one (D4d), so consumers adapt once; what the next slice fills is unknown until then.
 
 ## Consequences
 
@@ -85,6 +89,7 @@ The version of the format becomes 6. By the rule of DS-1 a member or variant tha
 
 - Which object an access value designates, how many an allocator creates and whether a name reaches one that was deallocated. The design does not claim to know, so these have no entry.
 - A method that is an instance of a generic subprogram (LRM 4.4, 5.6.2), and a method of a package instance that a design entity around the unit declares (D4b).
+- A call of a method by an alias of the subprogram, and what a generic subprogram denotes whose actual or default is a method, with the calls of it.
 - A shared variable that an external name denotes, until the slice of external names.
 - What an error leaves open: a protected type without a body, or a private variable without a subtype. The reason is that error.
 
@@ -103,7 +108,7 @@ These are readings, applied as stated until the owner decides otherwise.
    - (b) As members of a parameter that the tool adds: `self.held := (self.held + by)`.
    - (b) saves a consumer that emits functions one rewriting step. It gives methods a parameter their signature lacks. Recommendation: (a), the rule consumers have for the variables of a process.
 2. **How often are the private variables listed?**
-   - (a) Once for each type and place.
+   - (a) Once for each type and place, where a place can be the state of another type.
    - (b) Once for each object, with methods of its own.
    - (b) lets a consumer give each variable storage without looking at the type, and prints every method again for every object. It has no end for types that hold each other. Recommendation: (a).
 3. **One new version or two?**
@@ -118,10 +123,11 @@ These are readings, applied as stated until the owner decides otherwise.
    - (a) On the allocator: `new type 5 (1 to n)`.
    - (b) In objects that are assigned before the statement.
    - (b) keeps every range in the table of subtypes, and evaluates it in another order, or where the source does not. Recommendation: (a).
-6. **A shared variable reached through a generic package whose instance the format does not name.**
+6. **A shared variable reached through a generic package whose instance the format does not name, and a method reached by an alias or a generic subprogram.**
    - (a) Unknown, with a DT0600.
-   - (b) A name through the generic, as signals have now, without a word on which object it is.
-   - (b) shows more and lets a consumer take one object for two. Recommendation: (a), and the form for objects around the unit in D4b.
+   - (b) What the source names, as for signals now, without a word on which object it is.
+   - (c) The object in the call, and in the entry of the generic subprogram as part of what tells units apart.
+   - (b) shows more and lets a consumer take one object for two. (c) needs a form for objects of the design entity around the unit. Recommendation: (a), and (c) with that form in D4b.
 7. **Does the design say which processes no hardware follows from?**
    - (a) No. A consumer looks for the forms it does not support.
    - (b) A mark on each process that uses access values, files or shared variables.

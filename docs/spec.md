@@ -530,7 +530,7 @@ Each unit names its library, entity and architecture, and the places of both dec
 
 ## DS-3 • Types and values
 
-A unit has a table of the subtypes it uses, each after the subtypes it is made of, and equal subtypes are one entry. An entry gives:
+A unit has a table of the subtypes it uses, each after the subtypes it is made of but for the one an access type designates, which can come later (DS-16), and equal subtypes are one entry. An entry gives:
 
 - **Base type:** its declaration. Two types are the same type when their declarations are (LRM 6.2).
 - **Mark:** the declaration of the type or subtype, where a type mark alone denotes the subtype (LRM 6.3).
@@ -550,7 +550,7 @@ The types of a signature are entries of the table, before the one that has it. A
 
 Bounds keep the direction and values the source gives them. A null range stays as written. A bound that is not known before the design runs, as in a subprogram whose local range reads a variable, is an expression, and a range can be the attribute RANGE of a prefix (LRM 16.2). An index range is static, dynamic in this sense, unknown, or open. The subtypes that are open are those of no object, such as the one an access type designates (LRM 5.3.2.2, 5.4.1), and those of three kinds of object that take their index range from a value or an argument, where that has one only when the design runs: a constant of a process or subprogram, a parameter of a callee, and the result of a function. In a callee, what is declared with the range of such a parameter has expressions as bounds, also in the elements of an array or record.
 
-A subtype means the same wherever the unit names it. Its range is evaluated once, when the declaration that has it is elaborated (LRM 14.4.2.4, 14.4.2.6), and so is that of an alias (LRM 6.6.2), whatever the body assigns afterwards. The bounds of an entry therefore read only what cannot change after that: constants, parameters of class constant, index ranges of objects, and the *bounds* of a callee (DS-10). A bound is an object with the value that an expression has at the declaration, such as one that reads a variable or a signal or calls a function.
+A subtype means the same wherever the unit names it. Its range is evaluated once, when the declaration that has it is elaborated (LRM 14.4.2.4, 14.4.2.6), and so is that of an alias (LRM 6.6.2), whatever the body assigns afterwards. The bounds of an entry therefore read only what cannot change after that: constants, parameters of class constant, index ranges of objects, and the *bounds* of a callee (DS-10) or of a state (DS-15). A bound is an object with the value that an expression has at the declaration, such as one that reads a variable or a signal or calls a function.
 
 A value is an integer, the position number of an enumeration or physical value, a binary64 number, an array with its index ranges and its elements from the left bounds on, a record with the values of its elements in order, or the null access value (LRM 5.4.1). Integers have 64 bits. The JSON forms are those of DS-1.
 
@@ -644,9 +644,9 @@ The limits of elaboration on depth and instances apply. A unit lists what 65,536
 
 Status of DS-15 and DS-16: proposed in [0070](decisions/0070-protected-objects-and-access-values-of-the-design.md), planned as slices D4c to D4f, and not approved for implementation. They describe the finished forms. New ones among them are those of version 6 of the format; DS-1 and DS-12 state what the tool prints now.
 
-A protected type (LRM 5.6) has a *state*: what its body declares outside its subprograms. A unit lists the states of the protected types it uses in the table `states`, in the order of first use, one for each type and each place that elaborates its declaration: a block, a process, a callee, or none for a type of a library package (DS-10). An entry names the declaration of the type, that place as `within`, and its `locals`: the variables, constants and files the body declares, those of its packages and package instances included, in the order of their elaboration. They are all there, whether or not anything names them. The entry of the type in `types` has the kind `protected` with its state.
+A protected type (LRM 5.6) has a *state*: what its body declares outside its subprograms. A unit lists the states of the protected types it uses in the table `states`, in the order of first use, one for each type and each place that elaborates its declaration: a block, a process, a callee, another state, or none for a type of a library package (DS-10). The place is a state for a type that a protected type body declares outside its subprograms, in a package there too (LRM 5.6.3). An entry names the declaration of the type, that place as `within`, and its `locals`: the variables, constants and files the body declares, those of its packages and package instances included, in the order of their elaboration. They are all there, whether or not anything names them. The entry of the type in `types` has the kind `protected` with its state.
 
-The entry of a state says what each object of the type has. Creating an object elaborates the declarations of the body in order, so every object has its own instance of each of the locals (LRM 14.4.2.5). A local that is itself of a protected type has a state in turn, and two types can hold objects of each other. The locals are objects as DS-5 has them. The initial value of one is a value where it is the same for all objects of the type, and otherwise an expression, evaluated each time an object is created. A *bound* (DS-3) can stand among them.
+The entry of a state says what each object of the type has. Creating an object elaborates the declarations of the body in order, so every object has its own instance of each of the locals (LRM 14.4.2.5). A local that is itself of a protected type has a state in turn. The locals of two states can be of each other's type (LRM 6.4.2.4). Both states are then in the table, each once, but creating an object of either type never ends, as each needs one of the other (LRM 14.4.2.5). A consumer that reserves storage by following the locals has to stop at a state it is within. The locals are objects as DS-5 has them. The initial value of one is a value where it is the same for all objects of the type, and otherwise an expression, evaluated each time an object is created. A *bound* (DS-3) can stand among them.
 
 A protected object is a variable, shared or not, or a parameter (LRM 6.4.2.4, 4.2.2.2). It has no initial value. It is one object wherever it is named by one entry in one elaboration of what declares it:
 
@@ -656,9 +656,11 @@ A protected object is a variable, shared or not, or a parameter (LRM 6.4.2.4, 4.
 - a shared variable of a library package, once for the design, as a global with the same name in every unit (DS-3, DS-5);
 - a parameter, for the object of its argument: that is passed by reference (LRM 4.2.2.2), so nothing is copied. Which object it is, is no part of the call shape.
 
-A shared variable that a unit names through a generic package is that of the package instance the generic denotes (DS-4). An alias of a protected object is the object.
+A shared variable that a unit names through a generic package is that of the package instance the generic denotes (DS-4). An alias of a protected object, accepted unless `--strict` is given (DT0914), is that object.
 
-A method is a callee (DS-10). It has the state as its place, and so does every other subprogram of the body, which has the body in its path as in a package (DS-3). A subprogram declared in a method has the method as its place. The name of a local of the state in one of these is an object, that of the protected object the call works on. No parameter stands for this object: the call has it as `object`, and parameters and arguments are those of the declaration. A call without an `object` whose callee has a state as its place works on the object of the caller, or on the one that is being created where it is in an initial value of the state. A method is called by a statement or in an expression (LRM 9.3.4, 10.7).
+A method is a callee (DS-10). It has the state as its place, and so does every other subprogram of the body, which has the body in its path as in a package (DS-3). A subprogram declared in a method has the method as its place. A call with an `object` works on that object. No parameter stands for it, and parameters and arguments are those of the declaration.
+
+In what a body declares, the name of a local of a state, and a call without an `object` whose callee has a state as its place, mean the object of *that* state. It is the object the caller works on, or the one being created where the name is in an initial value of the state. Where the state of that object has another state as its place, it can also be one around it: the object of the outer state in whose creation or call the inner object was declared, and so on outwards. If the body of `outer` declares a variable `held`, a procedure `bump` and a protected type `inner`, then `held` and `bump` in a method of `inner` are those of the `outer` object that holds the `inner` one. A name whose prefix is the protected type itself, as `counter.step(1)` in the body of `counter` (LRM 8.3), has no object as its prefix, so it is such a call without an `object`. A method is called by a statement or in an expression (LRM 9.3.4, 10.7).
 
 A consumer can rely on this: a call with an `object` has that object to itself from before its local declarations are elaborated until its body is done (LRM 4.3, 14.6), and nothing it executes is a wait statement (LRM 10.2). The order in which processes call methods of one object in one simulation cycle is not defined (LRM 6.4.2.4), and the design states none.
 
@@ -680,6 +682,8 @@ subprogram 1: procedure work.counters.step_twice[work.counters.counter]
   parameter c : variable inout type 2
   call c.subprogram 0(1)
   call c.subprogram 0(2)
+subprogram 2: impure function work.counters.counter.get[return std.standard.integer] return type 1 in state 0
+  return value held
 ```
 
 The JSON of the type, the state, the first call and the head of its callee:
@@ -691,13 +695,15 @@ The JSON of the type, the state, the first call and the head of its callee:
 {"declaration":4,"within":{"state":0},"kind":"procedure"
 ```
 
-The state of a type is unknown where an error leaves the type without a body (LRM 5.6.1). These stay unknown with a DT0600: the callee of a method that is an instance of a generic subprogram (LRM 4.4, 5.6.2), or that belongs to a package instance a design entity around the unit declares; a shared variable of such an instance where the generic gives only the uninstantiated package (DS-4), as nothing says which object it is; and a shared variable that an external name denotes (LRM 8.7).
+The state of a type is unknown where an error leaves the type without a body (LRM 5.6.1). These stay unknown with a DT0600: the callee of a method that is an instance of a generic subprogram (LRM 4.4, 5.6.2), or that belongs to a package instance a design entity around the unit declares; a shared variable of such an instance where the generic gives only the uninstantiated package (DS-4), as nothing says which object it is; a call of a method by an alias of the subprogram, as `alias inc is a.step [integer]` (LRM 6.6.3), as it does not name the object; what a generic subprogram denotes whose actual or default is a method of an object, as `act => a.step` (LRM 6.5.4, 6.5.7.2), and each call of it, as the entry of the generic (DS-4) has a declaration only, so an instance with such a generic has a unit of its own (DS-2); and a shared variable that an external name denotes (LRM 8.7).
 
 ## DS-16 • Access types and values
 
 An access type is an entry of `types` with the subtype it designates (LRM 5.4.1). That one can stand later in the table, because the object can hold an access value of the same type (LRM 5.4.2). A constraint on an access type is that of the designated subtype. An access value belongs to such a subtype if it is null or its object has the index ranges of the constraint (LRM 5.3.2.2, 5.4.1). This is a check, and no conversion stands around an access value.
 
 What can have an access type is a variable of a process, subprogram or protected type body, a parameter of class variable, the result of an impure function, an object an access value designates, and an element of one of these (LRM 4.2.1, 5.4.1). A signal, port, generic, constant, shared variable, attribute, or parameter or result of a method never has (LRM 5.6.2, 6.4.2.2 to 6.4.2.4, 6.5.2, 6.7). A variable without an explicit initial value starts as null (LRM 6.4.2.4). A parameter of an access type is passed by copy, in and out as its mode says (LRM 4.2.2.2).
+
+An alias of a variable of an access type, accepted unless `--strict` is given (DT0914), is that variable.
 
 Access values are opaque. The only one the design writes out is `null`, and a consumer chooses how to represent the others. The operations are:
 
