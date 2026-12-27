@@ -1855,18 +1855,18 @@ impl<'a> Ev<'a> {
             prefix,
             designator: Some(d),
             ..
-        } = self.expr(at)
+        } = self.cx.src.expr(at)
         {
             if d.as_str() != "element"
                 && matches!(
-                    self.expr(prefix),
+                    self.cx.src.expr(*prefix),
                     Expr::Attribute { designator: Some(p), .. }
                         if SubtypeOf::named(p.as_str()).is_some()
                 )
             {
                 return Err(Stop::NotStatic(Why::Typing));
             }
-            at = prefix;
+            at = *prefix;
         }
         self.mark(e)
     }
