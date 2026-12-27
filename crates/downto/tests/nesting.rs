@@ -395,3 +395,55 @@ fn the_limit_on_nested_package_instances_is_an_option() {
     let codes: Vec<&str> = found(&text, Some(8)).iter().map(|d| d.0).collect();
     assert_eq!(codes, ["DT0600"]);
 }
+
+/// A chain of `n` constants whose second names `bad` in `named`, and a package
+/// instance that reads the last.
+fn names_a_failure(bad: &str, named: &str, n: usize) -> String {
+    let mut out = format!(
+        "entity top is generic (g : integer := 2); end entity;
+architecture a of top is
+function fb(b : boolean) return integer is begin if b then return 1; end if; return 0; end function;
+function warn(x : integer) return integer is begin assert x = 0 severity error; return x; end function;
+constant bad : {bad};
+constant c0 : integer := g;
+constant c1 : integer := c0 + {named};
+"
+    );
+    for i in 2..n {
+        let _ = writeln!(out, "constant c{i} : integer := c{} + 1;", i - 1);
+    }
+    out + &format!(
+        "package gp is generic (k : integer); constant z : integer := k + c{};
+package inner is generic (m : integer); end package;
+package ii is new inner generic map (z); end package;
+package u is new gp generic map (k => 2);
+begin end architecture;
+",
+        n - 1
+    )
+}
+
+/// A chain long enough for its declarations to be evaluated ahead reports
+/// what a short one does, whose declarations are evaluated where they are
+/// read: a failure once, and not again for one that is only named.
+#[test]
+fn a_failure_that_a_chain_only_names_is_reported_once() {
+    let bad = [
+        ("integer := warn(5)", ["fb(g = 0 and bad = 1)", "fb(bad = 1)"]),
+        ("integer range 0 to 3 := 5", ["fb(false and bad = 1)", "fb(bad = 1)"]),
+        ("bit_vector(0 to 1) := \"000\"", ["bad'length", "fb(bad = \"01\")"]),
+    ];
+    for (bad, named) in bad {
+        for (read, named) in [(false, named[0]), (true, named[1])] {
+            let of = |n| -> Vec<(&'static str, String)> {
+                let all = found(&names_a_failure(bad, named, n), None);
+                all.into_iter().filter(|d| d.0 != "DT0600").collect()
+            };
+            let short = of(4);
+            assert!(read || short.len() == 1, "{bad} {named}: {short:?}");
+            for n in [8, 9, 10, 12, 40] {
+                assert_eq!(of(n), short, "{bad} {named} {n}");
+            }
+        }
+    }
+}

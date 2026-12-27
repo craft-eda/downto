@@ -54,6 +54,8 @@ pub use store::Effect;
 pub use subtype::{Kind, Num, Sub};
 pub use value::Value;
 
+#[cfg(test)]
+pub(crate) use direct::AHEAD_OFF;
 pub(crate) use direct::{Cx, Ev, arena_names_query, generated_processes_query};
 #[cfg(test)]
 pub(crate) use env::NEVER_GIVE_UP;

@@ -30,6 +30,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod ahead;
+#[cfg(test)]
+pub(crate) use ahead::AHEAD_OFF;
 mod chain;
 mod names;
 
@@ -375,6 +377,8 @@ pub(crate) struct Ev<'a> {
     /// How many declarations of this arena are being evaluated, each read by
     /// the one before it (`direct/ahead.rs`).
     declaring: u32,
+    /// What the declarations evaluated ahead reported, until they are read.
+    ahead: ahead::Ahead,
     /// The design unit whose arenas the evaluator reads one declaration at
     /// a time: that of an instantiation in a subprogram, which the
     /// evaluation of the arena that declares the subprogram may call.
@@ -454,6 +458,7 @@ impl<'a> Ev<'a> {
             library: None,
             journal: Vec::new(),
             declaring: 0,
+            ahead: ahead::Ahead::default(),
             apart: None,
             early: None,
             given: Vec::new(),
@@ -1006,7 +1011,11 @@ impl<'a> Ev<'a> {
         match &mut self.own {
             Own::Done(v) => return v.decls.get(i).cloned().unwrap_or(DeclVal::None),
             Own::Lazy(slots) => match slots.get(i) {
-                Some(Slot::Done(v)) => return v.clone(),
+                Some(Slot::Done(v)) => {
+                    let v = v.clone();
+                    self.read_ahead(d);
+                    return v;
+                }
                 Some(Slot::Shared) => {
                     return self
                         .shared
@@ -1025,6 +1034,7 @@ impl<'a> Ev<'a> {
         let cx = std::mem::replace(&mut self.cx, self.root_cx.clone());
         let scope = std::mem::replace(&mut self.inst.cur, self.inst.root);
         let run = self.run.enter_decl(d);
+        let apart = self.set_apart(d);
         let failures = self.issues.len();
         self.declaring += 1;
         let v = kept(self.compute_decl(d));
@@ -1047,6 +1057,9 @@ impl<'a> Ev<'a> {
         let effects = std::mem::take(&mut self.run.store.io.effects);
         if !effects.is_empty() && !super::deferred(&v) {
             self.effects.push((d, effects.into()));
+        }
+        if let Some(outer) = apart {
+            self.hold_back(d, outer);
         }
         if self.global
             && matches!(v, DeclVal::Subtype(Ok(_)))
