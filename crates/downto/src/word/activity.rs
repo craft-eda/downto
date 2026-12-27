@@ -4,23 +4,54 @@
 //! driver takes the value that it has (LRM 14.7.3.1). An item does not make
 //! its target active in the same cycles as the source, so what drives a
 //! signal has no items where the design can turn its activity into a value.
+//!
+//! What the design does not know is taken to read the activity of all it can
+//! name.
 use super::expr::operands;
 use crate::base::{FastMap, FastSet};
 use crate::design::{
-    Binding, Call, Callee, Connection, Design, ExprId, ExprKind, GlobalId, GlobalOrigin, ObjectId,
-    ObjectKind, Operation, ParameterClass, Port, RegionKind, Segment, StmtKind, SubprogramKind,
-    Unit,
+    Binding, BlackBoxGenericKind, Body, Call, Callee, Connection, Conversion, Design, DesignUnit,
+    ExprId, ExprKind, GenericKind, GlobalId, GlobalOrigin, Init, Known, ObjectId, ObjectKind,
+    Operation, ParameterClass, Port, Reason, RegionKind, Segment, StmtKind, SubprogramKind, Unit,
+    UnknownId,
 };
+
+/// How the design reads the activity of a signal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reader {
+    /// By an attribute of it or of a signal of its net.
+    Known,
+    /// By an attribute of a signal the design does not know.
+    Attribute,
+    /// By something the design does not know.
+    Unknown,
+}
 
 /// The observed signals of a design.
 pub(super) struct Observed {
-    /// By unit, the objects.
+    /// Those that a name observes.
+    known: Reached,
+    /// Those that something unknown can observe.
+    possible: Reached,
+    /// How any signal can be observed, if one can.
+    any: Option<Reader>,
+    /// Whether something unknown can name the signals of packages.
+    packages: bool,
+}
+
+/// A set of signals.
+#[derive(Default)]
+struct Reached {
+    /// By unit, the objects; empty where there is none in any.
     objects: Vec<FastSet<ObjectId>>,
     /// The signals of packages, by their expanded names.
     globals: FastSet<String>,
-    /// Whether the design names the activity of a signal it does not know,
-    /// which can be any.
-    any: bool,
+}
+
+impl Reached {
+    fn object(&self, unit: usize, o: ObjectId) -> bool {
+        self.objects.get(unit).is_some_and(|s| s.contains(&o))
+    }
 }
 
 /// Whether the attribute reads the activity of its prefix (LRM 16.2.4).
@@ -152,16 +183,128 @@ fn depends_on_evaluation(unit: &Unit, condition: ExprId, signals: &mut Vec<Root>
     found
 }
 
-/// The signals of each unit that its expressions observe themselves.
-struct Seeds {
-    units: Vec<Vec<Root>>,
-    any: bool,
+/// Whether something in the unit that is not known can read a signal each time
+/// it runs. A subtype, value or generic that elaboration gives once is no such
+/// thing: no signal is active then (LRM 14.7.3.1).
+fn is_blind(d: &DesignUnit) -> bool {
+    let unit = &*d.unit;
+    if unit.unknowns.is_empty() {
+        return false;
+    }
+    let mut once = vec![false; unit.unknowns.len()];
+    for (once, e) in once.iter_mut().zip(&d.explanations) {
+        *once = e.reason == Reason::Unconstrained;
+    }
+    fn mark<T>(once: &mut [bool], k: &Known<T>) {
+        if let Known::Unknown(u) = k {
+            once[u.index()] = true;
+        }
+    }
+    let of = |g: &GenericKind, once: &mut [bool]| match g {
+        GenericKind::Type(k) => mark(once, k),
+        GenericKind::Subprogram(k) => mark(once, k),
+        GenericKind::Package(k) => mark(once, k),
+        GenericKind::Constant(_) => {}
+    };
+    unit.generics.iter().for_each(|g| of(&g.kind, &mut once));
+    for r in &unit.regions {
+        if let RegionKind::Block { generics, .. } = &r.kind {
+            generics.iter().for_each(|g| of(&g.kind, &mut once));
+        }
+    }
+    for i in &unit.instances {
+        if let Binding::BlackBox {
+            generics, ports, ..
+        } = &i.binding
+        {
+            for g in generics {
+                match &g.kind {
+                    BlackBoxGenericKind::Constant { ty, value } => {
+                        mark(&mut once, ty);
+                        mark(&mut once, value);
+                    }
+                    BlackBoxGenericKind::Type(k) => mark(&mut once, k),
+                    BlackBoxGenericKind::Subprogram(k) => mark(&mut once, k),
+                    BlackBoxGenericKind::Package(k) => mark(&mut once, k),
+                }
+            }
+            for p in ports {
+                mark(&mut once, &p.ty);
+                p.default.iter().for_each(|k| mark(&mut once, k));
+            }
+        }
+    }
+    for a in &unit.attributes {
+        mark(&mut once, &a.ty);
+        mark(&mut once, &a.value);
+    }
+    // The declarations of a subprogram are elaborated at each call.
+    let mut each: FastSet<ObjectId> = FastSet::default();
+    for s in &unit.subprograms {
+        each.extend(s.parameters.iter().map(|p| p.object));
+        each.extend(&s.locals);
+    }
+    let objects = (0..).map(ObjectId).zip(&unit.objects);
+    let objects = objects.filter(|(i, _)| !each.contains(i));
+    let objects = objects.map(|(_, o)| (&o.ty, &o.init));
+    for (ty, init) in objects.chain(unit.globals.iter().map(|g| (&g.ty, &g.init))) {
+        mark(&mut once, ty);
+        if let Some(Init::Value(v)) = init {
+            mark(&mut once, v);
+        }
+    }
+    // What stands in place of an expression, statement or callee runs, also
+    // where it is not known because of one of these.
+    let mut runs = |u: &UnknownId| once[u.index()] = false;
+    for e in &unit.exprs {
+        if let ExprKind::Unknown(u) = &e.kind {
+            runs(u);
+        }
+    }
+    for s in &unit.stmts {
+        if let StmtKind::Unknown(u) = &s.kind {
+            runs(u);
+        }
+    }
+    for c in calls(unit) {
+        if let Callee::Unknown(u) = &c.callee {
+            runs(u);
+        }
+    }
+    for s in &unit.subprograms {
+        if let Body::Unknown(u) = &s.body {
+            runs(u);
+        }
+    }
+    for c in unit.instances.iter().flat_map(|i| &i.connections) {
+        for c in &c.conversions {
+            if let Conversion::Function(Callee::Unknown(u)) = c {
+                runs(u);
+            }
+        }
+    }
+    once.contains(&false)
 }
 
-fn seeds(design: &Design) -> Seeds {
-    let mut any = false;
-    let mut units = Vec::with_capacity(design.units.len());
-    for d in &design.units {
+/// The signals of each unit that it observes itself.
+struct Seeds {
+    /// Those that attributes name.
+    known: Vec<Vec<Root>>,
+    /// Those that something unknown can.
+    possible: Vec<Vec<Root>>,
+    any: Option<Reader>,
+    /// Whether some unit has something unknown.
+    blind: bool,
+}
+
+fn seeds(design: &Design, external: bool) -> Seeds {
+    let mut s = Seeds {
+        known: Vec::with_capacity(design.units.len()),
+        possible: vec![Vec::new(); design.units.len()],
+        any: None,
+        blind: false,
+    };
+    for (i, d) in design.units.iter().enumerate() {
         let unit = &*d.unit;
         let mut found = Vec::new();
         for e in &unit.exprs {
@@ -181,11 +324,58 @@ fn seeds(design: &Design) -> Seeds {
                 }
             }
         }
+        // A subprogram outside VHDL can do what it wants with a parameter.
+        for s in &unit.subprograms {
+            if let Body::Foreign(_) = s.body {
+                let signals = s.parameters.iter();
+                let signals = signals.filter(|p| p.class == ParameterClass::Signal);
+                found.extend(signals.map(|p| Root::Object(p.object)));
+            }
+        }
         parameters(unit, &mut found);
-        any |= found.contains(&Root::Unknown);
-        units.push(found);
+        if found.contains(&Root::Unknown) {
+            s.any = Some(Reader::Attribute);
+        }
+        s.known.push(found);
+        if is_blind(d) {
+            s.blind = true;
+            let objects = (0..).map(ObjectId).zip(&unit.objects);
+            let signals = objects.filter(|(_, o)| {
+                matches!(o.kind, ObjectKind::Port { .. } | ObjectKind::Signal { .. })
+            });
+            s.possible[i].extend(signals.map(|(o, _)| Root::Object(o)));
+            // A port with an actual that is not known is of a net of this
+            // unit.
+            for x in &unit.instances {
+                let Binding::Unit { unit: child, .. } = &x.binding else {
+                    continue;
+                };
+                let below = d.children[child.index()].index();
+                let ports = &design.units[below].unit.ports;
+                // Whether all associations of a port are known; none has none.
+                let mut joined = vec![None; ports.len()];
+                for c in &x.connections {
+                    let known = match c.actual {
+                        Some(e) => root(unit, e, true) != Some(Root::Unknown),
+                        None => true,
+                    };
+                    if let Some(joined) = joined.get_mut(c.port as usize) {
+                        *joined = Some(joined.unwrap_or(true) && known);
+                    }
+                }
+                let apart = ports
+                    .iter()
+                    .zip(joined)
+                    .filter(|(_, joined)| *joined != Some(true));
+                s.possible[below].extend(apart.map(|(p, _)| Root::Object(p.object)));
+            }
+        }
     }
-    Seeds { units, any }
+    // An external name reaches every signal (LRM 8.7).
+    if s.any.is_none() && s.blind && external {
+        s.any = Some(Reader::Unknown);
+    }
+    s
 }
 
 /// Add the actuals of the signal parameters in `found`, as a name of such a
@@ -346,17 +536,56 @@ fn after(list: &[(u32, u32)], n: u32) -> impl Iterator<Item = u32> + '_ {
 impl Observed {
     /// Find the observed signals of `design`. A signal is observed with every
     /// signal of its net, and in a unit if it is in one instance of it.
-    pub fn new(design: &Design) -> Self {
-        let seeds = seeds(design);
+    /// `external` says whether the sources can have an external name.
+    pub fn new(design: &Design, external: bool) -> Self {
+        let seeds = seeds(design, external);
         let mut observed = Self {
-            objects: vec![FastSet::default(); design.units.len()],
-            globals: FastSet::default(),
+            known: Reached::default(),
+            possible: Reached::default(),
             any: seeds.any,
+            packages: seeds.blind,
         };
-        if seeds.any || seeds.units.iter().all(Vec::is_empty) {
+        let some = |list: &[Vec<Root>]| list.iter().any(|l| !l.is_empty());
+        if seeds.any.is_some() || !(some(&seeds.known) || seeds.blind) {
             return observed;
         }
         let mut nets = Nets::new(design);
+        observed.known = nets.reached(design, &seeds.known, false);
+        observed.possible = nets.reached(design, &seeds.possible, seeds.blind);
+        observed
+    }
+
+    fn reader(&self, known: bool, possible: impl FnOnce() -> bool) -> Option<Reader> {
+        match known {
+            _ if self.any.is_some() => self.any,
+            true => Some(Reader::Known),
+            false => possible().then_some(Reader::Unknown),
+        }
+    }
+
+    /// How the activity of an object of the unit with this number is read.
+    pub fn object(&self, unit: usize, o: ObjectId) -> Option<Reader> {
+        self.reader(self.known.object(unit, o), || self.possible.object(unit, o))
+    }
+
+    pub fn global(&self, unit: &Unit, g: GlobalId) -> Option<Reader> {
+        let GlobalOrigin::Package(d) = unit.globals[g.index()].origin else {
+            return Some(Reader::Attribute);
+        };
+        let known =
+            !self.known.globals.is_empty() && self.known.globals.contains(&unit.expanded_name(d));
+        self.reader(known, || self.packages)
+    }
+}
+
+impl Nets {
+    /// The signals of the nets of `seeds`, by unit, and with `packages` of
+    /// those of every signal of a package.
+    fn reached(&mut self, design: &Design, seeds: &[Vec<Root>], packages: bool) -> Reached {
+        let mut out = Reached::default();
+        if !packages && seeds.iter().all(Vec::is_empty) {
+            return out;
+        }
         // A class is reached outward if a unit at or below it observes it.
         // From any class that is observed the way goes on inward.
         let mut outward: FastSet<u32> = FastSet::default();
@@ -366,65 +595,49 @@ impl Observed {
         let mut guards: FastMap<u32, Vec<u32>> = FastMap::default();
         for (i, d) in design.units.iter().enumerate() {
             let unit = &*d.unit;
-            for r in &seeds.units[i] {
-                if let Some(n) = nets.node(unit, i, *r) {
-                    todo.push((nets.classes.of(n), true));
+            for r in &seeds[i] {
+                if let Some(n) = self.node(unit, i, *r) {
+                    todo.push((self.classes.of(n), true));
                 }
             }
             for r in &unit.regions {
                 if let RegionKind::Block { guard: Some(g), .. } = &r.kind {
                     let mut signals = Vec::new();
                     depends_on_evaluation(unit, g.condition, &mut signals);
-                    let of = nets.classes.of(nets.first[i] + g.signal.0);
+                    let of = self.classes.of(self.first[i] + g.signal.0);
                     for s in signals {
-                        if let Some(s) = nets.node(unit, i, s) {
-                            let s = nets.classes.of(s);
+                        if let Some(s) = self.node(unit, i, s) {
+                            let s = self.classes.of(s);
                             guards.entry(of).or_default().push(s);
                         }
                     }
                 }
             }
         }
+        if packages {
+            let nodes: Vec<u32> = self.globals.values().copied().collect();
+            todo.extend(nodes.into_iter().map(|n| (self.classes.of(n), true)));
+        }
         while let Some((n, out)) = todo.pop() {
             if out && outward.insert(n) {
-                todo.extend(after(&nets.outward, n).map(|n| (n, true)));
+                todo.extend(after(&self.outward, n).map(|n| (n, true)));
             }
             if inward.insert(n) {
-                todo.extend(after(&nets.inward, n).map(|n| (n, false)));
+                todo.extend(after(&self.inward, n).map(|n| (n, false)));
                 todo.extend(guards.get(&n).into_iter().flatten().map(|n| (*n, true)));
             }
         }
         for (i, d) in design.units.iter().enumerate() {
-            for o in 0..d.unit.objects.len() as u32 {
-                if inward.contains(&nets.classes.of(nets.first[i] + o)) {
-                    observed.objects[i].insert(ObjectId(o));
-                }
+            let objects = (0..d.unit.objects.len() as u32).map(ObjectId);
+            let first = self.first[i];
+            let of = objects.filter(|o| inward.contains(&self.classes.of(first + o.0)));
+            out.objects.push(of.collect());
+        }
+        for (name, n) in &self.globals {
+            if inward.contains(&self.classes.of(*n)) {
+                out.globals.insert(name.clone());
             }
         }
-        for (name, n) in std::mem::take(&mut nets.globals) {
-            if inward.contains(&nets.classes.of(n)) {
-                observed.globals.insert(name);
-            }
-        }
-        observed
-    }
-
-    /// Whether the design can observe the activity of any signal.
-    pub fn is_any(&self) -> bool {
-        self.any
-    }
-
-    pub fn object(&self, unit: usize, o: ObjectId) -> bool {
-        self.any || self.objects[unit].contains(&o)
-    }
-
-    pub fn global(&self, unit: &Unit, g: GlobalId) -> bool {
-        self.any
-            || match unit.globals[g.index()].origin {
-                GlobalOrigin::Package(d) => {
-                    !self.globals.is_empty() && self.globals.contains(&unit.expanded_name(d))
-                }
-                GlobalOrigin::External(_) => true,
-            }
+        out
     }
 }

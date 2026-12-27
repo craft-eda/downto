@@ -423,7 +423,10 @@ WS-1	lit::word
 WS-1	shapes_have_items_or_their_reason_in_every_place
 WS-2	lit::word
 WS-2	items_have_the_values_of_the_source
+WS-2	shapes_have_items_or_their_reason_in_every_place
+WS-2	mutated_fixtures_have_words
 WS-3	items_have_the_values_of_the_source
+WS-3	lit::word
 WS-4	lit::word
 WS-4	words_have_a_json_form
 WS-5	lit::word
@@ -432,6 +435,7 @@ WS-6	items_have_the_values_of_the_source
 WS-12	lit::word
 WS-12	shapes_have_items_or_their_reason_in_every_place
 WS-12	mutated_fixtures_have_words
+WS-12	corpus_tops_have_designs
 WS-13	lit::word
 WS-13	words_have_a_json_form
 WS-14	shapes_have_items_or_their_reason_in_every_place

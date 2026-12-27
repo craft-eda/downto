@@ -5,7 +5,7 @@
 //! its statement and finds the reasons against items for it. Only where there
 //! is none are its expressions copied and its items made, so nothing is left
 //! of a process that is refused.
-use super::activity::{Observed, is_edge};
+use super::activity::{Observed, Reader, is_edge};
 use super::expr::{operands, renamed};
 use super::model::{
     Alternative, Arm, Delay, Driven, Expr, ExprKind, Item, ItemId, ItemKind, Mechanism, Outcome,
@@ -130,6 +130,8 @@ fn classes(types: &[Type]) -> Vec<Class> {
     }
     out
 }
+
+const NOT_STATIC: &str = "a physical or floating-point value is not static";
 
 /// What an assignment that is executed does to the drivers of its target.
 struct Leaf {
@@ -441,6 +443,14 @@ impl<'a> Lower<'a> {
             }
         };
         match self.classes[target.index()] {
+            // Of several values, which one it is depends on a signal (WS-3).
+            Class::Numeric if !matches!(paths.form, Form::Simple) => {
+                let place = paths
+                    .leaves
+                    .first()
+                    .map_or(stmt.span, |l| self.unit.exprs[l.value.index()].span);
+                faults.add(Reason::Type, place, NOT_STATIC);
+            }
             Class::Discrete | Class::Numeric | Class::Access => {}
             Class::Dynamic => later(faults, x.span, "a subtype with a range that is not static"),
             Class::Unknown(u) => faults.unknown(u, x.span),
@@ -876,8 +886,7 @@ impl<'a> Lower<'a> {
             Class::Discrete => {}
             Class::Numeric if fixed => {}
             Class::Numeric => {
-                let message = "a physical or floating-point value is not static";
-                faults.add(Reason::Type, x.span, message);
+                faults.add(Reason::Type, x.span, NOT_STATIC);
             }
             Class::Access => {
                 let message = "an access value, a file or a protected object is read";
@@ -1005,15 +1014,19 @@ impl<'a> Lower<'a> {
         let observed = match n.of {
             Driven::Object(o) => self.observed.object(self.number, o),
             Driven::Global(g) => self.observed.global(self.unit, g),
-            Driven::State(_) => false,
+            Driven::State(_) => None,
         };
-        if observed {
-            let message = match self.observed.is_any() {
-                true => format!(
+        if let Some(reader) = observed {
+            let message = match reader {
+                Reader::Known => format!("the design reads the activity of {}", shown()),
+                Reader::Attribute => format!(
                     "the design reads the activity of a signal it does not know, which can be {}",
                     shown()
                 ),
-                false => format!("the design reads the activity of {}", shown()),
+                Reader::Unknown => format!(
+                    "the design has something it does not know, which can read the activity of {}",
+                    shown()
+                ),
             };
             faults.add(Reason::Activity, span, message);
         }

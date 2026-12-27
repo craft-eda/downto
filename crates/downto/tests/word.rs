@@ -39,13 +39,27 @@ fn words(text: &str) -> WordReport {
 }
 
 /// How many processes have items, and how many are refused by reason.
-pub type Counts = BTreeMap<&'static str, usize>;
+pub type Counts<'a> = BTreeMap<&'a str, usize>;
+
+/// The counts of each corpus top that `cargo xtask word` records, by the
+/// design and the number of the top.
+pub fn recorded(text: &str) -> HashMap<&str, Counts<'_>> {
+    let rows = text.lines().filter(|l| !l.starts_with(['#', ' ']));
+    rows.filter(|l| !l.starts_with("total "))
+        .map(|l| {
+            let (name, counts) = l.split_once(" lowered ").unwrap();
+            let words: Vec<&str> = std::iter::once("items").chain(counts.split(' ')).collect();
+            let pairs = words.chunks(2).map(|p| (p[0], p[1].parse().unwrap()));
+            (name, pairs.filter(|p| p.1 > 0).collect())
+        })
+        .collect()
+}
 
 /// Check that the tables of `report` hold together: every process has items
 /// or a refusal with its warning, every id is of an entry, an expression
 /// stands after those it uses and has a user, and the targets of a process
 /// are in order and have no element in common.
-pub fn check_report(report: &WordReport) -> Counts {
+pub fn check_report(report: &WordReport) -> Counts<'static> {
     let mut counts = Counts::new();
     assert_eq!(report.design.units.len(), report.units.len());
     let warnings: HashSet<(usize, usize, &str)> = (report.diagnostics.iter())
@@ -69,6 +83,15 @@ pub fn check_report(report: &WordReport) -> Counts {
                 e.kind,
                 ExprKind::Design(design::ExprKind::Unknown(_))
             ));
+        }
+        for (i, e) in w.exprs.iter().enumerate() {
+            let fixed = is_fixed(u, &e.kind) || matches!(&e.kind,
+                ExprKind::Design(design::ExprKind::Convert(x)) if is_fixed(u, &w.exprs[x.index()].kind));
+            assert!(fixed || !is_numeric(d, w, e.ty), "expression {i} is numeric: {e:?}");
+        }
+        // What is unknown can read the activity of the signals around it.
+        if has_unknown(u) {
+            assert!(w.items.is_empty(), "items next to something unknown in {}", d.name());
         }
         let mut next = 0;
         let mut refused = 0;
@@ -135,6 +158,44 @@ pub fn check_report(report: &WordReport) -> Counts {
         assert!(used.iter().all(|u| *u), "an expression without a user");
     }
     counts
+}
+
+/// Whether an expression, statement, callee or body of the unit is unknown.
+fn has_unknown(u: &design::Unit) -> bool {
+    let unknown = |c: &design::Call| matches!(c.callee, Callee::Unknown(_));
+    let exprs = u.exprs.iter().any(|e| match &e.kind {
+        design::ExprKind::Unknown(_) => true,
+        design::ExprKind::Call(c) => unknown(c),
+        _ => false,
+    });
+    let stmts = u.stmts.iter().any(|s| match &s.kind {
+        design::StmtKind::Unknown(_) => true,
+        design::StmtKind::Call(c) => unknown(c),
+        _ => false,
+    });
+    let body = |s: &design::Subprogram| matches!(s.body, design::Body::Unknown(_));
+    exprs || stmts || u.subprograms.iter().any(body)
+}
+
+/// Whether the expression is a value or names a constant.
+fn is_fixed(u: &design::Unit, k: &ExprKind) -> bool {
+    let kind = match k {
+        ExprKind::Design(design::ExprKind::Value(_)) => return true,
+        ExprKind::Design(design::ExprKind::Object(o)) => &u.objects[o.index()].kind,
+        ExprKind::Design(design::ExprKind::Global(g)) => &u.globals[g.index()].kind,
+        _ => return false,
+    };
+    matches!(kind, ObjectKind::Constant)
+}
+
+/// Whether the type is physical or floating-point or has such an element.
+fn is_numeric(d: &DesignUnit, w: &WordUnit, t: TypeId) -> bool {
+    match &w.ty(d, t).kind {
+        TypeKind::Physical { .. } | TypeKind::Floating { .. } => true,
+        TypeKind::Array { element, .. } => is_numeric(d, w, *element),
+        TypeKind::Record { fields } => fields.iter().any(|f| is_numeric(d, w, f.ty)),
+        _ => false,
+    }
 }
 
 /// The index range of an array type of one dimension.
@@ -310,12 +371,17 @@ impl Eval<'_> {
             || below.iter().any(|b| self.calls(*b))
     }
 
-    fn is_logic(&self, t: TypeId) -> bool {
+    /// Whether the base type of `t` has this name.
+    fn is_of(&self, t: TypeId, of: &str) -> bool {
         let last = |d: design::DeclarationId| match self.d.unit.declarations[d.index()].path.last() {
-            Some(Segment::Name { name, .. }) => name.as_str() == "std_ulogic",
+            Some(Segment::Name { name, .. }) => name.as_str() == of,
             _ => false,
         };
         matches!(self.w.ty(self.d, t).base, BaseType::Declared(d) if last(d))
+    }
+
+    fn is_logic(&self, t: TypeId) -> bool {
+        self.is_of(t, "std_ulogic")
     }
 
     /// The value of `e`, with as many elements as its subtype has.
@@ -618,7 +684,10 @@ impl Eval<'_> {
                         V::Int(if not { invert(v) } else { v })
                     }
                     (_, n, [_, _]) if of_name(n).is_some() => joined(of_name(n)?, true),
-                    ("numeric_std", n, args) => unsigned(n, args),
+                    ("numeric_std", n, args) => {
+                        let signed = args.iter().any(|a| self.is_of(a.1, "unresolved_signed"));
+                        arithmetic(n, args, signed)
+                    }
                     x => panic!("{x:?}"),
                 }
             }
@@ -627,14 +696,17 @@ impl Eval<'_> {
     }
 }
 
-/// The functions of the arithmetic package for UNSIGNED (LRM 16.8.5): with
-/// a metalogical value, a sum is all `'X'`, a comparison FALSE and a number 0.
-fn unsigned(name: &str, args: &[(V, TypeId)]) -> V {
+/// The functions of the arithmetic package for UNSIGNED and SIGNED (LRM
+/// 16.8.5): with a metalogical value, a sum is all `'X'`, a comparison FALSE
+/// and a number 0.
+fn arithmetic(name: &str, args: &[(V, TypeId)], signed: bool) -> V {
     let number = |v: &V| -> Option<i64> {
         match v {
             V::Int(i) => Some(*i),
-            v => v.ints().into_iter().try_fold(0, |n, b| match b {
+            // The first element of a SIGNED counts negative.
+            v => (v.ints().into_iter().enumerate()).try_fold(0, |n, (i, b)| match b {
                 2 | 6 => Some(2 * n),
+                3 | 7 if signed && i == 0 => Some(-1),
                 3 | 7 => Some(2 * n + 1),
                 _ => None,
             }),
@@ -659,7 +731,14 @@ fn unsigned(name: &str, args: &[(V, TypeId)]) -> V {
         ("=", [a, b]) => bool(a.zip(*b).is_some_and(|(a, b)| a == b)),
         ("<", [a, b]) => bool(a.zip(*b).is_some_and(|(a, b)| a < b)),
         ("to_integer", [a]) => V::Int(a.unwrap_or(0)),
-        ("to_unsigned", [Some(a), Some(n)]) => bits(*a, *n as usize),
+        ("to_unsigned" | "to_signed", [Some(a), Some(n)]) => bits(*a, *n as usize),
+        // The sign stays and the elements after it are cut or filled with it.
+        ("resize", [_, Some(n)]) if signed => {
+            let (v, n) = (args[0].0.ints(), *n as usize);
+            let kept = v.len().min(n) - 1;
+            let sign = std::iter::repeat_n(v[0], n - kept);
+            from_ints(sign.chain(v.iter().copied().skip(v.len() - kept)))
+        }
         ("resize", [_, Some(n)]) => {
             let v = args[0].0.ints();
             let zero = std::iter::repeat_n(2, (*n as usize).saturating_sub(v.len()));
@@ -676,7 +755,8 @@ fn unsigned(name: &str, args: &[(V, TypeId)]) -> V {
 
 // The generator.
 
-/// The types of the generated expressions; each vector has 4 elements.
+/// The types of the generated expressions; each array has 4 elements, but for
+/// [`Ty::Rows`] with 2 of 2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ty {
     Logic,
@@ -687,10 +767,21 @@ enum Ty {
     Boolean,
     /// From 0 to 3.
     Integer,
+    Signed,
+    /// An array of arrays.
+    Rows,
+    /// An array with negative index values.
+    Low,
+    /// An enumeration of 4 literals.
+    Color,
+    /// An array with that enumeration as its index.
+    Colors,
 }
 
+const COLORS: [&str; 4] = ["red", "green", "blue", "black"];
+
 /// The inputs with their types, as declarations.
-const INPUTS: [(&str, Ty, &str); 12] = [
+const INPUTS: [(&str, Ty, &str); 18] = [
     ("a", Ty::Logic, "std_logic"),
     ("b", Ty::Logic, "std_ulogic"),
     ("c", Ty::Logic, "std_logic"),
@@ -703,6 +794,12 @@ const INPUTS: [(&str, Ty, &str); 12] = [
     ("s", Ty::Boolean, "boolean"),
     ("i", Ty::Integer, "integer range 0 to 3"),
     ("j", Ty::Integer, "natural range 0 to 3"),
+    ("nv", Ty::Low, "low(-2 to 1)"),
+    ("g", Ty::Signed, "signed(3 downto 0)"),
+    ("r", Ty::Rows, "rows"),
+    ("h", Ty::Color, "color"),
+    ("f", Ty::Color, "color"),
+    ("e", Ty::Colors, "by_color"),
 ];
 
 /// A random value of a type and its literal.
@@ -718,10 +815,14 @@ fn literal(ty: Ty, rng: &mut Rng) -> (String, V) {
             let i = nine(rng);
             (format!("std_ulogic'('{}')", glyph(i)), V::Int(i))
         }
-        Ty::Vector | Ty::Unsigned => {
+        Ty::Vector | Ty::Unsigned | Ty::Signed => {
             let v: Vec<i64> = (0..4).map(|_| nine(rng)).collect();
             let text: String = v.iter().map(|i| glyph(*i)).collect();
-            let mark = if ty == Ty::Vector { "std_logic_vector" } else { "unsigned" };
+            let mark = match ty {
+                Ty::Vector => "std_logic_vector",
+                Ty::Unsigned => "unsigned",
+                _ => "signed",
+            };
             (format!("{mark}'(\"{text}\")"), from_ints(v))
         }
         Ty::Bit => {
@@ -741,19 +842,41 @@ fn literal(ty: Ty, rng: &mut Rng) -> (String, V) {
             let i = rng.below(4) as i64;
             (i.to_string(), V::Int(i))
         }
+        Ty::Rows => {
+            let v: Vec<i64> = (0..4).map(|_| nine(rng)).collect();
+            let text: String = v.iter().map(|i| glyph(*i)).collect();
+            let row = |v: &[i64]| from_ints(v.iter().copied());
+            (
+                format!("rows'(\"{}\", \"{}\")", &text[..2], &text[2..]),
+                V::List(vec![row(&v[..2]), row(&v[2..])]),
+            )
+        }
+        Ty::Color => {
+            let i = rng.below(4);
+            (COLORS[i].to_owned(), V::Int(i as i64))
+        }
+        Ty::Colors | Ty::Low => {
+            let v: Vec<i64> = (0..4).map(|_| nine(rng)).collect();
+            let text: Vec<String> = v.iter().map(|i| format!("'{}'", glyph(*i))).collect();
+            let mark = if ty == Ty::Colors { "by_color" } else { "low4" };
+            (format!("{mark}'({})", text.join(", ")), from_ints(v))
+        }
     }
 }
 
 /// A random expression of a type with at most `depth` operators in each
 /// other.
 fn expression(ty: Ty, depth: usize, rng: &mut Rng) -> String {
-    if depth == 0 || rng.below(6) == 0 {
+    if depth == 0 || ty == Ty::Color || rng.below(6) == 0 {
         if rng.below(4) == 0 {
             return literal(ty, rng).0;
         }
         let of: Vec<_> = INPUTS.iter().filter(|i| i.1 == ty).collect();
         let k = rng.below(4);
-        return match (ty, rng.below(3)) {
+        return match (ty, rng.below(6)) {
+            (Ty::Logic, 2) => format!("nv({})", k as i64 - 2),
+            (Ty::Logic, 3) => format!("r({})({})", ["-1", "0", "(i mod 2) - 1"][rng.below(3)], k % 2),
+            (Ty::Logic, 4) => format!("e({})", ["h", "f", "green", "black"][k]),
             (Ty::Logic, 0) => format!("{}({k})", ["v", "w", "u"][rng.below(3)]),
             (Ty::Logic, 1) => format!("{}({})", ["v", "w"][rng.below(2)], ["i", "j"][rng.below(2)]),
             (Ty::Bit, 0) => format!("q({k})"),
@@ -778,7 +901,9 @@ fn expression(ty: Ty, depth: usize, rng: &mut Rng) -> String {
             4 => format!("to_x01({x})"),
             _ => format!("({x} {word} {y})"),
         },
-        Ty::Vector => match rng.below(10) {
+        Ty::Vector => match rng.below(12) {
+            10 => "(r(0) & r(-1))".into(),
+            11 => format!("std_logic_vector({})", expression(Ty::Signed, depth - 1, rng)),
             0 => format!("(not {x})"),
             1 => format!("({x} {word} {l})"),
             2 => format!("({l} & v(2 downto 0))"),
@@ -799,6 +924,32 @@ fn expression(ty: Ty, depth: usize, rng: &mut Rng) -> String {
             6 => format!("({x} {word} {y})"),
             _ => format!("({x} + {y})"),
         },
+        Ty::Signed => match rng.below(8) {
+            0 => format!("({x} - {y})"),
+            1 => format!("({x} + {number})"),
+            2 => format!("signed({vector})"),
+            3 => format!("resize(g({k} downto 0), 4)"),
+            4 => format!("resize({x}, 3) & {l}"),
+            5 => format!("to_signed({number}, 4)"),
+            6 => format!("({x} {word} {y})"),
+            _ => format!("({x} + {y})"),
+        },
+        Ty::Rows => match rng.below(3) {
+            0 => "rows'(v(1 downto 0), w(0 to 1))".into(),
+            1 => "rows'(0 => r(-1), -1 => r(0))".into(),
+            _ => format!("rows'(others => pair_of'({l}, {l2}))"),
+        },
+        Ty::Low => match rng.below(4) {
+            0 => format!("low4'({} => {l}, others => {l2})", k as i64 - 2),
+            1 => "low4'(nv(0 to 1), nv(-2 to -1))".into(),
+            2 => "low4'(nv(-1 to 1) & nv(-2))".into(),
+            _ => format!("low4'({l}, {l2}, {l}, nv(-1))"),
+        },
+        Ty::Color => unreachable!("it has no operators"),
+        Ty::Colors => match rng.below(2) {
+            0 => format!("by_color'({} => {l}, others => {l2})", COLORS[k]),
+            _ => format!("by_color'({l}, {l2}, e(red), {l})"),
+        },
         Ty::Bit => match rng.below(3) {
             0 => format!("(not {x})"),
             1 => format!("({x} ?= {y})"),
@@ -810,7 +961,13 @@ fn expression(ty: Ty, depth: usize, rng: &mut Rng) -> String {
             2 => "(q(1 downto 0) & q(3 downto 2))".into(),
             _ => format!("({x} {word} {y})"),
         },
-        Ty::Boolean => match rng.below(10) {
+        Ty::Boolean => match rng.below(14) {
+            10 => ["(h = f)", "(h < f)", "(h /= blue)"][rng.below(3)].into(),
+            11 | 12 => {
+                let [a, b] = [(); 2].map(|()| expression(Ty::Signed, depth - 1, rng));
+                format!("({a} {} {b})", ["=", "<"][rng.below(2)])
+            }
+            13 => format!("(r = {})", expression(Ty::Rows, depth - 1, rng)),
             0 => format!("(not {x})"),
             1 => format!("({l} = '1')"),
             2 => format!("({vector} = {vector2})"),
@@ -822,7 +979,11 @@ fn expression(ty: Ty, depth: usize, rng: &mut Rng) -> String {
             8 => format!("({bits} >= q)"),
             _ => format!("({x} {word} {y})"),
         },
-        Ty::Integer => match rng.below(4) {
+        Ty::Integer => match rng.below(5) {
+            3 => {
+                let whole = expression(Ty::Signed, depth - 1, rng);
+                format!("(to_integer({whole}) mod 4)")
+            }
             0 => format!("(({x} * {y}) mod 4)"),
             1 => format!("(({x} - {y}) mod 4)"),
             2 => format!("(to_integer({whole}) mod 4)"),
@@ -831,54 +992,106 @@ fn expression(ty: Ty, depth: usize, rng: &mut Rng) -> String {
     }
 }
 
-/// A random concurrent assignment to the outputs with the number `k`, and
-/// their declarations.
-fn statement(k: usize, rng: &mut Rng) -> (String, String) {
-    const OUTPUTS: [(Ty, &str); 8] = [
-        (Ty::Logic, "std_logic"),
-        (Ty::Vector, "std_logic_vector(3 downto 0)"),
-        (Ty::Vector, "std_logic_vector(0 to 3)"),
-        (Ty::Unsigned, "unsigned(4 downto 1)"),
-        (Ty::Bit, "bit"),
-        (Ty::Bits, "bit_vector(1 to 4)"),
-        (Ty::Boolean, "boolean"),
-        (Ty::Integer, "integer range 0 to 3"),
+/// A concurrent assignment, and the same one to a single signal of the type of
+/// the value.
+struct Statement {
+    declared: String,
+    text: String,
+    whole_declared: String,
+    whole_text: String,
+    /// The scalar of the target that each scalar of the value goes to, in the
+    /// order of the value: a signal with its index values and elements.
+    layout: Vec<String>,
+}
+
+/// A random concurrent assignment to the outputs with the number `k`.
+fn statement(k: usize, rng: &mut Rng) -> Statement {
+    // With the index values of the elements from the left.
+    const OUTPUTS: [(Ty, &str, &[&str]); 13] = [
+        (Ty::Logic, "std_logic", &[""]),
+        (Ty::Vector, "std_logic_vector(3 downto 0)", &["(3)", "(2)", "(1)", "(0)"]),
+        (Ty::Vector, "std_logic_vector(0 to 3)", &["(0)", "(1)", "(2)", "(3)"]),
+        (Ty::Unsigned, "unsigned(4 downto 1)", &["(4)", "(3)", "(2)", "(1)"]),
+        (Ty::Bit, "bit", &[""]),
+        (Ty::Bits, "bit_vector(1 to 4)", &["(1)", "(2)", "(3)", "(4)"]),
+        (Ty::Boolean, "boolean", &[""]),
+        (Ty::Integer, "integer range 0 to 3", &[""]),
+        (Ty::Low, "low(1 downto -2)", &["(1)", "(0)", "(-1)", "(-2)"]),
+        (Ty::Signed, "signed(1 to 4)", &["(1)", "(2)", "(3)", "(4)"]),
+        (Ty::Rows, "rows", &["(-1)(1)", "(-1)(0)", "(0)(1)", "(0)(0)"]),
+        (Ty::Color, "color", &[""]),
+        (Ty::Colors, "by_color", &["(0)", "(1)", "(2)", "(3)"]),
     ];
-    let (ty, mark) = OUTPUTS[rng.below(OUTPUTS.len())];
-    let mut declared = format!("signal y{k} : {mark};");
+    let (ty, mark, parts) = OUTPUTS[rng.below(OUTPUTS.len())];
+    let whole_declared = format!("signal y{k} : {mark};");
+    let mut declared = whole_declared.clone();
     let mut target = format!("y{k}");
+    let mut layout: Vec<String> = parts.iter().map(|p| format!("y{k}{p}")).collect();
     let depth = 1 + rng.below(3);
-    if ty == Ty::Vector {
-        match rng.below(6) {
-            0 => {
-                declared = format!("signal y{k}, x{k} : std_logic; signal z{k} : pair;");
-                target = format!("(y{k}, z{k}.h, x{k})");
-            }
-            1 => {
-                declared = format!("signal y{k} : std_logic_vector(7 downto 0);");
-                target = format!("(y{k}(1), y{k}(6 downto 4), y{k}(0))");
-                target = target.replace("6 downto 4", "5 downto 4");
-            }
-            2 => {
-                declared = format!(
-                    "signal y{k} : std_logic_vector(7 downto 0); \
-                     alias z{k} : std_logic_vector(0 to 5) is y{k}(6 downto 1);"
-                );
-                target = format!("z{k}(1 to 4)");
-            }
-            _ => {}
-        }
+    let special = match ty {
+        Ty::Vector => rng.below(6),
+        Ty::Rows => 10 + rng.below(3),
+        Ty::Colors => 20 + rng.below(2),
+        Ty::Low => 30 + rng.below(2),
+        _ => 99,
+    };
+    let mut split = |d: &str, t: &str, of: [&str; 4]| {
+        let named = |s: &str| s.replace('#', &k.to_string());
+        (declared, target, layout) = (named(d), named(t), of.map(named).to_vec());
+    };
+    match special {
+        0 => split(
+            "signal y#, x# : std_logic; signal z# : pair;",
+            "(y#, z#.h, x#)",
+            ["y#", "z#.1(0)", "z#.1(1)", "x#"],
+        ),
+        1 => split(
+            "signal y# : std_logic_vector(7 downto 0);",
+            "(y#(1), y#(5 downto 4), y#(0))",
+            ["y#(1)", "y#(5)", "y#(4)", "y#(0)"],
+        ),
+        2 => split(
+            "signal y# : std_logic_vector(7 downto 0); \
+             alias z# : std_logic_vector(0 to 5) is y#(6 downto 1);",
+            "z#(1 to 4)",
+            ["y#(5)", "y#(4)", "y#(3)", "y#(2)"],
+        ),
+        10 => split(
+            "signal y#, z# : std_logic_vector(0 to 1);",
+            "(0 => y#, -1 => z#)",
+            ["z#(0)", "z#(1)", "y#(0)", "y#(1)"],
+        ),
+        11 => split(
+            "signal y# : rows; signal z# : std_logic_vector(5 downto 2);",
+            "(z#(4 downto 3), y#(-1))",
+            ["z#(4)", "z#(3)", "y#(-1)(1)", "y#(-1)(0)"],
+        ),
+        30 => split(
+            "signal y# : low(-3 to 4);",
+            "y#(-2 to 1)",
+            ["y#(-2)", "y#(-1)", "y#(0)", "y#(1)"],
+        ),
+        20 => split(
+            "signal y#, x# : std_logic; signal z# : pair;",
+            "(blue => y#, red => x#, black => z#.h(1), green => z#.h(0))",
+            ["x#", "z#.1(0)", "y#", "z#.1(1)"],
+        ),
+        _ => {}
     }
     let mut e = || expression(ty, depth, rng);
     let [x, y, z] = [e(), e(), e()];
     let [c, d] = [(); 2].map(|()| expression(Ty::Boolean, depth - 1, rng));
-    let text = match rng.below(6) {
+    let to = |target: &str, form: usize, other: usize| match form {
         0 | 1 => format!("{target} <= {x};"),
         2 => format!("{target} <= {x} when {c} else {y};"),
         3 => format!("{target} <= {x} when {c} else {y} when {d} else {z} after 1 ns;")
             .replace(" after 1 ns", ""),
         4 => format!("with i select {target} <= {x} when 0 | 3, {y} when 1 to 1, {z} when others;"),
-        _ => match rng.below(2) {
+        5 => format!(
+            "with h select {target} <= {x} when red | blue, {y} when green to green, \
+             {z} when others;"
+        ),
+        _ => match other {
             0 => format!(
                 "with v select? {target} <= {x} when \"1---\", {y} when \"01-0\" | \"0-11\", \
                  {z} when others;"
@@ -889,20 +1102,85 @@ fn statement(k: usize, rng: &mut Rng) -> (String, String) {
             ),
         },
     };
-    (declared, text)
+    let (form, other) = (rng.below(7), rng.below(2));
+    Statement {
+        text: to(&target, form, other),
+        whole_text: to(&format!("y{k}"), form, other),
+        declared,
+        whole_declared,
+        layout,
+    }
+}
+
+/// The scalars of a value from the left.
+fn scalars(v: &V) -> Vec<i64> {
+    match v {
+        V::Int(i) => vec![*i],
+        V::List(v) => v.iter().flat_map(scalars).collect(),
+    }
+}
+
+impl Eval<'_> {
+    /// The scalars of the target of `item`, by name, with those of its value
+    /// `v`: the elements match from the left (LRM 9.2.3, 10.5.2.2).
+    fn driven(&self, item: &downto::word::Item, v: &V, out: &mut HashMap<String, i64>) {
+        let Driven::Object(o) = item.target.of else {
+            panic!("{:?}", item.target.of);
+        };
+        let mut name = self.d.unit.objects[o.index()].name.as_str().to_owned();
+        let mut range = None;
+        for s in &item.target.part {
+            assert!(range.is_none(), "a slice is the last part");
+            match s {
+                Selector::Index(i) => i.iter().for_each(|i| name += &format!("({i})")),
+                Selector::Field(f) => name += &format!(".{f}"),
+                Selector::Slice(r) => range = Some(*r),
+            }
+        }
+        self.named(name, item.ty, range, v, out);
+    }
+
+    fn named(
+        &self,
+        name: String,
+        t: TypeId,
+        range: Option<Range>,
+        v: &V,
+        out: &mut HashMap<String, i64>,
+    ) {
+        match (&self.w.ty(self.d, t).kind, v) {
+            (TypeKind::Array { element, .. }, V::List(list)) => {
+                let range = range.or(static_range(self.d, self.w, t)).unwrap();
+                let at = values(&range);
+                assert_eq!(at.len(), list.len());
+                for (i, v) in at.iter().zip(list) {
+                    self.named(format!("{name}({i})"), *element, None, v, out);
+                }
+            }
+            (_, V::Int(i)) => assert_eq!(out.insert(name, *i), None, "assigned twice"),
+            (k, v) => panic!("{k:?} and {v:?}"),
+        }
+    }
 }
 
 const SETS: usize = 6;
 const STATEMENTS: usize = 8;
 
-/// A design with the same assignments in a block over signals and in one
-/// block for each of `SETS` sets of constants, and the values of these.
-fn generated(rng: &mut Rng) -> (String, Vec<Vec<V>>) {
-    let statements: Vec<(String, String)> = (0..STATEMENTS).map(|k| statement(k, rng)).collect();
+/// A design with the same assignments in a block over signals and, each to one
+/// signal, in one block for each of `SETS` sets of constants. The values of
+/// these, and the place of each scalar of the values of each assignment.
+fn generated(rng: &mut Rng) -> (String, Vec<Vec<V>>, Vec<Vec<String>>) {
+    let statements: Vec<Statement> = (0..STATEMENTS).map(|k| statement(k, rng)).collect();
     let mut text = String::from(
         "library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;\n\
          entity top is end entity;\narchitecture rtl of top is\n\
          subtype four is std_logic_vector(3 downto 0);\n\
+         subtype pair_of is std_logic_vector(1 downto 0);\n\
+         type rows is array (integer range -1 to 0) of std_logic_vector(1 downto 0);\n\
+         type low is array (integer range <>) of std_logic;\n\
+         subtype low4 is low(-2 to 1);\n\
+         type color is (red, green, blue, black);\n\
+         type by_color is array (color) of std_logic;\n\
          type pair is record f : bit; h : std_logic_vector(0 to 1); end record;\nbegin\n",
     );
     let mut sets = Vec::new();
@@ -921,17 +1199,19 @@ fn generated(rng: &mut Rng) -> (String, Vec<Vec<V>>) {
         if n > 0 {
             sets.push(set);
         }
-        for (d, _) in &statements {
+        for s in &statements {
+            let d = if n == 0 { &s.declared } else { &s.whole_declared };
             let _ = writeln!(text, "{d}");
         }
         text.push_str("begin\n");
-        for (_, s) in &statements {
+        for s in &statements {
+            let s = if n == 0 { &s.text } else { &s.whole_text };
             let _ = writeln!(text, "{s}");
         }
         text.push_str("end block;\n");
     }
     text.push_str("end architecture;\n");
-    (text, sets)
+    (text, sets, statements.into_iter().map(|s| s.layout).collect())
 }
 
 /// The parameters of a run, for longer ones by hand.
@@ -949,7 +1229,7 @@ fn items_have_the_values_of_the_source() {
     let inputs: Vec<u64> = (0..designs).collect();
     let results = pool::map(&inputs, |i| format!("design {i}"), Reused::new, |r, n| {
         let mut rng = Rng(seed.wrapping_add(n.wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1);
-        let (text, sets) = generated(&mut rng);
+        let (text, sets, layouts) = generated(&mut rng);
         let s = r.load(&[("t.vhd", "work", &text)]);
         let req = ElabRequest::new("work", "top");
         let report = s.word(&req, WordLimits::default()).unwrap();
@@ -992,20 +1272,30 @@ fn items_have_the_values_of_the_source() {
                     refused += 1;
                     continue;
                 };
-                assert_eq!(a.len(), b.len());
-                for (a, b) in a.iter().zip(b) {
-                    let (a, b) = (&w.items[a.index()], &w.items[b.index()]);
-                    let (ItemKind::Assign { data: x }, ItemKind::Assign { data: y }) =
-                        (&a.kind, &b.kind)
-                    else {
-                        unreachable!("this version has no others");
-                    };
-                    assert_eq!(a.target.part, b.target.part);
-                    folded += usize::from(!of.calls(*y));
-                    compared += 1;
-                    let (x, y) = (of.expr(*x), of.expr(*y));
-                    assert_eq!(x, y, "set {n}, statement {k}\n{text}\n{}", dump::word(&report));
+                let data = |i: &downto::word::ItemId| match &w.items[i.index()].kind {
+                    ItemKind::Assign { data } => *data,
+                    k => unreachable!("this version has no {k:?}"),
+                };
+                let [whole] = b.as_slice() else {
+                    panic!("one signal is assigned: {b:?}");
+                };
+                let whole = data(whole);
+                folded += usize::from(!of.calls(whole));
+                compared += 1;
+                let mut parts = Some(HashMap::new());
+                for i in a {
+                    match (&mut parts, of.expr(data(i))) {
+                        (Some(parts), Some(v)) => of.driven(&w.items[i.index()], &v, parts),
+                        _ => parts = None,
+                    }
                 }
+                let expected = of.expr(whole).map(|v| {
+                    let v = scalars(&v);
+                    assert_eq!(v.len(), layouts[k].len());
+                    layouts[k].iter().cloned().zip(v).collect()
+                });
+                let shown = || format!("set {n}, statement {k}\n{text}\n{}", dump::word(&report));
+                assert!(parts == expected, "{parts:?}, not {expected:?}: {}", shown());
             }
         }
         (compared, folded, refused)
@@ -1071,6 +1361,8 @@ const SHAPES: &[(&str, Gives)] = {
         ("y <= a'delayed;", Refused(Attribute)),
         ("y <= a when now > 1 ns else c;", Refused(Attribute)),
         ("y <= a when r > 0.5 else c;", Refused(Type)),
+        ("r <= 1.0 when c = '1' else 2.0;", Refused(Type)),
+        ("r <= 1.0 when n > 0 else 2.0;", Items(1)),
         ("y <= m(i).f;", Refused(Sensitivity)),
         ("watched <= a;", Refused(Activity)),
     ]
@@ -1162,7 +1454,7 @@ fn render(report: &WordReport) -> String {
 /// (WS-12, WS-14). `WORD_SEED` and `WORD_HIERARCHIES` run others.
 #[test]
 fn shapes_have_items_or_their_reason_in_every_place() {
-    let trees = number("WORD_HIERARCHIES", if cfg!(debug_assertions) { 12 } else { 120 });
+    let trees = number("WORD_HIERARCHIES", if cfg!(debug_assertions) { 16 } else { 120 });
     let seed = number("WORD_SEED", 0x5EED_0000_1076_0002);
     let inputs: Vec<u64> = (0..trees).collect();
     let results = pool::map(&inputs, |i| format!("tree {i}"), Reused::new, |r, k| {

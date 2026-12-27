@@ -8,7 +8,8 @@
 //! every simulation cycle, and refuses with a reason each process for which
 //! it has none (WS-2, WS-12).
 //!
-//! It reads the design alone. This version lowers concurrent signal
+//! It reads the design alone, and of the texts only whether one can have an
+//! external name. This version lowers concurrent signal
 //! assignments that assign their target on every path.
 mod activity;
 mod expr;
@@ -62,7 +63,12 @@ pub(crate) fn report(
         design,
         mut diagnostics,
     } = crate::design::report(db, project, req)?;
-    let units = units(&design, limits);
+    let external = || {
+        let files = project.files(db);
+        files.iter().any(|f| f.text(db).contains("<<"))
+    };
+    let blank = design.units.iter().all(|d| d.unit.unknowns.is_empty());
+    let units = units(&design, !blank && external(), limits);
     diagnostics.extend(warnings(&design, &units));
     crate::design::sort(&mut diagnostics);
     Ok(WordReport {
@@ -72,9 +78,10 @@ pub(crate) fn report(
     })
 }
 
-/// The words of each unit of `design`.
-fn units(design: &Design, limits: WordLimits) -> Vec<WordUnit> {
-    let observed = Observed::new(design);
+/// The words of each unit of `design`. `external` says whether the sources can
+/// have an external name (LRM 8.7), which begins with `<<`.
+fn units(design: &Design, external: bool, limits: WordLimits) -> Vec<WordUnit> {
+    let observed = Observed::new(design, external);
     let units = design.units.iter().enumerate();
     units
         .map(|(i, d)| lower::unit(d, i, &observed, limits.max_steps))

@@ -1142,10 +1142,14 @@ fn check_exits(u: &Unit) {
 /// Every top of the corpus gives the hierarchy of `elab` with the root it
 /// shows, with the diagnostics of `elab`
 /// and no more than warnings of this stage beside them, the parts this
-/// version leaves out listed, and JSON that is canonical.
+/// version leaves out listed, and JSON that is canonical. Its words have the
+/// recorded counts (WS-12).
 #[test]
 fn corpus_tops_have_designs() {
     let designs = designs();
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../xtask/word-expected.txt");
+    let census = std::fs::read_to_string(root).unwrap();
+    let census = crate::word::recorded(&census);
     let results = pool::map(&designs, |d| d.name.clone(), Reused::new, |r, design| {
         let s = r.load(&files_of(&design.files));
         let mut problems = Vec::new();
@@ -1176,7 +1180,13 @@ fn corpus_tops_have_designs() {
             }
             check_report(&report, design.files.iter().map(|f| f.text.as_str()));
             let words = s.word(&req, WordLimits::default()).unwrap();
-            crate::word::check_report(&words);
+            let lowered = crate::word::check_report(&words);
+            if census.get(name.as_str()) != Some(&lowered) {
+                problems.push(format!(
+                    "{name}: words {lowered:?}, not as in xtask/word-expected.txt, which cargo \
+                     xtask word --write records"
+                ));
+            }
             let json = dump::word_json(&words);
             if reserialised(&json) != json {
                 problems.push(format!("{name}: the JSON of the words is not canonical"));
