@@ -49,6 +49,7 @@ modules!(
     nested_packages = "nested_packages.rs",
     nested_values = "nested_values.rs",
     nesting = "nesting.rs",
+    operations = "operations.rs",
     overload_guard = "overload_guard.rs",
     overloads = "overloads.rs",
     parser = "parser.rs",

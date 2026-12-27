@@ -2222,7 +2222,8 @@ fn class_word(kind: &DeclKind) -> Option<&'static str> {
 }
 
 /// The predefined operation of this designator and number of parameters
-/// (LRM 9.2, 5.2.6, 5.3.2.4).
+/// (LRM 9.2, 5.2.6, 5.3.2.4). Four designators of BIT_VECTOR are aliases, and
+/// give the operation they name (LRM 5.3.2.4, 6.6.3).
 fn operation(name: &Name, params: u32) -> Operation {
     let symbol = name.as_str().trim_matches('"');
     let quoted = symbol.len() < name.as_str().len();
@@ -2286,7 +2287,14 @@ fn operation(name: &Name, params: u32) -> Operation {
         (true, 2) => binary().map(Operation::Binary),
         _ => None,
     };
-    operator.unwrap_or_else(|| Operation::Predefined(name.clone()))
+    operator.unwrap_or_else(|| {
+        Operation::Predefined(match name.as_str() {
+            "to_bstring" | "to_binary_string" => Name::new("to_string"),
+            "to_octal_string" => Name::new("to_ostring"),
+            "to_hex_string" => Name::new("to_hstring"),
+            _ => name.clone(),
+        })
+    })
 }
 
 /// The parameter types and the result type of a [`Signature`].
