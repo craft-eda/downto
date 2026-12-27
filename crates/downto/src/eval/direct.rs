@@ -1411,6 +1411,40 @@ impl<'a> Ev<'a> {
     // Types and subtypes
 
     pub(super) fn info(&mut self, ty: &Ty) -> R<Arc<TypeInfo>> {
+        let i = self.first_info(ty)?;
+        // Each call elaborates the types of its subprogram (LRM 14.6), whose
+        // ranges can be those of its parameters: what is kept of such a type
+        // can be of another call.
+        if let Ty::Decl(k) = ty
+            && matches!(k.arena, Arena::Body(_))
+            && !self.run.frames.is_empty()
+            && let Some(of_call) = self.frame_decl(k)
+        {
+            let first = match of_call {
+                DeclVal::Subtype(Ok(s)) => s,
+                // Its own declaration is being elaborated.
+                DeclVal::Deferred(Why::Order) => return Ok(i),
+                _ => return Err(Stop::NotStatic(Why::Need)),
+            };
+            if i.first.as_ref() == Some(&first) {
+                return Ok(i);
+            }
+            let base = match (i.kind, first.scalar()) {
+                (Some(Kind::Int), Some(s)) => integer_base(s),
+                _ => i.base,
+            };
+            return Ok(Arc::new(TypeInfo {
+                base,
+                first: Some(first),
+                ..(*i).clone()
+            }));
+        }
+        Ok(i)
+    }
+
+    /// What is known of the type `ty`: of one a subprogram declares, as the
+    /// first call that asked had it.
+    fn first_info(&mut self, ty: &Ty) -> R<Arc<TypeInfo>> {
         // A type of an instance's uninstantiated unit, as the instance has
         // it (LRM 4.9, 6.5.3).
         if let Ty::Decl(k) = ty
@@ -1494,15 +1528,7 @@ impl<'a> Ev<'a> {
                         Some(Kind::Enum(literals.len() as u32)),
                         (0, literals.len() as i64 - 1),
                     ),
-                    (TypeKind::Integer, Some(s)) => {
-                        let fits = |n: Num| matches!(n, Num::I(i) if i32::try_from(i).is_ok());
-                        let base = if fits(s.range.left) && fits(s.range.right) {
-                            ops::I32
-                        } else {
-                            ops::I64
-                        };
-                        (Some(Kind::Int), base)
-                    }
+                    (TypeKind::Integer, Some(s)) => (Some(Kind::Int), integer_base(s)),
                     (TypeKind::Physical { .. }, _) => (Some(Kind::Phys), ops::I64),
                     (TypeKind::Floating, _) => (Some(Kind::Real), ops::I64),
                     _ => (None, ops::I64),
@@ -1555,11 +1581,12 @@ impl<'a> Ev<'a> {
 
     /// The subtype a type mark denotes.
     fn mark(&mut self, e: ExprId) -> R<Sub> {
-        // `'BASE` and parentheses are walked without recursion: the base
-        // type of a base type is itself (LRM 5.1, 16.2.2), so a chain of
-        // any length takes one step at the end.
+        // `'BASE`, `'SUBTYPE`, `'ELEMENT` and parentheses are walked without
+        // recursion, from the outermost attribute to the name they are of.
+        // The base type of a base type is itself (LRM 5.1, 16.2.2), so of
+        // several `'BASE` in a row one is kept.
         let mut at = e;
-        let mut base = false;
+        let mut chain: Vec<SubtypeOf> = Vec::new();
         loop {
             self.rejected(at)?;
             match self.expr(at) {
@@ -1567,24 +1594,192 @@ impl<'a> Ev<'a> {
                     prefix,
                     designator: Some(d),
                     ..
-                } if d.as_str() == "base" => {
-                    base = true;
+                } if let Some(of) = SubtypeOf::named(d.as_str()) => {
+                    if !(of == SubtypeOf::Base && chain.last() == Some(&of)) {
+                        chain.push(of);
+                    }
                     at = prefix;
                 }
                 Expr::Paren(x) => at = x,
                 _ => break,
             }
         }
-        let s = self.mark_named(at)?;
-        if base {
-            let t = s.ty().clone();
-            self.base_sub(&t)
+        // An object can be the prefix of `'SUBTYPE` and `'ELEMENT` alone.
+        let object = matches!(chain.last(), Some(SubtypeOf::Object | SubtypeOf::Element))
+            && !self.names_subtype(at);
+        // `'SUBTYPE` is of an object, which no other of them denotes (LRM
+        // 16.2.2): typing reported it.
+        let objects = chain.iter().filter(|of| **of == SubtypeOf::Object).count();
+        if objects > usize::from(object && chain.last() == Some(&SubtypeOf::Object)) {
+            return Err(Stop::NotStatic(Why::Typing));
+        }
+        let mut s = if object {
+            self.object_named(at)?
         } else {
-            Ok(s)
+            self.mark_named(at)?
+        };
+        let mut whole = false;
+        for of in chain.iter().rev() {
+            s = match (of, &s) {
+                (SubtypeOf::Object, _) => s,
+                (SubtypeOf::Base, _) => {
+                    whole = true;
+                    self.base_sub(&s.ty().clone())?
+                }
+                // The elements of the base type have no constraint, where they
+                // are composite (LRM 5.3.2.1): this slice does not follow it.
+                (SubtypeOf::Element, Sub::Array(a)) if !(whole && a.element.levels() > 0) => {
+                    a.element.clone()
+                }
+                (SubtypeOf::Element, _) => return Err(Stop::NotStatic(Why::Attribute)),
+            };
+        }
+        // What an attribute of an object denotes is fully constrained (LRM
+        // 16.2.2, 16.2.3). A range that is not known here is one that an
+        // actual or a value gives (LRM 5.3.2.2).
+        if object && is_open(&s) {
+            return Err(Stop::NotStatic(self.open_why(at)));
+        }
+        Ok(s)
+    }
+
+    /// The subtype of the object that the prefix `p` of `'SUBTYPE` or `'ELEMENT`
+    /// names, with the index ranges a value or an actual gives it (LRM
+    /// 5.3.2.2). In a type mark typing gives the parts of a name no type, so
+    /// they are followed by their form. An index chooses none of the subtype,
+    /// and is not evaluated.
+    fn object_named(&mut self, p: ExprId) -> R<Sub> {
+        let mut parts = Vec::new();
+        let mut at = p;
+        while self.fact(at).is_none() && self.decl_of(at).is_none() {
+            at = match self.expr(at) {
+                Expr::Selected {
+                    prefix, all: false, ..
+                }
+                | Expr::Apply { prefix, .. } => {
+                    parts.push(at);
+                    prefix
+                }
+                Expr::Paren(x) => x,
+                _ => break,
+            };
+        }
+        let mut s = self.whole_object(at)?;
+        for x in parts.into_iter().rev() {
+            s = match (self.expr(x), s) {
+                (
+                    Expr::Selected {
+                        suffix: Some(n), ..
+                    },
+                    Sub::Record(r),
+                ) => match r.field(&n) {
+                    Some(i) => r.fields[i].1.clone(),
+                    None => return Err(Stop::NotStatic(Why::Typing)),
+                },
+                // A slice has a range of its own, which is not evaluated.
+                (Expr::Apply { args, .. }, Sub::Array(a)) if self.is_range(&args) => {
+                    Sub::Array(Arc::new(ArraySub {
+                        bounds: None,
+                        ..(*a).clone()
+                    }))
+                }
+                (Expr::Apply { args, .. }, Sub::Array(a)) if args.len() == a.index.len() => {
+                    a.element.clone()
+                }
+                _ => return Err(Stop::NotStatic(Why::Attribute)),
+            };
+        }
+        Ok(s)
+    }
+
+    /// The subtype of the object that `e`, no part of another, names. An
+    /// object of an access type has that subtype, and not the one of what its
+    /// value designates.
+    fn whole_object(&mut self, e: ExprId) -> R<Sub> {
+        let Some(k) = self.decl_of(e) else {
+            return match self.fact(e).map(|t| &t.via) {
+                Some(Via::Dereference) => self.prefix_sub(e),
+                _ => self.prefix_sub_of(e),
+            };
+        };
+        match self.decl_val(&k) {
+            DeclVal::Constant(Ok(c)) => {
+                self.note_alias(&k, e);
+                self.global |= c.global;
+                Ok(if is_open(&c.sub) {
+                    super::interp::shape_of(&c.sub, &c.value)
+                } else {
+                    c.sub
+                })
+            }
+            // An alias has the subtype it views its object with, which
+            // elaboration gives.
+            DeclVal::None
+                if matches!(
+                    ty::decl_type(self.db, self.project, &k),
+                    DeclTy::Alias(ty::AliasTy::Object(_))
+                ) =>
+            {
+                self.note_alias(&k, e);
+                let view = self.env.as_ref().and_then(|env| env.alias(&k)).cloned();
+                view.ok_or(Stop::NotStatic(Why::Attribute))
+            }
+            _ => self.prefix_sub_of(e),
         }
     }
 
-    /// [`Self::mark`] of a mark that is neither `'BASE` nor parenthesised.
+    /// Whether the arguments of the name of an array are the discrete range of
+    /// a slice: a range, or a subtype indication, which an attribute can give
+    /// (LRM 5.3.2.1, 8.5).
+    fn is_range(&mut self, args: &[Assoc]) -> bool {
+        let [
+            Assoc {
+                actual: Actual::Expr(x),
+                ..
+            },
+        ] = args
+        else {
+            return false;
+        };
+        match self.expr(*x) {
+            Expr::Range { .. } | Expr::Subtype(_) => true,
+            Expr::Attribute {
+                designator: Some(d),
+                ..
+            } => matches!(
+                d.as_str(),
+                "range" | "reverse_range" | "subtype" | "element" | "base"
+            ),
+            Expr::Apply { prefix, .. } => matches!(
+                self.expr(prefix),
+                Expr::Attribute { designator: Some(d), .. }
+                    if matches!(d.as_str(), "range" | "reverse_range")
+            ),
+            _ => self.names_subtype(*x),
+        }
+    }
+
+    /// Whether the name `e` denotes a type or subtype, and not an object.
+    fn names_subtype(&mut self, e: ExprId) -> bool {
+        self.decl_of(e).is_some_and(|k| {
+            matches!(
+                ty::decl_type(self.db, self.project, &k),
+                DeclTy::Type(_) | DeclTy::Subtype(_) | DeclTy::Alias(ty::AliasTy::Type { .. })
+            )
+        })
+    }
+
+    /// Why an index range of the prefix `p` is not known: that of a generic
+    /// or parameter of an unconstrained type waits for the actual.
+    fn open_why(&self, p: ExprId) -> Why {
+        match self.decl_of(p).map(|k| self.object_why(&k)) {
+            Some(w @ (Why::Generic | Why::Subprogram)) => w,
+            _ => Why::Attribute,
+        }
+    }
+
+    /// [`Self::mark`] of a mark that is neither such an attribute nor
+    /// parenthesised.
     fn mark_named(&mut self, e: ExprId) -> R<Sub> {
         match self.expr(e) {
             Expr::Name(_) | Expr::Selected { .. } => {
@@ -1626,7 +1821,7 @@ impl<'a> Ev<'a> {
                 if let Some(c) = &ind.constraint {
                     self.fitting(ind.mark, c)?;
                 }
-                let base = self.mark(ind.mark)?;
+                let base = self.type_mark(ind.mark)?;
                 match &ind.constraint {
                     None => Ok(base),
                     Some(c) => self.constrain(base, c),
@@ -1644,11 +1839,36 @@ impl<'a> Ev<'a> {
                     return Err(Stop::NotStatic(Why::Typing));
                 };
                 self.fitting(mark, &c)?;
-                let base = self.mark(mark)?;
+                let base = self.type_mark(mark)?;
                 self.constrain(base, &c)
             }
-            _ => self.mark(e),
+            _ => self.type_mark(e),
         }
+    }
+
+    /// The subtype the type mark `e` of a subtype indication denotes. Of an
+    /// attribute that denotes a subtype the type stage reads `'ELEMENT` alone:
+    /// any other mark of that form has no type, for an error in it or not.
+    fn type_mark(&mut self, e: ExprId) -> R<Sub> {
+        let mut at = e;
+        while let Expr::Attribute {
+            prefix,
+            designator: Some(d),
+            ..
+        } = self.cx.src.expr(at)
+        {
+            if d.as_str() != "element"
+                && matches!(
+                    self.cx.src.expr(*prefix),
+                    Expr::Attribute { designator: Some(p), .. }
+                        if SubtypeOf::named(p.as_str()).is_some()
+                )
+            {
+                return Err(Stop::NotStatic(Why::Typing));
+            }
+            at = *prefix;
+        }
+        self.mark(e)
     }
 
     /// Refuse the constraint `c` of the type mark `mark` when typing
@@ -3301,14 +3521,7 @@ impl<'a> Ev<'a> {
                     dims: dims.clone(),
                     index: a.index.clone(),
                 })),
-                // A generic of an unconstrained type takes its bounds from
-                // the actual, so they wait for elaboration.
-                None => Err(Stop::NotStatic(match self.decl_of(p) {
-                    Some(k) if matches!(self.object_why(&k), Why::Generic | Why::Subprogram) => {
-                        self.object_why(&k)
-                    }
-                    _ => Why::Attribute,
-                })),
+                None => Err(Stop::NotStatic(self.open_why(p))),
             },
             _ => Err(Stop::NotStatic(Why::Attribute)),
         }
@@ -3703,6 +3916,43 @@ impl<'a> Ev<'a> {
             r.dir.word(),
             self.show_num(r.right, ty)?
         ))
+    }
+}
+
+/// The range of the base type of an integer type with the range of `s`.
+fn integer_base(s: &Scalar) -> (i64, i64) {
+    let fits = |n: Num| matches!(n, Num::I(i) if i32::try_from(i).is_ok());
+    if fits(s.range.left) && fits(s.range.right) {
+        ops::I32
+    } else {
+        ops::I64
+    }
+}
+
+/// Whether an index range of an object of the subtype is not known.
+fn is_open(s: &Sub) -> bool {
+    s.any(|s| matches!(s, Sub::Array(a) if a.bounds.is_none()))
+}
+
+/// An attribute that denotes a type or subtype (LRM 16.2.2, 16.2.3).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SubtypeOf {
+    /// `'BASE`: the base type of a subtype.
+    Base,
+    /// `'SUBTYPE`: the subtype of an object.
+    Object,
+    /// `'ELEMENT`: the element subtype of an array object or subtype.
+    Element,
+}
+
+impl SubtypeOf {
+    fn named(attribute: &str) -> Option<Self> {
+        match attribute {
+            "base" => Some(Self::Base),
+            "subtype" => Some(Self::Object),
+            "element" => Some(Self::Element),
+            _ => None,
+        }
     }
 }
 

@@ -22,6 +22,7 @@ macro_rules! modules {
 }
 
 modules!(
+    attribute_subtypes = "attribute_subtypes.rs",
     binding = "binding.rs",
     cli = "cli.rs",
     constants = "constants.rs",

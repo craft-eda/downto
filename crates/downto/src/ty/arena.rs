@@ -2956,7 +2956,8 @@ impl<'a> Typer<'a> {
     }
 
     /// Whether the arguments of a name of an array are the discrete range
-    /// of a slice.
+    /// of a slice: a range, or a subtype indication, which an attribute can give
+    /// (LRM 5.3.2.1, 8.5).
     pub(super) fn is_slice(&self, args: &[hir::Assoc]) -> bool {
         let [
             hir::Assoc {
@@ -2972,7 +2973,15 @@ impl<'a> Typer<'a> {
             Expr::Attribute {
                 designator: Some(d),
                 ..
-            } => matches!(d.as_str(), "range" | "reverse_range"),
+            } => matches!(
+                d.as_str(),
+                "range" | "reverse_range" | "subtype" | "element" | "base"
+            ),
+            Expr::Apply { prefix, .. } => matches!(
+                self.expr(prefix),
+                Expr::Attribute { designator: Some(d), .. }
+                    if matches!(d.as_str(), "range" | "reverse_range")
+            ),
             Expr::Name(_) | Expr::Selected { .. } => {
                 matches!(self.index.res.get(x), Some(Res::Def(Def::Decl(k))) if self.is_type_like(k))
             }
