@@ -98,6 +98,7 @@ The version of the format becomes 6. By the rule of DS-1 a member or variant tha
 These are readings, applied as stated until the owner decides otherwise.
 
 - **A method called without a prefix** by another subprogram of the same body. LRM 14.6 speaks of the object that the prefix denotes, and there is none. The call works on the object of the caller, which already has it to itself.
+- **The name of a protected type as a prefix in its own body**, as in `counter.step(1)`. LRM 8.3 counts a protected type definition among the constructs whose name can stand there. LRM 12.3 leaves protected types out of the rule that makes what such a construct declares visible by selection, and its item s makes a method so only after the name of an object. The tool follows LRM 12.3 and reports DT0215.
 - **A call on an object that is in use by its own caller**, as in `x.add(x, y)` where the body of `add` calls a method of its first parameter. LRM 14.6 has the call wait for an object that is only free after it. Its note 2 speaks of deadlock between processes, not of this case. The design gives the calls as they are.
 - **The use of an object after its deallocation** through another access value. LRM 5.4.3 calls the storage invalid in a note and does not make the use an error ([0034](0034-access-protected-files-textio.md)).
 
