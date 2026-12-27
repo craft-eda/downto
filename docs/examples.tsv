@@ -406,6 +406,7 @@ DS-3	three_packages_in_each_other
 DS-3	four_packages_in_each_other
 DS-9	values_of_random_nested_instances
 DS-12	values_of_random_nested_instances
+DS-14	packages_inside_themselves_have_designs_that_end
 DS-10	subprograms_are_lowered_in_linear_work
 DS-14	subprograms_are_lowered_in_linear_work
 DS-14	chains_of_calls_are_lowered_on_a_small_stack

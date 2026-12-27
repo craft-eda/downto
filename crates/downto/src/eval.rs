@@ -66,7 +66,7 @@ pub(crate) use held::held_query;
 pub(crate) use implicit::Implicit;
 pub(crate) use instance::{
     Nested, elaborated_instance, generic_depths_query, held_instances_query, instance_info_query,
-    instance_issues, instance_values_query, leads_to_query, same_ty, within_query,
+    instance_issues, instance_values_query, leads_to_query, package_of, same_ty, within_query,
 };
 pub(crate) use instances::{by_uninstantiated, left_unknown};
 pub(crate) use instances::{library_instance_query, library_instances_query};

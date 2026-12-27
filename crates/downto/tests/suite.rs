@@ -54,6 +54,7 @@ modules!(
     rings = "rings.rs",
     scaling = "scaling.rs",
     serve = "serve.rs",
+    self_instances = "self_instances.rs",
     session = "session.rs",
     spec = "spec.rs",
     stdlib = "stdlib.rs",

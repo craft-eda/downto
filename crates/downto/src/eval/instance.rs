@@ -292,6 +292,24 @@ fn no_within(
     None
 }
 
+/// The uninstantiated package that `c` is an instance of. None for a generic
+/// package, which is an instance declared elsewhere.
+pub(crate) fn package_of(db: &dyn Db, project: Project, c: &Container) -> Option<Container> {
+    if let Container::Decl(k) = c
+        && matches!(
+            decl_kind(db, &k.uninstantiated()),
+            Some(DeclKind::InterfacePackage { .. })
+        )
+    {
+        return None;
+    }
+    match ty::instance_types(db, project, c.clone()).of.as_ref()? {
+        Uninstantiated::Package(Container::Decl(k)) => Some(Container::Decl(k.uninstantiated())),
+        Uninstantiated::Package(unit) => Some(unit.clone()),
+        Uninstantiated::Subprogram(_) => None,
+    }
+}
+
 /// The instance that `c` is declared in.
 fn outer_of(c: &Container) -> Option<&Container> {
     match c {
@@ -1282,10 +1300,32 @@ impl Ev<'_> {
         let Some(Container::Decl(k)) = info.shape.as_ref().map(|s| &s.inst.container) else {
             return Some(0);
         };
-        match (self.env.as_ref()).and_then(|e| e.holder(k.arena)).cloned() {
-            Some(c) => self.scope_id(&c),
-            None => Some(0),
+        let Some(c) = (self.env.as_ref()).and_then(|e| e.holder(k.arena)).cloned() else {
+            return Some(0);
+        };
+        match self.is_within_itself(info, &c) {
+            true => Some(0),
+            false => self.scope_id(&c),
         }
+    }
+
+    /// Whether the instance `holder`, or one around it, is another one of the
+    /// package of `info`, an instance in its body. A name in the generic map
+    /// is then one of either instance (LRM 4.9), so evaluation does not follow
+    /// the one around.
+    fn is_within_itself(&self, info: &InstanceInfo, holder: &Container) -> bool {
+        let package = |c: &Container| package_of(self.db, self.project, c);
+        let Some(own) = info.shape.as_ref().and_then(|s| package(&s.inst.container)) else {
+            return false;
+        };
+        let mut around = std::iter::successors(Some(holder), |c| match c {
+            Container::Decl(DeclKey {
+                instance: Some(i), ..
+            }) => Some(&i.container),
+            Container::Decl(k) => self.env.as_ref()?.holder(k.arena),
+            Container::Unit(_) => None,
+        });
+        around.any(|c| package(c).as_ref() == Some(&own))
     }
 
     /// `c` as the current instance sees it: an interface package of the
