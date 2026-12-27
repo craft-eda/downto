@@ -93,6 +93,30 @@ fn header_package_cycle(
     None
 }
 
+/// The actual package of `formal` in the generic map of the instance `site`,
+/// which is seen through no other one. None where its name needs that actual
+/// itself.
+#[salsa::tracked(returns(clone), cycle_result = mapped_package_cycle)]
+pub fn mapped_package_query(
+    db: &dyn Db,
+    project: Project,
+    site: Container,
+    formal: DeclKey,
+) -> Option<Container> {
+    db.note_execution("mapped package");
+    Seen { db, project }.mapped(&site, &formal)
+}
+
+fn mapped_package_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _site: Container,
+    _formal: DeclKey,
+) -> Option<Container> {
+    None
+}
+
 /// An instance, and a declaration seen through it: the arena and the region
 /// path of the uninstantiated package are the declaration's.
 type Through<'k> = Option<(&'k Arc<Instance>, &'k DeclKey)>;
@@ -191,7 +215,9 @@ impl Seen<'_> {
     /// name in one unit selects nothing from another on the same cycle of
     /// units (LRM 13.5, DT0211), nothing can be selected from an instance in
     /// its own generic map (LRM 12.3), and within a unit a generic map names
-    /// what is declared before it.
+    /// what is declared before it. Only through an instance of a package in
+    /// that package, an error (LRM 4.9, DT0218), can the map lead to itself:
+    /// then the actual is not known (see [`mapped_package_query`]).
     fn actual(&self, site: &Container, formal: &DeclKey) -> Option<Container> {
         // An instance that another instance holds: the generic map stands in
         // the uninstantiated package, and names what is declared there.
@@ -201,6 +227,11 @@ impl Seen<'_> {
             let p = self.actual(&Container::Decl(k.uninstantiated()), formal)?;
             return Some(self.container(&p, Some((i, k))));
         }
+        mapped_package_query(self.db, self.project, site.clone(), formal.clone())
+    }
+
+    /// The same for an instance that no other one holds.
+    fn mapped(&self, site: &Container, formal: &DeclKey) -> Option<Container> {
         let (at, map, exprs) = self.generic_map(site)?;
         let formals = match export_source_query(self.db, self.project, site.clone()) {
             ExportSource::Through(Container::Unit(u), _) => {

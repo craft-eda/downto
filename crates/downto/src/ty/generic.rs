@@ -292,7 +292,8 @@ pub(super) fn actuals_of(t: &mut Typer<'_>, site: &Container) -> Option<Instance
 /// again: what it denotes would have no end. That is so when it is declared
 /// in `of` (LRM 4.9, 6.5.5; DT0218, DT0211), when `of` or an instance it is
 /// named through lies in another unit of a cycle of units (LRM 13.5;
-/// DT0211), and when an instance it is named through is one of these. In
+/// DT0211), when an instance it is named through is one of these, and when it
+/// does not end before the site, as one that such an instance leads to. In
 /// every other text a package ends before a name of it, also one through an
 /// instance, as that instance follows its package. So following the names
 /// goes back in the text, and ends.
@@ -305,6 +306,9 @@ fn leads_back(db: &dyn Db, project: Project, site: &Container, of: &Uninstantiat
         Some(DeclKind::InterfacePackage { .. } | DeclKind::PackageInstance)
     ) {
         return false;
+    }
+    if !precedes(db, p, k) {
+        return true;
     }
     let mut at = p;
     loop {
@@ -327,6 +331,26 @@ fn leads_back(db: &dyn Db, project: Project, site: &Container, of: &Uninstantiat
     // The package of another instance is not the one around the site.
     !matches!(p, Container::Decl(c) if c.instance.is_some())
         && super::shape::shape(db, project, site, of).is_some_and(|s| s.inside(k))
+}
+
+/// Whether the package `p` ends before the declaration `k` where one text
+/// declares both, as it does for every name but one through an instance of a
+/// package inside itself. The generics of `p` then stand before `k` too, so
+/// following interface packages to those of what they name ends.
+fn precedes(db: &dyn Db, p: &Container, k: &DeclKey) -> bool {
+    let Container::Decl(p) = p else {
+        return true;
+    };
+    if p.arena != k.arena {
+        return true;
+    }
+    let within = k.region.strip_prefix(&*p.region).and_then(|r| r.first());
+    if matches!(within, Some(RegionSeg::Decl(n, w)) if *n == p.name && *w == p.which) {
+        return false;
+    }
+    let (file, ast, key) = super::arena::split(k.arena);
+    let table = crate::resolve::table_query(db, file, ast, key);
+    table.find(&p.uninstantiated()) < table.find(&k.uninstantiated())
 }
 
 /// The uninstantiated subprogram a subprogram instantiation names: the one
