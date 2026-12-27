@@ -6,10 +6,18 @@
 use downto::api::{ElabRequest, Session};
 use downto::base::{Severity, SourceId};
 use std::fmt::Write as _;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// The variable that tells a child process what to analyse.
 const TASK: &str = "DOWNTO_NESTING_TASK";
+
+/// The task that counts the instances followed, and analyses no shape.
+const FOLLOWED: &str = "instances followed";
+
+/// How long a child process may take, many times what the slowest does: work
+/// that grows faster than the nesting has no end in it.
+const LIMIT: Duration = Duration::from_secs(240);
 
 /// The stack of the thread that analyses, in MiB. Code that is not optimised
 /// needs several times as much.
@@ -160,6 +168,32 @@ const WAITS: &str = "package i is new work.p0 generic map (k => g); constant s :
 
 const PACKAGES: &[Packages] = &[
     Packages {
+        name: THROUGH,
+        body: false,
+        actual: "k + 1",
+        member: (
+            "package h is generic (v : integer); constant c : integer := v + k; end package; \
+             package j is new i.h generic map (v => 1); constant c : integer := j.c;",
+            "package h is generic (v : integer); constant c : integer := v + k; end package; \
+             constant c : integer := k;",
+        ),
+        top: WAITS,
+    },
+    Packages {
+        name: BESIDE,
+        body: false,
+        actual: "k + 1",
+        member: (
+            "package h is generic (v : integer); constant c : integer := v + k; end package; \
+             package g is generic (w : integer); package j is new i.h generic map (v => w); \
+             constant c : integer := j.c; end package; \
+             package q is new g generic map (w => 1); constant c : integer := q.c;",
+            "package h is generic (v : integer); constant c : integer := v + k; end package; \
+             constant c : integer := k;",
+        ),
+        top: WAITS,
+    },
+    Packages {
         name: "instances in bodies",
         body: true,
         actual: "k + 1",
@@ -286,6 +320,22 @@ fn analyse(name: &str, n: usize) -> usize {
     steps + runs
 }
 
+/// The shape whose instances are each named through the one before.
+const THROUGH: &str = "instances of a package of the instance before";
+
+/// The same, but each is in an instance beside the one it is named through.
+const BESIDE: &str = "instances of a package of an instance beside the one around";
+
+/// The instances that the evaluation of `n` levels of the shape `name` follows
+/// outwards, with every level within the limit.
+fn followed(name: &str, n: usize) -> usize {
+    let mut s = session(source(name, n));
+    s.set_max_nesting(n as u32 + 2);
+    s.count_steps();
+    s.eval(false);
+    s.take_steps().get("instances around").copied().unwrap_or(0)
+}
+
 /// What a child process does; nothing in the process of the test run.
 #[test]
 fn child() {
@@ -295,6 +345,15 @@ fn child() {
     std::thread::Builder::new()
         .stack_size(STACK << 20)
         .spawn(move || {
+            if name == FOLLOWED {
+                let (small, large) = LEVELS[1];
+                for name in [THROUGH, BESIDE] {
+                let (a, b) = (followed(name, small), followed(name, large));
+                assert!(a >= small, "{name}: only {a} instances are counted");
+                assert!(b <= a * 5, "{name}: {a} for {small} levels, {b} for {large}");
+                }
+                return;
+            }
             let packages = !CHAINS.iter().any(|c| c.0 == name);
             let (small, large) = LEVELS[usize::from(packages)];
             let (a, b) = (analyse(&name, small), analyse(&name, large));
@@ -310,11 +369,23 @@ fn assert_ends(names: impl Iterator<Item = &'static str>) {
     let exe = std::env::current_exe().expect("the test binary");
     let mut failed = String::new();
     for name in names {
-        let out = Command::new(&exe)
+        let mut child = Command::new(&exe)
             .args(["nesting::child", "--exact", "--nocapture"])
             .env(TASK, name)
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .expect("a child process");
+        let start = Instant::now();
+        while child.try_wait().expect("a status").is_none() {
+            if start.elapsed() > LIMIT {
+                let _ = writeln!(failed, "{name}: no end in {LIMIT:?}");
+                child.kill().expect("a child process to stop");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let out = child.wait_with_output().expect("the output of the child");
         let text = String::from_utf8_lossy(&out.stdout);
         if !out.status.success() || !text.contains("1 passed") {
             let err = String::from_utf8_lossy(&out.stderr);
@@ -335,6 +406,13 @@ fn nested_declarations_end_on_a_small_stack() {
 #[test]
 fn nested_package_instances_end_on_a_small_stack() {
     assert_ends(PACKAGES.iter().map(|p| p.name));
+}
+
+/// Finding the instance that each one is seen through follows a number of
+/// instances linear in the nesting, not all those around for each.
+#[test]
+fn nested_package_instances_follow_few_instances() {
+    assert_ends(std::iter::once(FOLLOWED));
 }
 
 /// So do declarations of other library units, in any order of the units.

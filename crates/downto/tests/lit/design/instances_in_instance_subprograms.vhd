@@ -18,14 +18,6 @@
 -- CHECK-NEXT: type 15: std.standard.integer range 0 to 6
 -- CHECK-NEXT: type 16: vec = work.top(rtl).g.pj.vec array (type 15 range 0 to 6) of type 0
 -- CHECK-NEXT: type 17: pair = work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].l1.pair record (a : type 16; b : type 16)
--- CHECK-NEXT: unknown 0: the value of constant c: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the value of constant c is not evaluated (local-instance) (in work.top(rtl))
--- CHECK-NEXT: unknown 1: the value of constant c: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the value of constant c is not evaluated (local-instance) (in work.top(rtl))
--- CHECK-NEXT: unknown 2: the value of constant c: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the value of constant c is not evaluated (local-instance) (in work.top(rtl))
--- CHECK-NEXT: unknown 3: the value of constant c: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the value of constant c is not evaluated (local-instance) (in work.top(rtl))
--- CHECK-NEXT: unknown 4: the value of constant c: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the value of constant c is not evaluated (local-instance) (in work.top(rtl))
--- CHECK-NEXT: unknown 5: the value of constant c: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the value of constant c is not evaluated (local-instance) (in work.top(rtl))
--- CHECK-NEXT: unknown 6: the value of constant c: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the value of constant c is not evaluated (local-instance) (in work.top(rtl))
--- CHECK-NEXT: unknown 7: the value of constant c: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the value of constant c is not evaluated (local-instance) (in work.top(rtl))
 -- CHECK-NEXT: port i : in type 0, unresolved at
 -- CHECK-NEXT: port o : out type 3, unresolved at
 -- CHECK-NEXT: block 1 g in 0: for generate, m : type 4 = 1 at
@@ -44,7 +36,7 @@
 -- CHECK-NEXT: o(2) <= type 2'val(((subprogram 23(i) + subprogram 31(i)) mod 2)) : type 5
 -- CHECK-NEXT: subprogram 0: impure function work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].b1.get[std.standard.integer return std.standard.integer] return type 0 in subprogram 7 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
--- CHECK-NEXT: return value (((a + 7) + gs) + w) : type 4
+-- CHECK-NEXT: return value (((a + 7) + gs) + 1) : type 4
 -- CHECK-NEXT: subprogram 1: function work.top(rtl).g.pi.len[work.top(rtl).g.gp.vec return std.standard.integer] return type 0 in block 1 at
 -- CHECK-NEXT: parameter x : constant in type 7 at
 -- CHECK-NEXT: return value 2
@@ -55,14 +47,14 @@
 -- CHECK-NEXT: return value subprogram 1(p.a) : type 0
 -- CHECK-NEXT: subprogram 3: impure function work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p1(body).lf[std.standard.integer return std.standard.integer].l2.deep[std.standard.integer return std.standard.integer] return type 0 in subprogram 4 at
 -- CHECK-NEXT: parameter b : constant in type 0 at
--- CHECK-NEXT: return value (((((((b + q) + c) + y) + w) + gs) + n) + a) : type 4
+-- CHECK-NEXT: return value (((((((b + 5) + 2) + 1) + 1) + gs) + n) + a) : type 4
 -- CHECK-NEXT: subprogram 4: impure function work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p1.lf[std.standard.integer return std.standard.integer] return type 0 in subprogram 7 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
 -- CHECK-NEXT: constant q of work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p1(body).lf[std.standard.integer return std.standard.integer].l2 : type 0 = 5 at
 -- CHECK-NEXT: return value subprogram 3(a) : type 0
 -- CHECK-NEXT: subprogram 5: impure function work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p2(body).lf[std.standard.integer return std.standard.integer].l2.deep[std.standard.integer return std.standard.integer] return type 0 in subprogram 6 at
 -- CHECK-NEXT: parameter b : constant in type 0 at
--- CHECK-NEXT: return value (((((((b + q) + c) + y) + w) + gs) + n) + a) : type 4
+-- CHECK-NEXT: return value (((((((b + 5) + 3) + 2) + 1) + gs) + n) + a) : type 4
 -- CHECK-NEXT: subprogram 6: impure function work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p2.lf[std.standard.integer return std.standard.integer] return type 0 in subprogram 7 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
 -- CHECK-NEXT: constant q of work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p2(body).lf[std.standard.integer return std.standard.integer].l2 : type 0 = 5 at
@@ -71,14 +63,14 @@
 -- CHECK-NEXT: parameter n : constant in type 0 at
 -- CHECK-NEXT: constant y of work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].b1 : type 0 = 7 at
 -- CHECK-NEXT: constant y of work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p1 : type 0 = 1 at
--- CHECK-NEXT: constant c of work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p1 : type 0 = unknown 0 at
+-- CHECK-NEXT: constant c of work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p1 : type 0 = 2 at
 -- CHECK-NEXT: constant y of work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p2 : type 0 = 2 at
--- CHECK-NEXT: constant c of work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p2 : type 0 = unknown 1 at
+-- CHECK-NEXT: constant c of work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p2 : type 0 = 3 at
 -- CHECK-NEXT: variable v : type 7 at
 -- CHECK-NEXT: return value (((subprogram 0(n) + subprogram 2(v)) + subprogram 4(n)) + subprogram 6(n)) : type 4
 -- CHECK-NEXT: subprogram 8: impure function work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].b1.get[std.standard.integer return std.standard.integer] return type 0 in subprogram 15 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
--- CHECK-NEXT: return value (((a + 7) + gs) + w) : type 4
+-- CHECK-NEXT: return value (((a + 7) + gs) + 5) : type 4
 -- CHECK-NEXT: subprogram 9: function work.top(rtl).g.pj.len[work.top(rtl).g.gp.vec return std.standard.integer] return type 0 in block 1 at
 -- CHECK-NEXT: parameter x : constant in type 10 at
 -- CHECK-NEXT: return value 6
@@ -89,14 +81,14 @@
 -- CHECK-NEXT: return value subprogram 9(p.a) : type 0
 -- CHECK-NEXT: subprogram 11: impure function work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p1(body).lf[std.standard.integer return std.standard.integer].l2.deep[std.standard.integer return std.standard.integer] return type 0 in subprogram 12 at
 -- CHECK-NEXT: parameter b : constant in type 0 at
--- CHECK-NEXT: return value (((((((b + q) + c) + y) + w) + gs) + n) + a) : type 4
+-- CHECK-NEXT: return value (((((((b + 5) + 6) + 1) + 5) + gs) + n) + a) : type 4
 -- CHECK-NEXT: subprogram 12: impure function work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p1.lf[std.standard.integer return std.standard.integer] return type 0 in subprogram 15 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
 -- CHECK-NEXT: constant q of work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p1(body).lf[std.standard.integer return std.standard.integer].l2 : type 0 = 5 at
 -- CHECK-NEXT: return value subprogram 11(a) : type 0
 -- CHECK-NEXT: subprogram 13: impure function work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p2(body).lf[std.standard.integer return std.standard.integer].l2.deep[std.standard.integer return std.standard.integer] return type 0 in subprogram 14 at
 -- CHECK-NEXT: parameter b : constant in type 0 at
--- CHECK-NEXT: return value (((((((b + q) + c) + y) + w) + gs) + n) + a) : type 4
+-- CHECK-NEXT: return value (((((((b + 5) + 7) + 2) + 5) + gs) + n) + a) : type 4
 -- CHECK-NEXT: subprogram 14: impure function work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p2.lf[std.standard.integer return std.standard.integer] return type 0 in subprogram 15 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
 -- CHECK-NEXT: constant q of work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p2(body).lf[std.standard.integer return std.standard.integer].l2 : type 0 = 5 at
@@ -105,14 +97,14 @@
 -- CHECK-NEXT: parameter n : constant in type 0 at
 -- CHECK-NEXT: constant y of work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].b1 : type 0 = 7 at
 -- CHECK-NEXT: constant y of work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p1 : type 0 = 1 at
--- CHECK-NEXT: constant c of work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p1 : type 0 = unknown 2 at
+-- CHECK-NEXT: constant c of work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p1 : type 0 = 6 at
 -- CHECK-NEXT: constant y of work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p2 : type 0 = 2 at
--- CHECK-NEXT: constant c of work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p2 : type 0 = unknown 3 at
+-- CHECK-NEXT: constant c of work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p2 : type 0 = 7 at
 -- CHECK-NEXT: variable v : type 10 at
 -- CHECK-NEXT: return value (((subprogram 8(n) + subprogram 10(v)) + subprogram 12(n)) + subprogram 14(n)) : type 4
 -- CHECK-NEXT: subprogram 16: impure function work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].b1.get[std.standard.integer return std.standard.integer] return type 0 in subprogram 23 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
--- CHECK-NEXT: return value (((a + 7) + gs) + w) : type 4
+-- CHECK-NEXT: return value (((a + 7) + gs) + 2) : type 4
 -- CHECK-NEXT: subprogram 17: function work.top(rtl).g.pi.len[work.top(rtl).g.gp.vec return std.standard.integer] return type 0 in block 2 at
 -- CHECK-NEXT: parameter x : constant in type 13 at
 -- CHECK-NEXT: return value 3
@@ -123,14 +115,14 @@
 -- CHECK-NEXT: return value subprogram 17(p.a) : type 0
 -- CHECK-NEXT: subprogram 19: impure function work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p1(body).lf[std.standard.integer return std.standard.integer].l2.deep[std.standard.integer return std.standard.integer] return type 0 in subprogram 20 at
 -- CHECK-NEXT: parameter b : constant in type 0 at
--- CHECK-NEXT: return value (((((((b + q) + c) + y) + w) + gs) + n) + a) : type 4
+-- CHECK-NEXT: return value (((((((b + 5) + 3) + 1) + 2) + gs) + n) + a) : type 4
 -- CHECK-NEXT: subprogram 20: impure function work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p1.lf[std.standard.integer return std.standard.integer] return type 0 in subprogram 23 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
 -- CHECK-NEXT: constant q of work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p1(body).lf[std.standard.integer return std.standard.integer].l2 : type 0 = 5 at
 -- CHECK-NEXT: return value subprogram 19(a) : type 0
 -- CHECK-NEXT: subprogram 21: impure function work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p2(body).lf[std.standard.integer return std.standard.integer].l2.deep[std.standard.integer return std.standard.integer] return type 0 in subprogram 22 at
 -- CHECK-NEXT: parameter b : constant in type 0 at
--- CHECK-NEXT: return value (((((((b + q) + c) + y) + w) + gs) + n) + a) : type 4
+-- CHECK-NEXT: return value (((((((b + 5) + 4) + 2) + 2) + gs) + n) + a) : type 4
 -- CHECK-NEXT: subprogram 22: impure function work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p2.lf[std.standard.integer return std.standard.integer] return type 0 in subprogram 23 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
 -- CHECK-NEXT: constant q of work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p2(body).lf[std.standard.integer return std.standard.integer].l2 : type 0 = 5 at
@@ -139,14 +131,14 @@
 -- CHECK-NEXT: parameter n : constant in type 0 at
 -- CHECK-NEXT: constant y of work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].b1 : type 0 = 7 at
 -- CHECK-NEXT: constant y of work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p1 : type 0 = 1 at
--- CHECK-NEXT: constant c of work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p1 : type 0 = unknown 4 at
+-- CHECK-NEXT: constant c of work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p1 : type 0 = 3 at
 -- CHECK-NEXT: constant y of work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p2 : type 0 = 2 at
--- CHECK-NEXT: constant c of work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p2 : type 0 = unknown 5 at
+-- CHECK-NEXT: constant c of work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].p2 : type 0 = 4 at
 -- CHECK-NEXT: variable v : type 13 at
 -- CHECK-NEXT: return value (((subprogram 16(n) + subprogram 18(v)) + subprogram 20(n)) + subprogram 22(n)) : type 4
 -- CHECK-NEXT: subprogram 24: impure function work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].b1.get[std.standard.integer return std.standard.integer] return type 0 in subprogram 31 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
--- CHECK-NEXT: return value (((a + 7) + gs) + w) : type 4
+-- CHECK-NEXT: return value (((a + 7) + gs) + 6) : type 4
 -- CHECK-NEXT: subprogram 25: function work.top(rtl).g.pj.len[work.top(rtl).g.gp.vec return std.standard.integer] return type 0 in block 2 at
 -- CHECK-NEXT: parameter x : constant in type 16 at
 -- CHECK-NEXT: return value 7
@@ -157,14 +149,14 @@
 -- CHECK-NEXT: return value subprogram 25(p.a) : type 0
 -- CHECK-NEXT: subprogram 27: impure function work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p1(body).lf[std.standard.integer return std.standard.integer].l2.deep[std.standard.integer return std.standard.integer] return type 0 in subprogram 28 at
 -- CHECK-NEXT: parameter b : constant in type 0 at
--- CHECK-NEXT: return value (((((((b + q) + c) + y) + w) + gs) + n) + a) : type 4
+-- CHECK-NEXT: return value (((((((b + 5) + 7) + 1) + 6) + gs) + n) + a) : type 4
 -- CHECK-NEXT: subprogram 28: impure function work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p1.lf[std.standard.integer return std.standard.integer] return type 0 in subprogram 31 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
 -- CHECK-NEXT: constant q of work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p1(body).lf[std.standard.integer return std.standard.integer].l2 : type 0 = 5 at
 -- CHECK-NEXT: return value subprogram 27(a) : type 0
 -- CHECK-NEXT: subprogram 29: impure function work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p2(body).lf[std.standard.integer return std.standard.integer].l2.deep[std.standard.integer return std.standard.integer] return type 0 in subprogram 30 at
 -- CHECK-NEXT: parameter b : constant in type 0 at
--- CHECK-NEXT: return value (((((((b + q) + c) + y) + w) + gs) + n) + a) : type 4
+-- CHECK-NEXT: return value (((((((b + 5) + 8) + 2) + 6) + gs) + n) + a) : type 4
 -- CHECK-NEXT: subprogram 30: impure function work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p2.lf[std.standard.integer return std.standard.integer] return type 0 in subprogram 31 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
 -- CHECK-NEXT: constant q of work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p2(body).lf[std.standard.integer return std.standard.integer].l2 : type 0 = 5 at
@@ -173,12 +165,12 @@
 -- CHECK-NEXT: parameter n : constant in type 0 at
 -- CHECK-NEXT: constant y of work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].b1 : type 0 = 7 at
 -- CHECK-NEXT: constant y of work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p1 : type 0 = 1 at
--- CHECK-NEXT: constant c of work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p1 : type 0 = unknown 6 at
+-- CHECK-NEXT: constant c of work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p1 : type 0 = 7 at
 -- CHECK-NEXT: constant y of work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p2 : type 0 = 2 at
--- CHECK-NEXT: constant c of work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p2 : type 0 = unknown 7 at
+-- CHECK-NEXT: constant c of work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p2 : type 0 = 8 at
 -- CHECK-NEXT: variable v : type 16 at
 -- CHECK-NEXT: return value (((subprogram 24(n) + subprogram 26(v)) + subprogram 28(n)) + subprogram 30(n)) : type 4
--- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0600]: the value of constant c is not evaluated (local-instance) (in work.top(rtl))
+-- CHECK-NOT: warning
 
 -- FILE: t.vhd
 package lib is

@@ -65,6 +65,10 @@ struct Callable {
     weight: u64,
 }
 
+/// Why a subprogram is not lowered in the subprograms around it: it is of an
+/// instance that they declare of a package they are of (LRM 4.9).
+const WITHIN_ITSELF: &str = "is of a package that is instantiated inside itself";
+
 /// A subprogram that no subprogram declares, in one place, with all that are
 /// declared in it.
 ///
@@ -482,7 +486,10 @@ impl<'a> Build<'a> {
         if let Some(&u) = self.callees.get(k) {
             return Callee::Unknown(u);
         }
-        let gap = Gap::Unsupported(why);
+        let gap = match why {
+            WITHIN_ITSELF => self.stopped(k, Stop::NotStatic(Why::Endless), false),
+            _ => Gap::Unsupported(why),
+        };
         let u = self.unknown(gap, format!("subprogram {}", k.name), span);
         self.callees.insert(k.clone(), u);
         self.log.push(Logged::Callee(k.clone()));
@@ -605,6 +612,29 @@ impl<'a> Build<'a> {
         }
     }
 
+    /// Whether the subprogram `k`, declared at the entry `level` of
+    /// `contexts`, is of an instance of a package that a callee around it is of
+    /// another instance of. Such instances within each other have no end.
+    fn is_within_itself(&self, k: &DeclKey, level: usize) -> bool {
+        let around = |k: &DeclKey| k.instance.as_ref().map(|i| i.container.clone());
+        let chain = |c: Container| {
+            std::iter::successors(Some(c), |c| match c {
+                Container::Decl(k) => around(k),
+                Container::Unit(_) => None,
+            })
+        };
+        let package = |c: &Container| eval::package_of(self.db, self.project, c);
+        let own: Vec<_> = (around(k).into_iter().flat_map(chain))
+            .filter_map(|c| package(&c).map(|p| (c, p)))
+            .collect();
+        let callees = self.contexts[..=level].iter();
+        !own.is_empty()
+            && callees
+                .filter_map(|c| c.through.as_ref())
+                .flat_map(|t| chain(t.0.container.clone()))
+                .any(|c| package(&c).is_some_and(|p| own.iter().any(|(o, q)| *q == p && *o != c)))
+    }
+
     /// The subprogram `k`, or why no call of it is lowered.
     fn callable(&mut self, k: &DeclKey) -> R<Result<Rc<Callable>, &'static str>> {
         let Some(k) = self.canonical(k) else {
@@ -650,6 +680,9 @@ impl<'a> Build<'a> {
                 None => Origin::Missing,
             },
         };
+        if self.is_within_itself(k, level) {
+            return Ok(Err(WITHIN_ITSELF));
+        }
         let (keys, shaping, span) = match &source {
             Origin::Body(b) => (
                 self.parameter_keys(*b)?,

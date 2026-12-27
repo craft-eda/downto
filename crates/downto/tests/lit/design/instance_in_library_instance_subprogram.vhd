@@ -11,7 +11,7 @@
 -- CHECK-NEXT: o <= subprogram 1(i) : type 0
 -- CHECK-NEXT: subprogram 0: impure function work.pi(body).outer[std.standard.integer return std.standard.integer].l1.lf[std.standard.integer return std.standard.integer] return type 0 in subprogram 1 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
--- CHECK-NEXT: return value ((a + y) + global 0) : type 1
+-- CHECK-NEXT: return value ((a + 7) + global 0) : type 1
 -- CHECK-NEXT: subprogram 1: impure function work.pi.outer[std.standard.integer return std.standard.integer] return type 0 at
 -- CHECK-NEXT: parameter n : constant in type 0 at
 -- CHECK-NEXT: constant y of work.pi(body).outer[std.standard.integer return std.standard.integer].l1 : type 0 = 7 at
