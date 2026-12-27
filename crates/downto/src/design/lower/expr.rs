@@ -116,6 +116,9 @@ struct Called {
     given: Vec<bool>,
     /// None for a procedure.
     result: Option<Subtype>,
+    /// The type a universal result is converted to implicitly: that of a
+    /// quotient of two physical values (LRM 9.3.6).
+    converted: Option<Ty>,
     /// The operand types of the predefined operation, with which `&` tells
     /// an element from an array.
     params: Vec<Ty>,
@@ -300,7 +303,7 @@ impl<'a> Build<'a> {
             formal: None,
             actual: HirActual::Expr(x),
         }];
-        self.call(&mut t, frame, arena, (&o, None), &args, 0)?;
+        self.call(&mut t, frame, arena, (&o, None, None), &args, 0)?;
         self.run(t).map(Some)
     }
 
@@ -682,17 +685,24 @@ impl<'a> Build<'a> {
                 }
             }
             (HirExpr::Name(_) | HirExpr::Selected { .. }, Via::Overload(o)) => {
-                return self.call(t, f, arena, (&o, Some(x)), &[], tries);
+                return self.call(t, f, arena, (&o, Some(x), Some(ty)), &[], tries);
             }
             (HirExpr::Unary { operand, .. }, Via::Overload(o)) => {
-                return self.call(t, f, arena, (&o, None), &[positional(operand)], tries);
+                return self.call(
+                    t,
+                    f,
+                    arena,
+                    (&o, None, Some(ty)),
+                    &[positional(operand)],
+                    tries,
+                );
             }
             (HirExpr::Binary { lhs, rhs, .. }, Via::Overload(o)) => {
                 let args = [positional(lhs), positional(rhs)];
-                return self.call(t, f, arena, (&o, None), &args, tries);
+                return self.call(t, f, arena, (&o, None, Some(ty)), &args, tries);
             }
             (HirExpr::Apply { prefix, args }, Via::Overload(o)) => {
-                return self.call(t, f, arena, (&o, Some(prefix)), &args, tries);
+                return self.call(t, f, arena, (&o, Some(prefix), Some(ty)), &args, tries);
             }
             (HirExpr::Apply { prefix, args }, Via::Conversion) => {
                 let operand = match args.as_slice() {
@@ -1476,13 +1486,13 @@ impl<'a> Build<'a> {
     }
 
     /// A call of `o`, or an operation of it, by `name` if it has one, with
-    /// the arguments `args` (LRM 9.3.4).
+    /// the arguments `args` (LRM 9.3.4), as an expression of the type `ty`.
     fn call(
         &mut self,
         t: &mut Tree<'_>,
         f: Frame,
         arena: Arena,
-        (o, name): (&Overload, Option<Hir>),
+        (o, name, ty): (&Overload, Option<Hir>, Option<Ty>),
         args: &[Assoc],
         tries: u8,
     ) -> R<()> {
@@ -1558,6 +1568,11 @@ impl<'a> Build<'a> {
             });
         }
         let params = formals.iter().map(|p| p.subtype.base.clone()).collect();
+        let universal = |t: &Ty| matches!(t, Ty::UniversalInteger | Ty::UniversalReal);
+        let converted = ty.filter(|t| {
+            let own = result.as_ref().map(|r| &r.base);
+            own.is_some_and(|own| universal(own) && own != t)
+        });
         t.todo.push(Task::Call(
             f,
             Box::new(Called {
@@ -1566,6 +1581,7 @@ impl<'a> Build<'a> {
                 method: object.is_some(),
                 given,
                 result,
+                converted,
                 params,
             }),
         ));
@@ -1735,9 +1751,10 @@ impl<'a> Build<'a> {
             .iter()
             .map(|g| g.then(|| list.next().map(|n| n.expr)).flatten())
             .collect();
-        let ty = match &c.result {
-            Some(r) => Some(self.result(&c, r, &operands, t.what, f.span)?),
-            None => None,
+        let ty = match (&c.converted, &c.result) {
+            (Some(to), _) => Some(self.first(to, t.what, f.span)?),
+            (None, Some(r)) => Some(self.result(&c, r, &operands, t.what, f.span)?),
+            (None, None) => None,
         };
         let callee = self.callee(&c, &operands, f.span)?;
         let call = Call {
