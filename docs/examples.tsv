@@ -426,6 +426,7 @@ WS-2	items_have_the_values_of_the_source
 WS-2	shapes_have_items_or_their_reason_in_every_place
 WS-2	mutated_fixtures_have_words
 WS-2	a_missing_part_of_the_hierarchy_observes_what_it_can_hold
+WS-2	what_runs_with_a_net_or_outside_vhdl_observes
 WS-3	items_have_the_values_of_the_source
 WS-3	lit::word
 WS-4	lit::word

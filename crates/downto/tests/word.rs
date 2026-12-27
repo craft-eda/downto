@@ -8,7 +8,7 @@
 //! with signals and once for each of several sets of constants, whose items
 //! have the values that the tool computed.
 use downto::SourceId;
-use downto::api::{ElabRequest, Session, WordLimits, WordReport};
+use downto::api::{Severity, ElabRequest, Session, WordLimits, WordReport};
 use downto::design::{
     self, BaseType, BinaryOp, Bounds, Callee, Choice, DesignUnit, Direction, Elements, ExprId,
     IndexRange, Init, Known, ObjectId, ObjectKind, Operation, Range, Segment, Selector, TypeId,
@@ -65,6 +65,10 @@ pub fn check_report(report: &WordReport) -> Counts<'static> {
     let warnings: HashSet<(usize, usize, &str)> = (report.diagnostics.iter())
         .map(|(_, d)| (d.span.range.start, d.span.range.end, d.code))
         .collect();
+    if (report.diagnostics.iter()).any(|(_, d)| d.severity == Severity::Error) {
+        let mut units = report.units.iter();
+        assert!(units.all(|w| w.items.is_empty()), "items of a failed run");
+    }
     // What runs in place of a foreign architecture sees all signals.
     if report.design.units.iter().any(|d| is_foreign(&d.unit)) {
         assert!(report.units.iter().all(|w| w.items.is_empty()));
@@ -1644,7 +1648,7 @@ fn a_missing_part_of_the_hierarchy_observes_what_it_can_hold() {
         (format!("g : if given = 1 generate {instance} end generate;"), 128, 100, false),
         (
             format!(
-                "g : if p'length = 0 generate elsif given = 1 generate {instance} \
+                "g : if false generate elsif given = 1 generate {instance} \
                  else generate end generate;"
             ),
             128,
@@ -1738,12 +1742,124 @@ fn a_missing_part_of_the_hierarchy_observes_what_it_can_hold() {
                 assert_eq!(missing == 0, *complete, "{statement}");
                 let top = report.units.last().unwrap();
                 let items = top.items.len();
+                let mut diagnostics = report.diagnostics.iter();
+                let failed = diagnostics.any(|(_, d)| d.severity == Severity::Error);
                 let expected = match (complete, all) {
+                    _ if failed => 0,
                     (true, _) => 3,
                     (false, true) => 0,
                     (false, false) => 1,
                 };
                 assert_eq!(items, expected, "{statement}\nwith {library}:\n{content}");
+            }
+        }
+    }
+}
+
+/// What a design that is complete can hold that turns the activity of `s`, or
+/// that of every signal, into a value: a conversion function that is evaluated
+/// again with the net (LRM 14.7.3.3, 14.7.3.4), and what is outside VHDL and no
+/// pure function, called or evaluated while the design is elaborated (LRM 4.2.1,
+/// 21.3.2.5).
+#[test]
+fn what_runs_with_a_net_or_outside_vhdl_observes() {
+    let probe = "impure function probe return integer;\n\
+                 attribute foreign of probe : function is \"lib probe\";\n";
+    let look = "procedure look;\nattribute foreign of look : procedure is \"lib look\";\n";
+    let steady = "function steady(x : bit) return bit;\n\
+                  attribute foreign of steady : function is \"lib steady\";\n";
+    let odd = "impure function odd(x : bit) return bit is begin return x xor b; end;\n\
+               impure function again(x : bit) return bit is begin return odd(x); end;\n\
+               function pure_one(x : bit) return bit is begin return not x; end;\n\
+               component cell is port (p : in bit); end component;\n";
+    let wrap = "impure function wrap return integer;\n";
+    let wrapped = "impure function probe return integer is begin return 0; end;\n\
+                   impure function wrap return integer is begin return probe; end;\n";
+    let steady_body = "function steady(x : bit) return bit is begin return x; end;\n\
+                       constant c : bit := steady('1');\n";
+    let grid = "type grid is array (0 to 1, 0 to 1) of bit;\nsignal m : grid;\n";
+    let unknown = "m <= ((a, b), (b, a));\n";
+    // The declarations of a package, of its body, and of `top`, the statements
+    // of `top`, and which of `s` and `t` are observed.
+    let cases = [
+        ("", "", odd, "u : entity work.sub port map (p => odd(s), q => open);", "s"),
+        ("", "", odd, "u : entity work.sub port map (p => again(s), q => open);", "s"),
+        ("", "", odd, "u : entity work.sub port map (p => pure_one(s), q => open);", ""),
+        ("", "", odd, "k : block port (p : in bit); port map (p => odd(s)); begin end block;", "s"),
+        ("", "", odd, "k : block port (p : in bit); port map (p => pure_one(s)); begin end block;", ""),
+        ("", "", odd, "u : entity work.outer port map (p => odd(s));", "s"),
+        ("", "", odd, "u : entity work.sub port map (p => a, odd(q) => z);", "?"),
+        ("", "", odd, "k : block port (p : in bit; q : out bit); port map (p => s, odd(q) => z); begin end block;", "?"),
+        ("", "", odd, "u : component cell port map (p => odd(s));", "s"),
+        (steady, "", "", "u : entity work.sub port map (p => work.p.steady(s), q => open);", ""),
+        (steady, "", grid, unknown, "?"),
+        // A subprogram outside VHDL, called or not.
+        (probe, "", "", "", ""),
+        (look, "", "", "", ""),
+        (probe, "", "", "process (b) begin z <= bit'val(work.p.probe); end process;", "st"),
+        (look, "", "", "process (b) begin work.p.look; end process;", "st"),
+        (look, "", "", "work.p.look;", "st"),
+        (probe, "", grid, unknown, "st"),
+        (look, "", grid, unknown, "st"),
+        // One with a body in VHDL too, which evaluation runs, counts as called.
+        (&format!("{probe}{wrap}"), wrapped, "", "", "st"),
+        (&format!("{probe}{wrap}"), wrapped, "", "process (b) begin z <= bit'val(work.p.wrap); end process;", "st"),
+        // Through one with a body.
+        (probe, "", "impure function wrap return integer is begin return work.p.probe; end;\n", "process (b) begin z <= bit'val(wrap); end process;", "st"),
+        (probe, "", "impure function wrap return integer is begin return work.p.probe; end;\n", "", ""),
+        (probe, "", "alias q is work.p.probe [return integer];\n", "process (b) begin z <= bit'val(q); end process;", "st"),
+        (look, "", "procedure wrap is begin work.p.look; end;\n", "wrap;", "st"),
+        (look, "", "function pure_one(x : bit) return bit is begin return x; end;\nconstant c : bit := pure_one('1');\n", "", ""),
+        // While the design is elaborated.
+        (probe, "", "constant c : integer := work.p.probe;\n", "", "st"),
+        (probe, "", "type wide is array (0 to work.p.probe) of bit;\n", "", "st"),
+        (probe, "", "subtype part is integer range 0 to work.p.probe;\n", "", "st"),
+        (probe, "", "", "process (b) subtype part is integer range 0 to work.p.probe; begin end process;", "st"),
+        (probe, "", "", "process (b) variable v : integer := work.p.probe; begin end process;", "st"),
+        (&format!("{probe}{wrap}"), &format!("{wrapped}constant c : integer := wrap;\n"), "", "", "st"),
+        (&format!("{probe}{wrap}constant c : integer;\n"), &format!("{wrapped}constant c : integer := wrap;\n"), "", "", "st"),
+        (steady, steady_body, "", "", ""),
+    ];
+    for (package, package_body, declarations, statements, observed) in &cases {
+        let body = match package_body.is_empty() {
+            true => String::new(),
+            false => format!("package body p is\n{package_body}end;\n"),
+        };
+        let package = format!("package p is\n{package}end;\n{body}");
+        let text = format!(
+            "entity sub is port (p : in bit; q : out bit); end;\n\
+             architecture rtl of sub is begin end;\n\
+             entity outer is port (p : in bit); end;\n\
+             architecture rtl of outer is begin\n\
+             i : entity work.sub port map (p => p, q => open);\nend;\n\
+             entity top is port (a, b : in bit; z : out bit); end;\n\
+             architecture rtl of top is\nsignal s, t : bit;\n{declarations}begin\n\
+             s <= a;\nt <= a;\n{statements}\nend;\n"
+        );
+        // A package that `top` does not name can be of any library.
+        let named = format!("{declarations}{statements}").contains("work.p");
+        for library in ["work", "elsewhere"] {
+            if named && library != "work" {
+                continue;
+            }
+            let s = session(&[("t.vhd", "work", &text), ("p.vhd", library, &package)]);
+            let req = ElabRequest::new("work", "top");
+            let report = s.word(&req, WordLimits::default()).unwrap();
+            let errors: Vec<_> = (report.diagnostics.iter())
+                .filter(|(_, d)| d.severity == Severity::Error)
+                .collect();
+            assert!(errors.is_empty(), "{package}{text}{errors:?}");
+            check_report(&report);
+            if *observed == "?" {
+                continue;
+            }
+            let (d, w) = (report.design.units.last().unwrap(), report.units.last().unwrap());
+            for name in ["s", "t"] {
+                let is_assigned = w.items.iter().any(|i| match i.target.of {
+                    Driven::Object(o) => d.unit.objects[o.index()].name.as_str() == name,
+                    _ => false,
+                });
+                assert_eq!(!is_assigned, observed.contains(name), "{name} of\n{package}{text}");
             }
         }
     }

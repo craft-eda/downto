@@ -213,8 +213,8 @@ pub(super) struct Lower<'a> {
     unit: &'a Unit,
     number: usize,
     observed: &'a Observed,
-    /// Why the statements of the unit are not elaborated, if they are not.
-    outside: Option<&'static str>,
+    /// Why no statement of the unit has items, if that is so.
+    without: Option<(Reason, &'static str)>,
     max_steps: u64,
     types: Types<'a>,
     classes: Vec<Class>,
@@ -246,7 +246,7 @@ pub(super) fn unit(
     of: &DesignUnit,
     number: usize,
     observed: &Observed,
-    outside: Option<&'static str>,
+    without: Option<(Reason, &'static str)>,
     max_steps: u64,
 ) -> WordUnit {
     let unit = &*of.unit;
@@ -264,7 +264,7 @@ pub(super) fn unit(
         unit,
         number,
         observed,
-        outside,
+        without,
         max_steps,
         types: Types::new(&unit.types),
         classes: classes(&unit.types),
@@ -349,9 +349,9 @@ impl<'a> Lower<'a> {
             of: self.of,
             first: None,
         };
-        let plan = match self.outside {
-            Some(why) => {
-                faults.add(Reason::Foreign, p.span, why);
+        let plan = match self.without {
+            Some((reason, why)) => {
+                faults.add(reason, p.span, why);
                 None
             }
             None => self.plan(p, &mut faults),
@@ -1117,7 +1117,8 @@ impl<'a> Lower<'a> {
                     shown()
                 ),
                 Reader::Foreign => format!(
-                    "what has the attribute FOREIGN can read the activity of {} (LRM 20.4.2, 20.5)",
+                    "what has the attribute FOREIGN can read the activity of {} (LRM 20.5, \
+                     21.3.2.5)",
                     shown()
                 ),
                 Reader::Verification => format!(

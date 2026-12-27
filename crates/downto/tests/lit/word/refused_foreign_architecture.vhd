@@ -7,7 +7,7 @@
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.both(rtl)
--- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: what has the attribute FOREIGN can read the activity of o (LRM 20.4.2, 20.5)
+-- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: what has the attribute FOREIGN can read the activity of o (LRM 20.5, 21.3.2.5)
 -- CHECK-NEXT: without item: o
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK: unit 1: work.only(rtl)
@@ -26,37 +26,37 @@
 -- CHECK-NEXT: without item: t
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK: unit 3: work.named(c)
--- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: what has the attribute FOREIGN can read the activity of o (LRM 20.4.2, 20.5)
+-- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: what has the attribute FOREIGN can read the activity of o (LRM 20.5, 21.3.2.5)
 -- CHECK-NEXT: without item: o
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK: unit 4: work.top(rtl)
--- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: what has the attribute FOREIGN can read the activity of x (LRM 20.4.2, 20.5)
+-- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: what has the attribute FOREIGN can read the activity of x (LRM 20.5, 21.3.2.5)
 -- CHECK-NEXT: without item: x
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: what has the attribute FOREIGN can read the activity of y (LRM 20.4.2, 20.5)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: what has the attribute FOREIGN can read the activity of y (LRM 20.5, 21.3.2.5)
 -- CHECK-NEXT: without item: y
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: what has the attribute FOREIGN can read the activity of work.p.common (LRM 20.4.2, 20.5)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: what has the attribute FOREIGN can read the activity of work.p.common (LRM 20.5, 21.3.2.5)
 -- CHECK-NEXT: without item: work.p.common
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: what has the attribute FOREIGN can read the activity of s (LRM 20.4.2, 20.5)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: what has the attribute FOREIGN can read the activity of s (LRM 20.5, 21.3.2.5)
 -- CHECK-NEXT: without item: s
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: what has the attribute FOREIGN can read the activity of t (LRM 20.4.2, 20.5)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: what has the attribute FOREIGN can read the activity of t (LRM 20.5, 21.3.2.5)
 -- CHECK-NEXT: without item: t
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: what has the attribute FOREIGN can read the activity of v (LRM 20.4.2, 20.5)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: what has the attribute FOREIGN can read the activity of v (LRM 20.5, 21.3.2.5)
 -- CHECK-NEXT: without item: v
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of o has no item: what has the attribute FOREIGN can read the activity of o (LRM 20.4.2, 20.5) (in work.both(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of o has no item: what has the attribute FOREIGN can read the activity of o (LRM 20.5, 21.3.2.5) (in work.both(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0702]: the driver of s has no item: the unit is only below architectures with the attribute FOREIGN, whose statements are not elaborated (LRM 14.5.1) (in work.only(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0702]: the driver of o has no item: the unit is only below architectures with the attribute FOREIGN, whose statements are not elaborated (LRM 14.5.1) (in work.only(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0702]: the process has no items: the architecture has the attribute FOREIGN, so its statements are not elaborated (LRM 14.5.1) (in work.model(c))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0702]: the driver of o has no item: the architecture has the attribute FOREIGN, so its statements are not elaborated (LRM 14.5.1) (in work.model(c))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0702]: the driver of s has no item: the architecture has the attribute FOREIGN, so its statements are not elaborated (LRM 14.5.1) (in work.model(c))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0702]: the driver of t has no item: the architecture has the attribute FOREIGN, so its statements are not elaborated (LRM 14.5.1) (in work.model(c))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of o has no item: what has the attribute FOREIGN can read the activity of o (LRM 20.4.2, 20.5) (in work.named(c))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of x has no item: what has the attribute FOREIGN can read the activity of x (LRM 20.4.2, 20.5) (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of y has no item: what has the attribute FOREIGN can read the activity of y (LRM 20.4.2, 20.5) (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of work.p.common has no item: what has the attribute FOREIGN can read the activity of work.p.common (LRM 20.4.2, 20.5) (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of s has no item: what has the attribute FOREIGN can read the activity of s (LRM 20.4.2, 20.5) (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of t has no item: what has the attribute FOREIGN can read the activity of t (LRM 20.4.2, 20.5) (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of v has no item: what has the attribute FOREIGN can read the activity of v (LRM 20.4.2, 20.5) (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of o has no item: what has the attribute FOREIGN can read the activity of o (LRM 20.5, 21.3.2.5) (in work.named(c))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of x has no item: what has the attribute FOREIGN can read the activity of x (LRM 20.5, 21.3.2.5) (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of y has no item: what has the attribute FOREIGN can read the activity of y (LRM 20.5, 21.3.2.5) (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of work.p.common has no item: what has the attribute FOREIGN can read the activity of work.p.common (LRM 20.5, 21.3.2.5) (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of s has no item: what has the attribute FOREIGN can read the activity of s (LRM 20.5, 21.3.2.5) (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of t has no item: what has the attribute FOREIGN can read the activity of t (LRM 20.5, 21.3.2.5) (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of v has no item: what has the attribute FOREIGN can read the activity of v (LRM 20.5, 21.3.2.5) (in work.top(rtl))
 -- FILE: t.vhd
 package p is
   signal common : bit;

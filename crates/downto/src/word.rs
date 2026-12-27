@@ -65,7 +65,16 @@ pub(crate) fn report(
         design,
         mut diagnostics,
     } = crate::design::report(db, project, req)?;
-    let units = units(&design, Sources::new(db, project, &design), limits);
+    let failed = (diagnostics.iter()).any(|(_, d)| d.severity == Severity::Error);
+    let units = if failed {
+        let why = "the run has an error, and only a design without one has items";
+        let without = vec![Some((Reason::Unknown, why)); design.units.len()];
+        units(&design, &Observed::default(), without, limits)
+    } else {
+        let sources = Sources::new(db, project, &design);
+        let observed = Observed::new(&design, sources);
+        units(&design, &observed, outside(&design), limits)
+    };
     diagnostics.extend(warnings(&design, &units));
     crate::design::sort(&mut diagnostics);
     Ok(WordReport {
@@ -75,25 +84,32 @@ pub(crate) fn report(
     })
 }
 
-/// The words of each unit of `design`.
-fn units(design: &Design, sources: Sources, limits: WordLimits) -> Vec<WordUnit> {
-    let observed = Observed::new(design, sources);
-    let outside = outside(design);
-    let units = design.units.iter().zip(outside).enumerate();
+/// Why no statement of a unit has items, if that is so.
+type Without = Option<(Reason, &'static str)>;
+
+/// The words of each unit of `design`, but for those that are `without`.
+fn units(
+    design: &Design,
+    observed: &Observed,
+    without: Vec<Without>,
+    limits: WordLimits,
+) -> Vec<WordUnit> {
+    let units = design.units.iter().zip(without).enumerate();
     units
-        .map(|(i, (d, outside))| lower::unit(d, i, &observed, outside, limits.max_steps))
+        .map(|(i, (d, without))| lower::unit(d, i, observed, without, limits.max_steps))
         .collect()
 }
 
 /// Why the statements of each unit are not elaborated, if they are not: its
 /// architecture is foreign, or every instance of it is below one that is (LRM
 /// 14.5.1).
-fn outside(design: &Design) -> Vec<Option<&'static str>> {
+fn outside(design: &Design) -> Vec<Without> {
     let mut out = vec![
-        Some(
+        Some((
+            Reason::Foreign,
             "the unit is only below architectures with the attribute FOREIGN, whose statements \
              are not elaborated (LRM 14.5.1)"
-        );
+        ));
         design.units.len()
     ];
     if let Some(top) = design.top {
@@ -105,10 +121,11 @@ fn outside(design: &Design) -> Vec<Option<&'static str>> {
             continue;
         }
         if activity::is_foreign(&d.unit) {
-            out[i] = Some(
+            out[i] = Some((
+                Reason::Foreign,
                 "the architecture has the attribute FOREIGN, so its statements are not elaborated \
                  (LRM 14.5.1)",
-            );
+            ));
             continue;
         }
         for c in &d.children {

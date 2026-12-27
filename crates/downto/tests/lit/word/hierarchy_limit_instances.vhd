@@ -1,17 +1,17 @@
--- An instance beyond the limit on instances is not in the design, but it is in the
--- source: one of an architecture with the attribute FOREIGN refuses the driver of
--- `s` too (WS-2, DS-14).
+-- An instance beyond the limit on instances is not in the design, though it is in the
+-- source and could observe any signal. The limit is an error of the run, so no
+-- process has items (WS-2, WS-13, DS-14).
 -- RUN: not downto word --top work.top --max-instances 2 t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.mid(rtl)
 -- CHECK: unit 1: work.top(rtl)
--- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design has something it does not know, which can read the activity of s
+-- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
 -- CHECK-NEXT: without item: s
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0435]: this instance is beyond the limit of 2 instances (in instance :top:m:m)
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of s has no item: the design has something it does not know, which can read the activity of s (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s has no item: the run has an error, and only a design without one has items (in work.top(rtl))
 -- FILE: t.vhd
 entity model is port (p : in bit; o : out bit); end entity;
 architecture c of model is

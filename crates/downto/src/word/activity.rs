@@ -13,7 +13,7 @@ use super::sources::Sources;
 use crate::base::{FastMap, FastSet};
 use crate::design::{
     Attributed, Binding, BlackBoxGenericKind, Body, Call, Callee, Connection, Conversion, Design,
-    DesignUnit, ExprId, ExprKind, GenericKind, GlobalId, GlobalOrigin, Init, Known, ObjectId,
+    DesignUnit, ExprId, ExprKind, GenericKind, GlobalId, GlobalOrigin, Init, Known, Mode, ObjectId,
     ObjectKind, Operation, ParameterClass, Port, Reason, RegionKind, Segment, StmtKind,
     SubprogramKind, Unit, UnknownId,
 };
@@ -21,7 +21,8 @@ use crate::design::{
 /// How the design reads the activity of a signal.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reader {
-    /// By an attribute of it or of a signal of its net.
+    /// By an attribute of it or of a signal of its net, or by what is
+    /// evaluated each time it is active.
     Known,
     /// By an attribute of a signal the design does not know.
     Attribute,
@@ -34,6 +35,7 @@ pub(super) enum Reader {
 }
 
 /// The observed signals of a design.
+#[derive(Default)]
 pub(super) struct Observed {
     /// Those that a name observes.
     known: Reached,
@@ -156,8 +158,26 @@ fn calls(unit: &Unit) -> impl Iterator<Item = &Call> {
     functions.chain(procedures)
 }
 
-/// Whether the value of a guard condition can change without an event on a
-/// signal in it, so that it matters when it is evaluated (LRM 14.7.4).
+/// Whether the result of the callee, if that is known, can depend on more than
+/// the values of its arguments.
+fn is_unsteady(unit: &Unit, callee: &Callee) -> bool {
+    match callee {
+        Callee::Unknown(_) => false,
+        Callee::Operation(o) => {
+            is_edge(unit, o) || matches!(o, Operation::Predefined(n) if n.as_str() == "now")
+        }
+        Callee::Subprogram(s) => {
+            let s = &unit.subprograms[s.index()];
+            !matches!(s.kind, SubprogramKind::Function { pure: true, .. })
+                || (s.parameters.iter()).any(|p| p.class == ParameterClass::Signal)
+        }
+    }
+}
+
+/// Whether the value of a guard condition, or of the actual of a port, can
+/// change without an event on a signal in it, so that it matters when it is
+/// evaluated (LRM 14.7.3.4, 14.7.4). The signals in it are added to `signals`.
+/// What is unknown in it counts as such ([`is_blind`]).
 fn depends_on_evaluation(unit: &Unit, condition: ExprId, signals: &mut Vec<Root>) -> bool {
     let mut found = false;
     let mut todo = vec![condition];
@@ -165,25 +185,13 @@ fn depends_on_evaluation(unit: &Unit, condition: ExprId, signals: &mut Vec<Root>
         let kind = &unit.exprs[e.index()].kind;
         match kind {
             ExprKind::Object(_) | ExprKind::Global(_) => signals.extend(root(unit, e, false)),
-            ExprKind::Unknown(_) => found = true,
             ExprKind::Attribute { attribute, .. } => {
                 found |= matches!(
                     attribute.as_str(),
                     "event" | "last_value" | "last_event" | "driving" | "driving_value"
                 );
             }
-            ExprKind::Call(c) => match &c.callee {
-                Callee::Unknown(_) => found = true,
-                Callee::Operation(o) => {
-                    found |= is_edge(unit, o)
-                        || matches!(o, Operation::Predefined(n) if n.as_str() == "now");
-                }
-                Callee::Subprogram(s) => {
-                    let s = &unit.subprograms[s.index()];
-                    found |= !matches!(s.kind, SubprogramKind::Function { pure: true, .. })
-                        || (s.parameters.iter()).any(|p| p.class == ParameterClass::Signal);
-                }
-            },
+            ExprKind::Call(c) => found |= is_unsteady(unit, &c.callee),
             _ => {}
         }
         operands(kind, &mut todo);
@@ -369,13 +377,14 @@ fn seeds(design: &Design, sources: Sources) -> Seeds {
                 }
             }
         }
+        converted(design, i, &mut found, &mut s.known);
         parameters(unit, &mut found);
         if found.contains(&Root::Unknown) {
             s.any = Some(Reader::Attribute);
         }
         s.known.push(found);
-        // A subprogram outside VHDL can do what it wants with a signal it is
-        // given, and with no other (LRM 20.1, 20.4.2).
+        // A pure function outside VHDL can do what it wants with a signal it is
+        // given, and with no other (LRM 4.2.1, 20.4.2).
         let mut given = Vec::new();
         for s in &unit.subprograms {
             if let Body::Foreign(_) = s.body {
@@ -432,12 +441,14 @@ fn seeds(design: &Design, sources: Sources) -> Seeds {
     }
     // What runs in place of such an architecture can access all of the design
     // (LRM 20.5). One that is only below another is not elaborated, but then
-    // that one is.
-    if design.units.iter().any(|d| is_foreign(&d.unit)) {
+    // that one is. No rule limits a procedure or an impure function outside
+    // VHDL to its parameters: it can register a callback for any signal (LRM
+    // 4.2.1, 20.4.2, 21.1, 21.3.2.5).
+    if sources.called || design.units.iter().any(|d| is_foreign(&d.unit)) {
         s.any = Some(Reader::Foreign);
     }
-    // Such an architecture can be in a part that is missing. An external name
-    // reaches every signal too (LRM 8.7).
+    // Something unknown can hold one of these too. An external name reaches
+    // every signal as well (LRM 8.7).
     if s.any.is_none() && s.blind && (sources.external || sources.foreign) {
         s.any = Some(Reader::Unknown);
     }
@@ -447,6 +458,56 @@ fn seeds(design: &Design, sources: Sources) -> Seeds {
         s.any = Some(Reader::Verification);
     }
     s
+}
+
+/// Add the signals that go through a conversion function of a port map in the
+/// unit `i` whose value depends on more than its argument: the function is
+/// evaluated again whenever something in the net is active (LRM 14.7.3.3,
+/// 14.7.3.4). Those of the unit go to `found`, the ports of the units below to
+/// `known`.
+fn converted(design: &Design, i: usize, found: &mut Vec<Root>, known: &mut [Vec<Root>]) {
+    let d = &design.units[i];
+    let unit = &*d.unit;
+    let mut add = |c: &Connection, port: Option<(usize, ObjectId)>| {
+        let Some(actual) = c.actual else { return };
+        let kind = &unit.exprs[actual.index()].kind;
+        if c.conversions.is_empty() && matches!(kind, ExprKind::Object(_) | ExprKind::Global(_)) {
+            return;
+        }
+        let mut signals = Vec::new();
+        let mut depends = depends_on_evaluation(unit, actual, &mut signals);
+        for c in &c.conversions {
+            if let Conversion::Function(callee) = c {
+                depends |= is_unsteady(unit, callee);
+            }
+        }
+        if depends {
+            found.append(&mut signals);
+            if let Some((below, port)) = port {
+                known[below].push(Root::Object(port));
+            }
+        }
+    };
+    for r in &unit.regions {
+        // The formal is in the net of the actual, which is of this unit too.
+        if let RegionKind::Block { connections, .. } = &r.kind {
+            connections.iter().for_each(|c| add(c, None));
+        }
+    }
+    for x in &unit.instances {
+        let below = match &x.binding {
+            Binding::Unit { unit: child, .. } => Some(d.children[child.index()].index()),
+            _ => None,
+        };
+        for c in &x.connections {
+            let port = below.and_then(|b| {
+                let port = design.units[b].unit.ports.get(c.port as usize)?;
+                // One of mode `in` has no driver below.
+                (port.mode != Mode::In).then_some((b, port.object))
+            });
+            add(c, port);
+        }
+    }
 }
 
 /// Add the actuals of the signal parameters in `found`, as a name of such a
