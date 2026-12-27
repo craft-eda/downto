@@ -541,7 +541,7 @@ fn predefined_source() -> (String, HashMap<String, Expected>) {
                         let r = text.object(TIME, TIME, false, 1);
                         let quotient = format!("({l} / {r})");
                         let both = row.parameters.iter().zip(&arguments);
-                        both.map(|(p, a)| if integer(&p) { &quotient } else { a }.clone())
+                        both.map(|(p, a)| if integer(p) { &quotient } else { a }.clone())
                             .collect()
                     });
                 let mut calls: Vec<(Form, &[String], &str)> =
