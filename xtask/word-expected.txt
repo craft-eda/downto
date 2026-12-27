@@ -46,8 +46,8 @@ gray_counter 1 lowered 2 unknown 5
 gray_counter 2 lowered 2 unknown 5
 gray_counter 3 lowered 2 unknown 5
 gray_counter 4 lowered 0 unknown 2
-uart 1 lowered 0 unknown 4 activity 4
-uart 2 lowered 0 unknown 4 activity 4
+uart 1 lowered 4 unknown 4
+uart 2 lowered 4 unknown 4
 uart 3 lowered 2 unknown 1
 fifo_sync 1 lowered 30 unknown 13
 fifo_sync 2 lowered 30 unknown 13
@@ -125,8 +125,8 @@ generic_pkgs 4 lowered 0 unknown 1
 protected_mem_model 1 lowered 0 unknown 7
 protected_mem_model 2 lowered 0 unknown 11
 protected_mem_model 3 lowered 0 unknown 3
-textio_report 1 lowered 0 unknown 3 activity 5
-textio_report 2 lowered 0 unknown 3 activity 5
+textio_report 1 lowered 5 unknown 3
+textio_report 2 lowered 5 unknown 3
 textio_report 3 lowered 4 unknown 2
 type_zoo 1 lowered 10 unknown 12
 type_zoo 2 lowered 10 unknown 12
@@ -299,8 +299,8 @@ sb_protected 3 lowered 8 unknown 2
 rand_stimulus 1 lowered 0 unknown 3
 rand_stimulus 2 lowered 0 unknown 3
 rand_stimulus 3 lowered 0 unknown 1
-textio_vectors 1 lowered 0 unknown 2 activity 1
-textio_vectors 2 lowered 0 unknown 2 activity 1
+textio_vectors 1 lowered 1 unknown 2
+textio_vectors 2 lowered 1 unknown 2
 textio_vectors 3 lowered 0 unknown 1
 list_sorter 1 lowered 0 unknown 3 activity 5
 list_sorter 2 lowered 0 unknown 3 activity 5
@@ -439,4 +439,4 @@ seq_forms_2008 1 lowered 3 unknown 6
 seq_forms_2008 2 lowered 3 unknown 6
 seq_forms_2008 3 lowered 3 unknown 6
 seq_forms_2008 4 lowered 1 unknown 2
-total tops 438 complete 1 lowered 3537 unknown 5032 postponed 36 attribute 19 delay 22 activity 362
+total tops 438 complete 1 lowered 3557 unknown 5032 postponed 36 attribute 19 delay 22 activity 342
