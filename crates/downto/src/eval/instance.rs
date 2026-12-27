@@ -318,6 +318,36 @@ fn outer_of(c: &Container) -> Option<&Container> {
     }
 }
 
+/// The innermost instance that both `c` and `outer` are or are seen through.
+/// Both are followed in turn, so that the work does not depend on how deep
+/// that instance is.
+fn common<'a>(
+    db: &dyn Db,
+    c: &'a Container,
+    outer: Option<&'a Container>,
+) -> Option<&'a Container> {
+    let mut ways = [Some(c), outer];
+    let mut met: [FastSet<&Container>; 2] = Default::default();
+    let mut links = 0;
+    let mut found = None;
+    // Where `c` ends without a common one, so does the search.
+    while ways[0].is_some() && found.is_none() {
+        for i in 0..2 {
+            let Some(c) = ways[i] else {
+                continue;
+            };
+            links += 1;
+            if found.is_none() && met[1 - i].contains(c) {
+                found = Some(c);
+            }
+            met[i].insert(c);
+            ways[i] = outer_of(c);
+        }
+    }
+    db.note_steps("instances around", links);
+    found
+}
+
 /// The instance that `k` is seen through, for a name written in the instance
 /// `outer`, with those it is seen through in turn. Typing does not relate the
 /// body of a package to its declaration: what is declared there and named in
@@ -329,11 +359,13 @@ fn declaring(
     k: &DeclKey,
     outer: Option<&Container>,
 ) -> Option<Arc<Instance>> {
+    // What `outer` itself is seen through is known.
+    let within = k.instance.as_ref().map(|i| &i.container);
+    let common = within.and_then(|c| common(db, c, outer));
     let known = |k: &DeclKey| {
         let i = k.instance.as_ref();
-        i.is_some_and(|i| Some(&i.container) == outer || matches!(i.container, Container::Unit(_)))
+        i.is_some_and(|i| Some(&i.container) == common || matches!(i.container, Container::Unit(_)))
     };
-    // What `outer` itself is seen through is known.
     let mut names = Vec::new();
     for k in super::packages::around(k) {
         names.push(k);
@@ -341,6 +373,7 @@ fn declaring(
             break;
         }
     }
+    db.note_steps("instances around", names.len());
     let mut last: Option<(&DeclKey, Option<Arc<Instance>>)> = None;
     for k in names.into_iter().rev() {
         let named = match (&k.instance, last) {
@@ -1325,6 +1358,10 @@ impl Ev<'_> {
             .as_ref()
             .is_some_and(|s| s.prefix.is_empty() && s.subprogram.is_none());
         match &info.within {
+            // The instantiation names it as it does the instance it is in.
+            Some(o) if common(self.db, o, info.outer.as_ref()).is_some() => {
+                self.scope_id(o).unwrap_or(0)
+            }
             Some(o) => {
                 // What the body of a subprogram declares is named as in the
                 // uninstantiated package, so it is seen from the instance that
@@ -1392,6 +1429,7 @@ impl Ev<'_> {
         // current instance sees it.
         if ck.instance.is_some() {
             let within: Vec<&DeclKey> = super::packages::around(ck).collect();
+            self.db.note_steps("instances around", within.len());
             let mut outer: Option<Container> = None;
             for k in within.into_iter().rev() {
                 outer = match (&k.instance, outer) {
