@@ -536,6 +536,7 @@ impl Ev<'_> {
             return Err(Stop::NotStatic(Why::Typing));
         };
         let v = self.conform(a.at, v, &p.sub)?;
+        self.count(a.at, super::direct::elements(&v))?;
         self.write(p, v);
         Ok(())
     }

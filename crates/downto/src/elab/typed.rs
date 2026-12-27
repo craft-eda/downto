@@ -510,9 +510,6 @@ pub(crate) struct Cut {
     /// How many of its instances and blocks the limit on instances leaves,
     /// in the order the walk meets them; none where it leaves all.
     pub admitted: Option<u32>,
-    /// How many of its instances the limit on work leaves, in the same order;
-    /// none where it leaves all.
-    pub worked: Option<u32>,
 }
 
 /// Give the generic `k` its value in `env`.

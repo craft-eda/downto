@@ -3,7 +3,6 @@
 //! same one whatever the session did before.
 use downto::api::{ElabReport, ElabRequest, Session};
 use downto::base::SourceId;
-use downto::design::Binding;
 use downto_testdata::pool;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -85,64 +84,114 @@ fn codes(r: &ElabReport) -> Vec<&'static str> {
     r.diagnostics.iter().map(|(_, d)| d.code).collect()
 }
 
-/// With as many units as the elaboration takes, or more, the result is that
-/// without a limit; with fewer there is one error, and what is shown is what
-/// the whole result shows of the instances before it.
-#[test]
-fn every_limit_gives_the_whole_result_or_one_error_and_a_part() {
-    let mut s = session(DESIGN);
+/// Every limit from none to one more than the elaboration takes gives the
+/// whole result, from the units it takes on, or nothing of the hierarchy and
+/// one error. The whole result.
+fn whole_or_nothing(text: &str) -> ElabReport {
+    let mut s = session(text);
     let whole = all(&s, &top());
     let n = whole.0.metrics.work;
-    assert!(codes(&whole.0).is_empty(), "{:?}", whole.0.diagnostics);
-    assert!(n > 100, "only {n} units are counted");
-    let lines: Vec<&str> = whole.0.lines.iter().map(|l| l.text.as_str()).collect();
-    let mut shown = Vec::new();
+    assert!(!codes(&whole.0).contains(&WORK));
     for most in 0..n {
         s.set_max_work(Some(most));
-        let part = all(&s, &top());
-        assert_eq!(codes(&part.0), [WORK], "{most} of {n}");
-        assert!(part.0.metrics.work <= most);
-        // The lines of what is elaborated, in the order of the whole result.
-        let (left_out, known): (Vec<_>, Vec<_>) = (part.0.lines.iter())
-            .map(|l| l.text.as_str())
-            .partition(|l| l.ends_with(": not elaborated"));
-        assert!(!left_out.is_empty());
-        let mut rest = lines.iter();
-        assert!(known.iter().all(|k| rest.any(|l| l == k)), "{known:?}");
-        assert!(part.0.facts.iter().all(|f| whole.0.facts.contains(f)));
-        shown.push(part.0.metrics.instances);
+        absent(&all(&s, &top()), &whole.0, &format!("{most} of {n}"));
     }
-    assert!(shown.is_sorted());
-    shown.dedup();
-    // The root, x, its leaf, y, its leaf and z: y takes as much as x,
-    // although their elaboration is shared.
-    assert_eq!(shown, [0, 1, 2, 3, 4, 5, 6]);
     for most in [Some(n), Some(n + 1), Some(u64::MAX), None] {
         s.set_max_work(most);
-        assert_eq!(text(&all(&s, &top())), text(&whole));
+        assert_eq!(self::text(&all(&s, &top())), self::text(&whole), "{most:?} of {n}");
     }
+    whole.0
 }
 
-/// The design has every instance that is left out, with an unknown binding
-/// that cites the error, and the others as they are.
+/// Nothing of the hierarchy is in `r`: its one line says so, one error is
+/// that of the limit, and every other diagnostic is one of `whole`.
+fn absent((elab, design): &(ElabReport, String), whole: &ElabReport, what: &str) {
+    let lines: Vec<&str> = elab.lines.iter().map(|l| l.text.as_str()).collect();
+    assert!(matches!(lines[..], [l] if l.ends_with(": not elaborated")), "{what}: {lines:?}");
+    assert!(elab.facts.is_empty(), "{what}");
+    assert_eq!((elab.metrics.instances, elab.metrics.work), (0, 0), "{what}");
+    assert!(!design.contains("unit "), "{what}: {design}");
+    let (limit, others): (Vec<_>, Vec<_>) =
+        elab.diagnostics.iter().partition(|(_, d)| d.code == WORK);
+    assert_eq!(limit.len(), 1, "{what}");
+    assert_eq!(limit[0].1.severity, downto::api::Severity::Error);
+    assert!(others.iter().all(|d| whole.diagnostics.contains(d)), "{what}: {others:?}");
+}
+
+/// With as many units as the elaboration takes, or more, the result is that
+/// without a limit; with fewer nothing is elaborated.
 #[test]
-fn the_design_cites_the_error_at_each_instance_left_out() {
-    let mut s = session(DESIGN);
-    let n = s.elab(&top()).unwrap().metrics.work;
-    s.set_max_work(Some(n - 1));
-    let report = s.design(&top()).unwrap();
-    let design = &report.design;
-    let unit = |name: &str| {
-        let is = |u: &&downto::design::DesignUnit| u.unit.entity.as_str() == name;
-        design.units.iter().filter(is).collect::<Vec<_>>()
-    };
-    let bound = |b: &Binding| !matches!(b, Binding::Unknown(_));
-    let top = &unit("top")[0].unit;
-    assert!(top.instances.iter().all(|i| bound(&i.binding)));
-    let leaves: Vec<bool> = unit("mid").iter().map(|u| bound(&u.unit.instances[0].binding)).collect();
-    assert_eq!(leaves, [true, false]);
-    let cited = design.units.iter().flat_map(|u| &u.explanations);
-    assert_eq!(cited.map(|e| e.code).collect::<Vec<_>>(), [WORK]);
+fn every_limit_gives_the_whole_result_or_nothing() {
+    let whole = whole_or_nothing(DESIGN);
+    assert!(codes(&whole).is_empty(), "{:?}", whole.diagnostics);
+    assert!(whole.metrics.work > 100, "only {} units are counted", whole.metrics.work);
+}
+
+/// So it is where a call is answered without its body: the units of that
+/// answer that the limit does not hold use it up, although the body would take
+/// fewer, and those of an answer that is given up for the body stay counted.
+#[test]
+fn a_limit_does_not_change_how_a_call_is_answered() {
+    let whole = whole_or_nothing(
+        "library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;
+entity top is generic (n : natural := 40); end entity;
+architecture a of top is
+  constant v : std_logic_vector(1 to n) := (others => 'X');
+  constant p : boolean := is_x(v);
+  constant q : boolean := is_x(v);
+  constant u : unsigned(1 to n) := unsigned(v);
+  constant i : natural := to_integer(u(1 to 8));
+  constant r : unsigned(1 to n) := u + 1;
+begin
+end architecture;
+",
+    );
+    assert!(whole.lines.iter().any(|l| l.text == "constant p : boolean = true"), "{whole:?}");
+}
+
+/// So it is where an external name or a library package makes the walk start
+/// again, wherever in the hierarchy it is: a walk that ends at the limit
+/// before it meets the name leaves the hierarchy as absent as one after it.
+#[test]
+fn a_hierarchy_with_external_names_is_whole_or_absent() {
+    let values = "entity leaf is end entity;
+architecture a of leaf is
+  constant c : natural := 3;
+begin
+end architecture;
+package p is constant c : natural; end package;
+package body p is constant c : natural := 4; end package body;
+entity top is end entity;
+architecture a of top is
+begin
+  x : entity work.leaf;
+  b : block
+    constant d : natural := << constant .top.x.c : natural >> + work.p.c;
+    signal s : bit_vector(1 to d);
+  begin
+  end block;
+  y : entity work.leaf;
+end architecture;
+";
+    assert!(downto::dump::elab(&whole_or_nothing(values)).contains("(1 to 7)"));
+    let drivers = "entity leaf is end entity;
+architecture a of leaf is signal q : bit; begin q <= '1'; end architecture;
+entity drv is end entity;
+architecture a of drv is
+begin
+  << signal .top.s : bit >> <= '1';
+  << signal .top.x.q : bit >> <= '1';
+end architecture;
+entity top is end entity;
+architecture a of top is
+  signal s : bit;
+begin
+  s <= '0';
+  x : entity work.leaf;
+  y : entity work.drv;
+end architecture;
+";
+    assert_eq!(codes(&whole_or_nothing(drivers)), ["DT0458", "DT0458"]);
 }
 
 /// The result with a limit is that of a new session after other requests,
@@ -182,18 +231,18 @@ fn the_result_does_not_depend_on_earlier_requests() {
     }
 }
 
-/// That holds for the roots of the fixtures of elaboration and the design: a
-/// session that did other work first counts the same and gives the same. One
-/// fixture in 40 is taken, or one in `WORK_STRIDE`.
-#[test]
-fn fixtures_take_the_same_work_in_any_order() {
+/// What `run` counts for every `stride`th fixture of elaboration and the
+/// design, of a new session with its files and the entities in it.
+fn for_each_root(
+    stride: usize,
+    run: impl Fn(&dyn Fn() -> Session, &[ElabRequest]) -> usize + Sync,
+) -> usize {
     let mut paths = Vec::new();
     for stage in ["elab", "design"] {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit");
         common::edits::lit_fixtures(&dir.join(stage), &mut paths);
     }
     paths.sort();
-    let stride = std::env::var("WORK_STRIDE").map_or(40, |v| v.parse().unwrap());
     let paths: Vec<PathBuf> = paths.into_iter().step_by(stride).collect();
     let name = |p: &PathBuf| p.display().to_string();
     let counts = pool::map(&paths, name, || (), |(), path| {
@@ -219,15 +268,28 @@ fn fixtures_take_the_same_work_in_any_order() {
                 r
             })
             .collect();
+        run(&fresh, &roots)
+    });
+    let count: usize = counts.iter().sum();
+    assert!(count > paths.len() / 2, "only {count} roots");
+    count
+}
+
+/// That holds for the roots of the fixtures of elaboration and the design: a
+/// session that did other work first counts the same and gives the same. One
+/// fixture in 40 is taken, or one in `WORK_STRIDE`.
+#[test]
+fn fixtures_take_the_same_work_in_any_order() {
+    let stride = std::env::var("WORK_STRIDE").map_or(40, |v| v.parse().unwrap());
+    for_each_root(stride, |fresh, roots| {
         let mut used = fresh();
         used.eval(true);
         for r in roots.iter().rev() {
             let _ = used.design(r);
         }
         let mut count = 0;
-        for r in &roots {
-            let new = fresh();
-            let Ok(whole) = new.elab(r) else { continue };
+        for r in roots {
+            let Ok(whole) = fresh().elab(r) else { continue };
             let work = whole.metrics.work;
             if work == 0 {
                 // A configuration that is rejected.
@@ -240,63 +302,126 @@ fn fixtures_take_the_same_work_in_any_order() {
                 used.set_max_work(most);
                 let (a, b) = (all(&new, r), all(&used, r));
                 assert_eq!(self::text(&a), self::text(&b), "{} {most:?}", r.unit);
-                let over = most.is_some_and(|m| m < work);
-                let errors = codes(&a.0).iter().filter(|c| **c == WORK).count();
-                assert_eq!(errors, usize::from(over), "{} {most:?} of {work}", r.unit);
-                if !over {
+                if most.is_none_or(|m| m >= work) {
                     assert_eq!(a.0.lines, whole.lines, "{}", r.unit);
+                } else {
+                    absent(&a, &whole, &format!("{} {most:?} of {work}", r.unit));
                 }
             }
         }
         count
     });
-    let count: usize = counts.iter().sum();
-    assert!(count > paths.len() / 2, "only {count} roots");
 }
 
-/// A hierarchy whose external names are bound is elaborated as a whole or not
-/// at all: before they are bound, what reads them has no value.
+/// The limit is on the count of the walk; what is executed to find it passed
+/// can be more, as an instance that reads an object of one below while both
+/// are elaborated waits for it with a limit of its own. The units executed are
+/// at most those of one limit for each level of instances and one for the
+/// walk, and a chain of such reads takes near that many.
 #[test]
-fn a_hierarchy_with_external_names_is_whole_or_absent() {
-    let text = "entity leaf is end entity;
-architecture a of leaf is
-  constant c : natural := 3;
-begin
-end architecture;
-package p is constant c : natural; end package;
-package body p is constant c : natural := 4; end package body;
-entity top is end entity;
-architecture a of top is
-begin
-  x : entity work.leaf;
-  b : block
-    constant d : natural := << constant .top.x.c : natural >> + work.p.c;
-    signal s : bit_vector(1 to d);
+fn nested_reads_take_one_limit_for_each_level() {
+    use std::fmt::Write;
+    const LIMIT: u64 = 20_000;
+    for levels in [1, 4, 12] {
+        let mut text = "package f is function spin(n : natural) return natural; end package;
+package body f is
+  function spin(n : natural) return natural is
+    variable r : natural := 0;
   begin
-  end block;
-  y : entity work.leaf;
+    while r < n loop r := r + 1; end loop;
+    return r;
+  end function;
+end package body;
+entity e0 is end entity;
+architecture a of e0 is begin
+  b : block constant k : natural := 3; begin end block;
 end architecture;
-";
-    let mut s = session(text);
-    let whole = all(&s, &top());
-    let n = whole.0.metrics.work;
-    assert!(downto::dump::elab(&whole.0).contains("(1 to 7)"), "{whole:?}");
-    for most in 0..n {
-        s.set_max_work(Some(most));
-        let (elab, design) = all(&s, &top());
-        assert_eq!(codes(&elab), [WORK], "{most} of {n}");
-        assert_eq!(downto::dump::elab(&elab), "top: not elaborated\n");
-        assert!(!design.contains("unit"), "{design}");
+"
+        .to_owned();
+        for i in 1..=levels {
+            // The constant of the instance below, by its path from the root.
+            let below = format!(".top{}.b.k", ".u".repeat(levels - i + 2));
+            write!(
+                text,
+                "entity e{i} is end entity;
+architecture a of e{i} is begin
+  u : entity work.e{};
+  b : block
+    constant s : natural := work.f.spin(<< constant .top.n : natural >>);
+    constant k : natural := << constant {below} : natural >>;
+  begin end block;
+end architecture;
+",
+                i - 1
+            )
+            .unwrap();
+        }
+        write!(
+            text,
+            "entity top is end entity;
+architecture a of top is constant n : natural := 5000; begin
+  u : entity work.e{levels};
+end architecture;
+"
+        )
+        .unwrap();
+        let mut s = session(&text);
+        s.set_max_work(Some(LIMIT));
+        s.count_steps();
+        let r = s.elab(&top()).unwrap();
+        let took = s.take_steps()["elab work"] as u64;
+        // The root, the entities of the chain and the one below them.
+        let instances = levels as u64 + 2;
+        assert!(took <= (instances + 1) * LIMIT, "{took} at {levels} levels");
+        if levels > 1 {
+            assert_eq!(codes(&r), [WORK]);
+            assert!(took > levels as u64 * LIMIT / 2, "{took} at {levels} levels");
+        }
     }
-    s.set_max_work(Some(n));
-    assert_eq!(self::text(&all(&s, &top())), self::text(&whole));
 }
 
-/// Work within one instance is bounded too: a call that goes on, generated
-/// blocks, array elements and a recursion of two instances at each level.
+/// For every root of the fixtures of elaboration and the design, a limit gives
+/// the result without one or nothing, so a larger one never gives less.
+#[test]
+fn a_larger_limit_never_gives_less() {
+    let counts = for_each_root(1, |fresh, roots| {
+        let mut s = fresh();
+        let mut count = 0;
+        for r in roots {
+            s.set_max_work(None);
+            let Ok(whole) = s.elab(r) else { continue };
+            let n = whole.metrics.work;
+            if n == 0 {
+                // A configuration that is rejected.
+                continue;
+            }
+            count += 1;
+            for most in [0, n / 4, n / 2, n - n.div_ceil(4), n - 1, n, n + 1] {
+                s.set_max_work(Some(most));
+                let part = s.elab(r).expect("a root");
+                let what = format!("{} {most} of {n}", r.unit);
+                if most < n {
+                    let design = s.design(r).expect("a root");
+                    absent(&(part, downto::dump::design(&design)), &whole, &what);
+                } else {
+                    assert_eq!(part.lines, whole.lines, "{what}");
+                    assert_eq!(part.facts, whole.facts, "{what}");
+                    assert_eq!(part.diagnostics, whole.diagnostics, "{what}");
+                    assert_eq!(part.metrics, whole.metrics, "{what}");
+                }
+            }
+        }
+        count
+    });
+    assert!(counts > 1_000, "only {counts} roots");
+}
+
+/// Work within one instance is counted too: a call that goes on, generated
+/// blocks, array elements, a recursion of two instances at each level, and
+/// arrays that operators, conversions and assignments make of others.
 #[test]
 fn each_kind_of_work_is_counted() {
-    let calls = "function f(n : natural) return natural is
+    let loops = "function f(n : natural) return natural is
   variable r : natural := 0;
 begin
   while r < 1000000 loop r := r + 1; end loop;
@@ -309,21 +434,71 @@ constant c : natural := f(n);";
   x : entity work.top generic map (n => n + 1);
   y : entity work.top generic map (n => n + 1);
 end generate;";
-    for (body, instances) in [(calls, 0), (arrays, 0), (blocks, 0), (both, 9)] {
-        let begin = if body.starts_with("begin") { "" } else { "begin" };
-        let mut s = session(&format!(
-            "entity top is generic (n : natural := 1); end entity;\narchitecture a of top is\n{body}\n{begin}\nend architecture;\n"
-        ));
-        s.set_max_work(Some(1_000));
-        let start = Instant::now();
-        let r = s.elab(&top()).unwrap();
-        assert_eq!(codes(&r), [WORK], "{body}");
-        assert!(r.metrics.instances >= instances && r.metrics.instances <= 1_000, "{body}");
-        assert!(start.elapsed() < Duration::from_secs(20), "{body}");
+    for body in [loops, arrays, blocks, both] {
+        ends(body, 1_000);
+    }
+    // 1000 elements, made anew by each of 100 constants; the array they are
+    // made of takes a hundredth of the limit.
+    let made = |what: &str| {
+        format!(
+            "type t is array (natural range <>) of bit;
+type r is record x, y : bit; end record;
+type rs is array (natural range <>) of r;
+function set(v : bit_vector) return bit_vector is
+  variable w : bit_vector(1 to v'length) := v;
+begin
+  w(1) := '1'; return w;
+end function;
+constant v : bit_vector(1 to 1000 * n) := (others => '1');
+constant q : rs(1 to 1000 * n) := (others => (others => '1'));
+begin b : for i in 1 to 100 generate
+  constant c : {what};
+begin end generate;"
+        )
+    };
+    for what in [
+        "bit_vector(1 to 1000) := not v",
+        "bit_vector(1 to 1000) := v xor v",
+        "bit_vector(1 to 1000) := v and '1'",
+        "bit_vector(1 to 1000) := v sll 1",
+        "bit_vector(1 to 1001) := v & '1'",
+        "bit_vector(1 to 999) := v(2 to 1000)",
+        "bit_vector(0 to 999) := v",
+        "t(1 to 1000) := t(v)",
+        "bit_vector(1 to 1000) := set(v)",
+        "rs(0 to 999) := q",
+        "boolean := v = v",
+    ] {
+        ends(&made(what), 60_000);
+        let mut s = session(&entity(&made(what)));
+        s.set_max_work(Some(1_000_000));
+        assert!(codes(&s.elab(&top()).unwrap()).is_empty(), "{what}");
     }
 }
 
-/// The variable that tells a child process to run.
+/// The root design entity whose architecture has `body`.
+fn entity(body: &str) -> String {
+    let begin = if body.lines().any(|l| l.starts_with("begin b") || l.starts_with("begin l")) {
+        ""
+    } else {
+        "begin"
+    };
+    format!(
+        "entity top is generic (n : natural := 1); end entity;\narchitecture a of top is\n{body}\n{begin}\nend architecture;\n"
+    )
+}
+
+/// The elaboration of `body` ends at the limit of `most` units.
+fn ends(body: &str, most: u64) {
+    let mut s = session(&entity(body));
+    s.set_max_work(Some(most));
+    let start = Instant::now();
+    let r = s.elab(&top()).unwrap();
+    assert_eq!(codes(&r), [WORK], "{body}");
+    assert!(start.elapsed() < Duration::from_secs(20), "{body}");
+}
+
+/// The variable that tells a child process what to run.
 const TASK: &str = "DOWNTO_WORK_TASK";
 
 /// The package of issue 301, which instantiates itself by way of an instance
@@ -357,18 +532,44 @@ begin
 end architecture;
 ";
 
+/// Constants outside calls, each twice as long as the one before.
+fn doubled() -> String {
+    let more = (1..=30).map(|i| {
+        let k = i - 1;
+        format!("constant a{i} : bit_vector := a{k} & a{k};\n")
+    });
+    entity(&format!(
+        "constant a0 : bit_vector := (1 to 8 * n => '1');\n{}",
+        more.collect::<String>()
+    ))
+}
+
+/// Constants of a million elements each, made of another by an operator.
+fn negated() -> String {
+    let more = (0..300).map(|i| format!("constant c{i} : bit_vector := not a;\n"));
+    entity(&format!(
+        "constant a : bit_vector(1 to 1000000 * n) := (others => '1');\n{}",
+        more.collect::<String>()
+    ))
+}
+
 /// What the child process does; nothing in the process of the test run.
 #[test]
 fn child() {
-    if std::env::var(TASK).is_err() {
+    let Ok(task) = std::env::var(TASK) else {
         return;
-    }
-    let mut s = session(ENDLESS);
-    s.set_max_work(Some(20_000));
+    };
+    let (text, most) = match task.as_str() {
+        "endless" => (ENDLESS.to_owned(), 20_000),
+        "doubled" => (doubled(), 10_000),
+        _ => (negated(), 2_000_000),
+    };
+    let mut s = session(&text);
+    s.set_max_work(Some(most));
     let (elab, _) = all(&s, &top());
     let errors = codes(&elab);
     assert_eq!(errors.iter().filter(|c| **c == WORK).count(), 1, "{errors:?}");
-    assert!(errors.contains(&"DT0218"), "{errors:?}");
+    assert_eq!(errors.contains(&"DT0218"), task == "endless", "{errors:?}");
 }
 
 /// The resident memory of a process in KiB, where `ps` tells.
@@ -378,28 +579,40 @@ fn memory(id: u32) -> u64 {
     text.ok().and_then(|t| t.parse().ok()).unwrap_or(0)
 }
 
-/// An elaboration that would go on without end stops at the limit, in a
-/// bounded time and memory.
-#[test]
-fn an_endless_elaboration_ends_at_the_limit() {
+/// Run `task` in a child process, in a bounded time and memory.
+fn watched(task: &str, mib: u64) {
     let mut run = Command::new(std::env::current_exe().expect("the test binary"))
         .args(["work::child", "--exact"])
-        .env(TASK, "1")
+        .env(TASK, task)
         .stdout(Stdio::null())
         .spawn()
         .expect("a child process");
     let start = Instant::now();
     loop {
         if let Some(status) = run.try_wait().expect("the child process") {
-            assert!(status.success(), "{status}");
+            assert!(status.success(), "{task}: {status}");
             return;
         }
         let (took, used) = (start.elapsed(), memory(run.id()));
-        if took > Duration::from_secs(60) || used > 1 << 20 {
+        if took > Duration::from_secs(60) || used > mib << 10 {
             let _ = run.kill();
             let _ = run.wait();
-            panic!("still running after {took:?} with {used} KiB");
+            panic!("{task}: still running after {took:?} with {used} KiB");
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// An elaboration that would go on without end stops at the limit, in a
+/// bounded time and memory.
+#[test]
+fn an_endless_elaboration_ends_at_the_limit() {
+    watched("endless", 1024);
+}
+
+/// Arrays that grow or add up outside calls are held to the limit as well.
+#[test]
+fn array_elements_outside_calls_end_at_the_limit() {
+    watched("doubled", 256);
+    watched("negated", 256);
 }

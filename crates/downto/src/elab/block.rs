@@ -784,6 +784,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
     el.externals(ItemTree::ROOT, &mut region);
     let show = Show::new(db, project);
     el.sigs.leave(db, project, &show, 0, &mut region.issues);
+    meter.note(db);
     if meter.over() {
         return Block {
             work: meter.spent(),

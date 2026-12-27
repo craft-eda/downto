@@ -782,11 +782,11 @@ impl Ev<'_> {
     }
 
     /// Charge `n` steps for the array elements an operation at `at` reads,
-    /// before it reads them, when a call evaluated from a declaration is
-    /// under way; outside one no step is counted.
+    /// before it reads them. Outside a call evaluated from a declaration they
+    /// count in the budget of the elaboration alone.
     pub(super) fn charge(&mut self, at: ExprId, n: u64) -> R<()> {
         if self.run.site.is_none() {
-            return Ok(());
+            return self.count(at, n);
         }
         self.run.steps = self.run.steps.saturating_add(n);
         if self.run.steps > self.run.most.0 {
@@ -798,15 +798,39 @@ impl Ev<'_> {
     /// Count `n` array elements that `at` creates against the limit.
     pub(super) fn allocate(&mut self, at: ExprId, n: u128) -> R<()> {
         let total = u128::from(self.run.elements).saturating_add(n);
-        self.spend(u64::try_from(n).unwrap_or(u64::MAX));
-        if total > u128::from(ELEMENTS) || self.spent() {
+        if total > u128::from(ELEMENTS) {
             return self.limit(
                 at,
                 format!("more than {ELEMENTS} array elements would be created"),
             );
         }
         self.run.elements = total as u64;
+        self.count(at, n as u64)
+    }
+
+    /// Count `n` elements or values that `at` reads or creates in the budget of
+    /// the elaboration, with the steps taken so far, before it does.
+    pub(super) fn count(&mut self, at: ExprId, n: u64) -> R<()> {
+        if self.meter.is_none() || n == 0 {
+            return Ok(());
+        }
+        self.count_steps();
+        self.spend(n);
+        if self.spent() {
+            return self.limit(at, "the work of the elaboration is at its limit".to_owned());
+        }
+        self.meet_budget();
         Ok(())
+    }
+
+    /// Go back to `steps` steps of the call under way, for work that is done
+    /// again in another way. The budget of the elaboration keeps the steps
+    /// given up: they were taken.
+    pub(super) fn give_up_steps(&mut self, steps: u64) {
+        self.count_steps();
+        self.run.steps = steps;
+        self.run.counted = steps;
+        self.meet_budget();
     }
 
     /// What a call of the declared operator `key` at `e` in a chain of
@@ -1127,7 +1151,11 @@ impl Ev<'_> {
                 let sub = shape_of(&fsub, &value);
                 (self.default_value(&sub)?, sub)
             } else {
-                self.within(caller, |ev| ev.bind(at, value, fsub))?
+                let bound = self.within(caller, |ev| ev.bind(at, value, fsub))?;
+                if p.mode == hir::Mode::Inout {
+                    self.count(e, super::direct::elements(&bound.0))?;
+                }
+                bound
             };
             slots[i] = Slot::Object {
                 value,
@@ -1817,6 +1845,10 @@ impl Ev<'_> {
                 let (value, sub) = match (init, &sub) {
                     (Some(x), _) => {
                         let v = self.expr_in(*x, Some(&sub))?;
+                        // A variable holds a copy of its own.
+                        if matches!(decl.kind, DeclKind::Variable { .. }) {
+                            self.count(*x, super::direct::elements(&v))?;
+                        }
                         self.convert_to(*x, v, &sub)?
                     }
                     // An object of a protected type is created by
@@ -1983,6 +2015,7 @@ impl Ev<'_> {
                 }))
             }
             Sub::Record(r) => {
+                self.count(ExprId(u32::MAX), r.fields.len() as u64)?;
                 let mut fields = Vec::with_capacity(r.fields.len());
                 for (_, s) in &r.fields {
                     fields.push(self.default_value(s)?);
@@ -2324,6 +2357,7 @@ impl Ev<'_> {
             v = match (step, &v) {
                 (Step::Elem(o), Value::Array(a)) => a.data.get(*o),
                 (Step::Slice { from, len }, Value::Array(a)) => {
+                    self.spend(*len as u64);
                     let b = a.dims[0];
                     let start = match b.dir {
                         Dir::To => b.left + *from as i64,

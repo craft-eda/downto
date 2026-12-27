@@ -265,7 +265,8 @@ pub struct ElabMetrics {
     /// Items left to later slices, by kind.
     pub pending: std::collections::BTreeMap<&'static str, usize>,
     /// The units of work of the elaboration, as [`Session::set_max_work`]
-    /// counts them, those of what the limit left out not included.
+    /// counts them: the least limit that gives the hierarchy. Zero where the
+    /// limit left it out.
     ///
     /// [`Session::set_max_work`]: crate::api::Session::set_max_work
     pub work: u64,
@@ -394,7 +395,6 @@ pub(crate) fn report_with(
         // 14.2).
         let lib = external::library_blocks(db, project, &libs, &walk.inputs, &meter);
         if meter.over() {
-            last_lib = Default::default();
             break not_elaborated(db, project, &root);
         }
         walk.lib_aliases = Arc::from(lib.aliases);
@@ -409,14 +409,13 @@ pub(crate) fn report_with(
         for (path, p, b) in lib_blocks {
             walk.index.library(path, p, b);
         }
-        let next = external::library_packages(db, project, &walk.index);
-        let settled = !walk.index.any() && next == libs;
-        // The names of a hierarchy that is not complete are not bound, and
-        // what reads them has no value yet.
-        if walk.nothing || meter.over() && !settled {
-            last_lib = Default::default();
+        // What is elaborated by then is no part of the whole result: a walk
+        // to come may bind its names, give it values or find it at fault.
+        if meter.over() {
             break not_elaborated(db, project, &root);
         }
+        let next = external::library_packages(db, project, &walk.index);
+        let settled = !walk.index.any() && next == libs;
         if settled {
             walk.external_issues(lib_issues);
             break walk.finish();
@@ -444,17 +443,21 @@ pub(crate) fn report_with(
         }
         inputs = bound.inputs;
     };
+    meter.note(db);
     let mut all = eval.exprs.types.diagnostics.clone();
     all.append(&mut out.diagnostics);
-    all.extend(
-        last_lib
-            .instance_issues(db, project)
-            .into_iter()
-            .map(|(arena, i)| {
-                let path = external::library_path(db, arena.unit());
-                ElabIssue::of(arena, i).diagnostic(db, &path)
-            }),
-    );
+    if !meter.over() {
+        out.metrics.work = meter.spent();
+        all.extend(
+            last_lib
+                .instance_issues(db, project)
+                .into_iter()
+                .map(|(arena, i)| {
+                    let path = external::library_path(db, arena.unit());
+                    ElabIssue::of(arena, i).diagnostic(db, &path)
+                }),
+        );
+    }
     all.sort_by(|(pa, a), (pb, b)| {
         (pa, a.span.range.start, a.span.range.end, a.code, &a.message).cmp(&(
             pb,
@@ -483,9 +486,9 @@ fn not_elaborated(db: &dyn Db, project: Project, root: &Root) -> ElabReport {
         source: unit.file.id(db),
         range: unit_name(db, unit).unwrap_or(0..0),
     };
+    let most = project.max_work(db).unwrap_or(u64::MAX);
     let message = format!(
-        "nothing of the hierarchy is elaborated: {}",
-        beyond_work(db, project)
+        "nothing of the hierarchy is elaborated: the elaboration takes more than the limit of {most} units of work"
     );
     ElabReport {
         diagnostics: vec![(
@@ -502,12 +505,6 @@ fn not_elaborated(db: &dyn Db, project: Project, root: &Root) -> ElabReport {
         },
         ..ElabReport::default()
     }
-}
-
-/// Why something is not elaborated once the limit on work is passed.
-fn beyond_work(db: &dyn Db, project: Project) -> String {
-    let most = project.max_work(db).unwrap_or(u64::MAX);
-    format!("the elaboration takes more than the limit of {most} units of work")
 }
 
 /// One offset-free diagnostic of elaboration, at an expression or a

@@ -90,13 +90,8 @@ pub enum Gap {
         code: &'static str,
         message: String,
     },
-    /// The statement is beyond the limit whose report has this code: that on
-    /// depth, on instances or on work.
-    Limit {
-        code: &'static str,
-        arena: Arena,
-        at: Loc,
-    },
+    /// The statement is beyond the limit on depth, or the one on instances.
+    Limit { deep: bool, arena: Arena, at: Loc },
     /// A legal construct that is not lowered, in words.
     Unsupported(&'static str),
 }

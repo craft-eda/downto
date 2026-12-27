@@ -627,6 +627,8 @@ pub(crate) struct Contexts {
 #[derive(Debug)]
 pub(crate) struct Meter {
     spent: std::cell::Cell<u64>,
+    /// The part of it that other elaborations did, of instances below.
+    below: std::cell::Cell<u64>,
     most: u64,
 }
 
@@ -634,6 +636,7 @@ impl Meter {
     pub(crate) fn new(most: u64) -> Rc<Self> {
         Rc::new(Self {
             spent: std::cell::Cell::new(0),
+            below: std::cell::Cell::new(0),
             most,
         })
     }
@@ -642,8 +645,25 @@ impl Meter {
         self.spent.set(self.spent.get().saturating_add(n));
     }
 
+    /// Count the work of an instance below, elaborated on its own.
+    pub(crate) fn spend_below(&self, n: u64) {
+        self.below.set(self.below.get().saturating_add(n));
+        self.spend(n);
+    }
+
+    /// The work done. Past the limit it is one unit more, whatever was done:
+    /// nothing is elaborated then.
     pub(crate) fn spent(&self) -> u64 {
-        self.spent.get()
+        self.spent.get().min(self.most.saturating_add(1))
+    }
+
+    /// Note the work done here, that of instances below not included, where
+    /// there is a limit.
+    pub(crate) fn note(&self, db: &dyn Db) {
+        if self.most != u64::MAX {
+            let own = self.spent.get().saturating_sub(self.below.get());
+            db.note_steps("elab work", own as usize);
+        }
     }
 
     pub(crate) fn left(&self) -> u64 {
@@ -947,6 +967,7 @@ impl<'a> Ev<'a> {
                 let Ok(b) = super::ops::positional(left, index.range.dir, items.len(), base) else {
                     return Ok(None);
                 };
+                self.spend(items.len() as u64);
                 let dims = vec![b];
                 Ok(Some(super::ops::array(super::value::ArrayVal {
                     dims,

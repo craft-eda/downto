@@ -32,7 +32,7 @@ mod real;
 pub(crate) mod table;
 
 use super::direct::Ev;
-use super::interp::{DEPTH, ELEMENTS, Site};
+use super::interp::{DEPTH, ELEMENTS, STEPS, Site};
 use super::subtype::Sub;
 use super::value::{ArrayData, Bounds, Value};
 use super::{Stop, Why};
@@ -225,7 +225,8 @@ impl Ev<'_> {
         }
         // A call the body answers starts again from where this one did.
         if matches!(r, Ok(None)) {
-            (self.run.steps, self.run.elements) = saved;
+            self.give_up_steps(saved.0);
+            self.run.elements = saved.1;
         }
         r
     }
@@ -278,15 +279,19 @@ impl Ev<'_> {
             args.push(value);
         }
         // The work is charged to the limit on steps before it is done; at
-        // the limit, the body reports it.
+        // that limit, the body reports it. Work the budget of the elaboration
+        // does not hold uses it up, whatever the body would take.
         let before = self.run.steps;
         let charged = before.saturating_add(cost(op, &args));
-        if charged > self.run.most.0 {
+        if charged > STEPS {
             return Ok(None);
         }
         self.run.steps = charged;
+        if charged > self.run.most.0 {
+            return self.limit(e, format!("more than {STEPS} steps"));
+        }
         let Some(v) = eval(op, &args) else {
-            self.run.steps = before;
+            self.give_up_steps(before);
             return Ok(None);
         };
         // The elements of the result count against the limit as those the
@@ -297,6 +302,7 @@ impl Ev<'_> {
                 return Ok(None);
             }
             self.run.elements = total;
+            self.count(e, a.len() as u64)?;
         }
         Ok(Some(v))
     }

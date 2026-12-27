@@ -407,5 +407,5 @@ DS-14	subprograms_are_lowered_in_linear_work
 DS-14	chains_of_calls_are_lowered_on_a_small_stack
 DS-14	nested_recursive_functions_have_callees_in_linear_number
 DS-14	values_that_double_with_each_call_end
-DS-14	the_design_cites_the_error_at_each_instance_left_out
+DS-14	every_limit_gives_the_whole_result_or_nothing
 DS-14	each_shape_ends_at_the_limit_on_work

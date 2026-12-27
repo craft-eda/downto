@@ -30,10 +30,6 @@ pub(super) struct Walk<'a> {
     stopped: bool,
     /// The work done, by the walks before this one too, and its limit.
     pub(super) meter: Rc<Meter>,
-    /// Whether an instance was refused as the limit on work was passed, and
-    /// whether that was the root.
-    refused: bool,
-    pub(super) nothing: bool,
     /// The limit reports made so far, and those withheld beyond
     /// [`LIMIT_REPORTS`] with the first of them.
     limit_reports: usize,
@@ -97,8 +93,6 @@ struct Visit {
     externals: Vec<super::external::ExtLine>,
     /// Its place among the instances of the node above.
     kid: Option<(u32, u32)>,
-    /// Its statement; none for the root.
-    at: Option<(Arena, crate::eval::Loc)>,
 }
 
 /// The declared signals the ports of an instance are associated with.
@@ -206,8 +200,6 @@ impl<'a> Walk<'a> {
             admitted: 1,
             stopped: false,
             meter,
-            refused: false,
-            nothing: false,
             limit_reports: 0,
             shared: FastMap::default(),
             withheld: 0,
@@ -326,7 +318,6 @@ impl<'a> Walk<'a> {
         );
         // What a used up budget stopped is no fault of a value of the host.
         if self.meter.over() {
-            self.nothing = true;
             return Ok(());
         }
         let h = h?;
@@ -349,7 +340,6 @@ impl<'a> Walk<'a> {
             header,
             path,
             kid: None,
-            at: None,
             depth: 0,
             level: 0,
             label: segment(&id.primary),
@@ -452,10 +442,7 @@ impl<'a> Walk<'a> {
                     continue;
                 }
             };
-            if self.refused {
-                self.refuse(&v);
-                continue;
-            }
+            self.metrics.instances += 1;
             self.shared.clear();
             let mut header = v.header.clone();
             if let Some(i) = self.inputs.get(v.path.as_str()) {
@@ -478,7 +465,20 @@ impl<'a> Walk<'a> {
                 e.lib = self.lib_values.clone();
                 header.ext = Some(Arc::new(e));
             }
-            let shown = (v.level == 0 || self.nodes.is_some()).then(|| header.clone());
+            if v.level == 0 {
+                self.root_header = Some(header.clone());
+            }
+            if let Some(nodes) = &mut self.nodes {
+                let id = nodes.len() as u32;
+                nodes.push(Node {
+                    header: header.clone(),
+                    cut: Cut::default(),
+                    kids: Vec::new(),
+                });
+                if let Some((above, i)) = v.kid {
+                    nodes[above as usize].kids[i as usize] = Some(id);
+                }
+            }
             let b: Arc<Block> = elab_block_query(
                 self.db,
                 self.project,
@@ -489,26 +489,9 @@ impl<'a> Walk<'a> {
             // An instance takes the work of its block also where another one
             // with an equal header was elaborated before, in this request or
             // an earlier one.
-            self.meter.spend(b.work);
+            self.meter.spend_below(b.work);
             if self.meter.over() {
-                self.refuse(&v);
-                continue;
-            }
-            self.metrics.instances += 1;
-            self.metrics.work = self.meter.spent();
-            if v.level == 0 {
-                self.root_header = shown.clone();
-            }
-            if let (Some(nodes), Some(header)) = (&mut self.nodes, shown) {
-                let id = nodes.len() as u32;
-                nodes.push(Node {
-                    header,
-                    cut: Cut::default(),
-                    kids: Vec::new(),
-                });
-                if let Some((above, i)) = v.kid {
-                    nodes[above as usize].kids[i as usize] = Some(id);
-                }
+                return;
             }
             self.instance(&v, &b);
             let root = if v.key.is_empty() {
@@ -578,43 +561,9 @@ impl<'a> Walk<'a> {
                     } else {
                         0
                     }),
-                    worked: None,
                 };
             }
             stack.extend(next.into_iter().rev());
-        }
-    }
-
-    /// Leave out an instance that was admitted, as the limit on work is
-    /// passed: the first one is reported.
-    fn refuse(&mut self, v: &Visit) {
-        let first = !std::mem::replace(&mut self.refused, true);
-        let Some((arena, at)) = v.at else {
-            self.nothing = true;
-            return;
-        };
-        self.index.gone(&v.path);
-        self.lines.push(Line {
-            depth: v.depth,
-            text: format!("{}: not elaborated", v.label),
-        });
-        if let (Some((above, i)), Some(nodes)) = (v.kid, &mut self.nodes) {
-            nodes[above as usize].cut.worked.get_or_insert(i);
-        }
-        if first {
-            let issue = ElabIssue {
-                arena,
-                at,
-                code: code::WORK,
-                severity: Severity::Error,
-                message: format!(
-                    "neither this instance nor any after it is elaborated: {}",
-                    super::beyond_work(self.db, self.project)
-                ),
-                related: None,
-                more: Vec::new(),
-            };
-            self.issues(&v.path, &[issue]);
         }
     }
 
@@ -775,7 +724,6 @@ impl<'a> Walk<'a> {
                         header: header.clone(),
                         path: cpath,
                         kid,
-                        at: Some((carena, c.at)),
                         depth,
                         level,
                         label,

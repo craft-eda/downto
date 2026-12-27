@@ -553,7 +553,7 @@ impl crate::eval::LocalObjects for LocalState {
             // The walk counts each instance below in its turn; what is
             // elaborated of it here is work of this one too, once.
             if self.counted.borrow_mut().insert(path.clone()) {
-                self.meter.spend(block.work);
+                self.meter.spend_below(block.work);
             }
             if self.meter.over() {
                 return None;

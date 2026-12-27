@@ -1981,6 +1981,7 @@ impl<'a> Ev<'a> {
         };
         let el_ty = a.element.ty().clone();
         let el = self.info(&el_ty)?;
+        self.spend(s.len() as u64);
         let mut items = Vec::with_capacity(s.len());
         for c in s.chars() {
             let d = Name::character(&format!("'{c}'"));
@@ -3138,6 +3139,10 @@ impl<'a> Ev<'a> {
                         x.dims.clone()
                     }
                 };
+                let kept = matches!(a.element, Sub::Scalar(_) | Sub::Other(_)) && dims == x.dims;
+                if !kept {
+                    self.count(e, x.data.len() as u64)?;
+                }
                 let mut data = None;
                 match &a.element {
                     Sub::Scalar(es) => {
@@ -3181,6 +3186,7 @@ impl<'a> Ev<'a> {
                 if fields.len() != r.fields.len() {
                     return Err(Stop::NotStatic(Why::Typing));
                 }
+                self.count(e, fields.len() as u64)?;
                 let mut out = Vec::with_capacity(fields.len());
                 let mut subs = Vec::with_capacity(fields.len());
                 for ((name, s), f) in r.fields.iter().zip(fields.iter()) {
