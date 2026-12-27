@@ -545,10 +545,7 @@ pub(crate) fn held_instances_query(
     let mut out = Vec::new();
     for arena in std::iter::once(shape.spec).chain(shape.body) {
         let (file, ast, key) = crate::infer::split(arena);
-        let tree = match arena {
-            Arena::Unit(u) => hir::item_tree(db, u),
-            Arena::Body(b) => Arc::new(hir::body(db, b).locals.clone()),
-        };
+        let tree = crate::resolve::arena_tree(db, arena);
         if !tree
             .decls
             .iter()
@@ -604,6 +601,12 @@ impl InNested {
         }
     }
 
+    /// The length of the region path of the innermost such package around
+    /// the declaration `i`.
+    pub(super) fn depth(&self, i: usize) -> usize {
+        self.depths.get(i).map_or(0, |&d| d as usize)
+    }
+
     pub(super) fn has(&self, i: usize) -> bool {
         self.depths.get(i).is_some_and(|&d| d > self.own)
     }
@@ -621,10 +624,7 @@ pub(crate) fn generic_depths_query(
     key: Option<crate::hir::BodyKey>,
 ) -> Arc<[u32]> {
     let arena = crate::infer::join(file, ast, key);
-    let tree = match arena {
-        Arena::Unit(u) => hir::item_tree(db, u),
-        Arena::Body(b) => Arc::new(hir::body(db, b).locals.clone()),
-    };
+    let tree = crate::resolve::arena_tree(db, arena);
     // The body of one may be in the unit of the body around the package.
     let bodies = crate::resolve::package_bodies_in_query(db, project, file, ast, key);
     let generic = |i: usize| {

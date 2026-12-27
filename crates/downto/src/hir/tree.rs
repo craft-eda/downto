@@ -22,7 +22,11 @@ pub struct DeclId(pub u32);
 ///
 /// Lookups by AST id and child lists use an index that lowering builds once
 /// with [`ItemTree::build_index`]; a tree built by hand falls back to scans.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+///
+/// It is not `Clone`: who asks for the tree of each declaration in turn would
+/// take work quadratic in their number. [`crate::resolve::arena_tree`] shares
+/// it.
+#[derive(Debug, Default, PartialEq, Eq, Hash)]
 pub struct ItemTree {
     pub regions: Vec<Region>,
     pub decls: Vec<Decl>,

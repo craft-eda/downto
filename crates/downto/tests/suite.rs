@@ -43,6 +43,7 @@ modules!(
     lit = "lit.rs",
     lsp = "lsp.rs",
     navigation = "navigation.rs",
+    nested_design = "nested_design.rs",
     nested_packages = "nested_packages.rs",
     nesting = "nesting.rs",
     overload_guard = "overload_guard.rs",

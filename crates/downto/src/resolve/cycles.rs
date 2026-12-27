@@ -90,14 +90,9 @@ pub fn cycle_peers_query(
         .unwrap_or_else(|| Arc::from([]))
 }
 
-/// For each host package or package instance on a cycle of the units
-/// they name, the other units of its strongly connected component.
-#[salsa::tracked(returns(clone))]
-pub fn naming_cycles_query(
-    db: &dyn Db,
-    project: Project,
-) -> Arc<FastMap<UnitSource, Arc<[UnitSource]>>> {
-    db.note_execution("naming cycles");
+/// The host packages, package instances and context declarations, and for
+/// each the places here of those it names.
+fn naming_graph(db: &dyn Db, project: Project) -> (Vec<UnitSource>, Vec<Vec<usize>>) {
     let mut nodes: Vec<UnitSource> = Vec::new();
     for &file in project.files(db).iter() {
         if matches!(file.origin(db), Origin::Bundled(_)) {
@@ -125,6 +120,27 @@ pub fn naming_cycles_query(
                 .collect()
         })
         .collect();
+    (nodes, edges)
+}
+
+/// The units of [`naming_graph`], each after those it names, but for those on
+/// a cycle. What a unit exports can lead through each of a chain of units, and
+/// one that asks for it in this order finds that of the others computed.
+pub(crate) fn named_first(db: &dyn Db, project: Project) -> Vec<UnitSource> {
+    let (nodes, edges) = naming_graph(db, project);
+    let order = components(&edges).into_iter().flatten();
+    order.map(|i| nodes[i]).collect()
+}
+
+/// For each host package or package instance on a cycle of the units
+/// they name, the other units of its strongly connected component.
+#[salsa::tracked(returns(clone))]
+pub fn naming_cycles_query(
+    db: &dyn Db,
+    project: Project,
+) -> Arc<FastMap<UnitSource, Arc<[UnitSource]>>> {
+    db.note_execution("naming cycles");
+    let (nodes, edges) = naming_graph(db, project);
     let mut out = FastMap::default();
     for component in components(&edges) {
         if component.len() < 2 {

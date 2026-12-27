@@ -91,6 +91,46 @@ fn chain((_, first, step, last): &Chain, n: usize) -> String {
     )
 }
 
+/// Chains of library units, each written before the one it names (`$j`).
+const UNITS: &[Chain] = &[
+    (
+        "records of other packages",
+        "package p0 is type t is record e : integer; end record; end package;",
+        "package p$i is type t is record e : work.p$j.t; end record; end package;",
+        "signal s : work.p$l.t;",
+    ),
+    (
+        "subtypes of other packages",
+        "package p0 is subtype t is integer range 0 to 5; end package;",
+        "package p$i is subtype t is work.p$j.t; end package;",
+        "signal s : work.p$l.t;",
+    ),
+    (
+        "aliases of other packages",
+        "package p0 is constant c : integer := 3; end package;",
+        "package p$i is alias c is work.p$j.c; end package;",
+        "constant s : integer := work.p$l.c;",
+    ),
+    (
+        "generic types of other instances",
+        "package g is generic (type t); type r is record e : t; end record; end package;\npackage p0 is new work.g generic map (t => integer);",
+        "package p$i is new work.g generic map (t => work.p$j.r);",
+        "signal s : work.p$l.r;",
+    ),
+];
+
+fn units((_, first, step, last): &Chain, n: usize) -> String {
+    let mut out = String::new();
+    for i in (1..n).rev() {
+        let step = step.replace("$i", &i.to_string());
+        let _ = writeln!(out, "{}", step.replace("$j", &(i - 1).to_string()));
+    }
+    let last = last.replace("$l", &(n - 1).to_string());
+    out + &format!(
+        "{first}\nentity top is end entity;\narchitecture a of top is\n{last}\nbegin end architecture;\n"
+    )
+}
+
 /// A chain of generic packages, each of which declares an instance of the
 /// next one.
 #[derive(Clone, Copy)]
@@ -203,6 +243,9 @@ fn packages(p: &Packages, n: usize) -> String {
 
 /// The source of the shape `name` with `n` levels.
 fn source(name: &str, n: usize) -> String {
+    if let Some(c) = UNITS.iter().find(|c| c.0 == name) {
+        return units(c, n);
+    }
     match CHAINS.iter().find(|c| c.0 == name) {
         Some(c) => chain(c, n),
         None => {
@@ -252,7 +295,7 @@ fn child() {
     std::thread::Builder::new()
         .stack_size(STACK << 20)
         .spawn(move || {
-            let packages = PACKAGES.iter().any(|p| p.name == name);
+            let packages = !CHAINS.iter().any(|c| c.0 == name);
             let (small, large) = LEVELS[usize::from(packages)];
             let (a, b) = (analyse(&name, small), analyse(&name, large));
             assert!(a >= small, "{name}: only {a} units of work are counted");
@@ -292,6 +335,12 @@ fn nested_declarations_end_on_a_small_stack() {
 #[test]
 fn nested_package_instances_end_on_a_small_stack() {
     assert_ends(PACKAGES.iter().map(|p| p.name));
+}
+
+/// So do declarations of other library units, in any order of the units.
+#[test]
+fn declarations_through_many_units_end_on_a_small_stack() {
+    assert_ends(UNITS.iter().map(|u| u.0));
 }
 
 /// The diagnostics of the design of `text` with a limit of `limit` levels,

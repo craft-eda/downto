@@ -25,7 +25,6 @@
 -- CHECK-NEXT: type 15: std.standard.integer range 0 to 2147483647
 -- CHECK-NEXT: type 16: unresolved_unsigned = ieee.numeric_std.unresolved_unsigned array (type 1 range <>) of type 4
 -- CHECK-NEXT: type 17: work.top(rtl).level enumeration (low, high) range low to high
--- CHECK-NEXT: unknown 0: subprogram "or": unsupported, DT0600 at t.vhd:{{[0-9.]+}}: subprogram "or" is not lowered (in work.top(rtl))
 -- CHECK-NEXT: port a : in type 0, unresolved at
 -- CHECK-NEXT: port b : in type 0, unresolved at
 -- CHECK-NEXT: port v : in type 2, unresolved at
@@ -52,10 +51,13 @@
 -- CHECK-NEXT: process in block 0: assignment on u at
 -- CHECK-NEXT: s <= ieee.numeric_std."+"[ieee.numeric_std.unresolved_unsigned, std.standard.integer return ieee.numeric_std.unresolved_unsigned](u, 1) as type 5
 -- CHECK-NEXT: process in block 0: assignment on l at
--- CHECK-NEXT: l <= unknown 0(l, high) : type 6
+-- CHECK-NEXT: l <= subprogram 0(l, high) : type 6
 -- CHECK-NEXT: process in block 0: assignment on v at
 -- CHECK-NEXT: q2 <= (and v) : type 10
--- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0600]: subprogram "or" is not lowered (in work.top(rtl))
+-- CHECK-NEXT: subprogram 0: function work.top(rtl)."or"[work.top(rtl).level, work.top(rtl).level return work.top(rtl).level] return type 6 in block 0 at
+-- CHECK-NEXT: parameter l : constant in type 6 at
+-- CHECK-NEXT: parameter r : constant in type 6 at
+-- CHECK-NEXT: return value l
 -- FILE: t.vhd
 library ieee;
 use ieee.numeric_std.all;

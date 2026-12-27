@@ -118,6 +118,9 @@ pub fn report_with(
     let mut out = BindReport::default();
     let index = index::report(db, project, index::Listing::Host);
     out.diagnostics.extend(index.diagnostics.iter().cloned());
+    for unit in super::cycles::named_first(db, project) {
+        let _ = resolved(db, project, Arena::Unit(unit));
+    }
     let mut keyed = Vec::new();
     let mut graph = Vec::new();
     for &file in project.files(db).iter() {

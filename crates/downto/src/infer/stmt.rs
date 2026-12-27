@@ -2069,26 +2069,4 @@ fn has_null(src: &super::engine::Src, w: &Waveforms) -> bool {
     }
 }
 
-/// The declarations of an arena: a unit's item tree, or a body's local
-/// declarations.
-pub(super) enum Tree {
-    Unit(std::sync::Arc<ItemTree>),
-    Body(std::sync::Arc<Body>),
-}
-
-impl std::ops::Deref for Tree {
-    type Target = ItemTree;
-    fn deref(&self) -> &ItemTree {
-        match self {
-            Self::Unit(t) => t,
-            Self::Body(b) => &b.locals,
-        }
-    }
-}
-
-pub(super) fn arena_tree(db: &dyn Db, arena: Arena) -> Tree {
-    match arena {
-        Arena::Unit(u) => Tree::Unit(hir::item_tree(db, u)),
-        Arena::Body(b) => Tree::Body(hir::body(db, b)),
-    }
-}
+pub(super) use crate::resolve::{Tree, arena_tree};

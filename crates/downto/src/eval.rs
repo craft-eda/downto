@@ -54,7 +54,7 @@ pub use store::Effect;
 pub use subtype::{Kind, Num, Sub};
 pub use value::Value;
 
-pub(crate) use direct::{Ev, arena_names_query, generated_processes_query};
+pub(crate) use direct::{Cx, Ev, arena_names_query, generated_processes_query};
 #[cfg(test)]
 pub(crate) use env::NEVER_GIVE_UP;
 pub(crate) use env::{
@@ -68,7 +68,7 @@ pub(crate) use instance::{
     Nested, elaborated_instance, generic_depths_query, held_instances_query, instance_info_query,
     instance_issues, instance_values_query, leads_to_query, same_ty,
 };
-pub(crate) use instances::left_unknown;
+pub(crate) use instances::{by_uninstantiated, left_unknown};
 pub(crate) use instances::{library_instance_query, library_instances_query};
 pub(crate) use packages::{PackageActual, library_key};
 pub(crate) use place::{NameStep, SignalPlace, scalars};

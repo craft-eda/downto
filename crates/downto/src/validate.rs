@@ -168,6 +168,9 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
         exprs: crate::infer::report_with(db, project, bundled, &[], false),
         ..EvalReport::default()
     };
+    for unit in ty::units_in_order(db, project) {
+        let _ = arena_values(db, project, Arena::Unit(unit));
+    }
     let mut keyed = Vec::new();
     for &file in project.files(db).iter() {
         let path = file.path(db);
