@@ -7,6 +7,8 @@ use crate::resolve::{Arena, DeclKey, table_query};
 use downto_testdata::pool;
 use std::collections::BTreeMap;
 
+mod ahead;
+
 /// One input of a test over many: a name and its files, as path, library and
 /// text.
 type Input = (String, Vec<(String, String, String)>);

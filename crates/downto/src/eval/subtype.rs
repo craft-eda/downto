@@ -121,6 +121,8 @@ pub struct ArraySub {
     pub index: Vec<Scalar>,
     pub bounds: Option<Vec<Bounds>>,
     pub element: Sub,
+    /// [`Sub::levels`].
+    pub levels: u32,
 }
 
 /// A record subtype: the subtype of each element, in the order of the
@@ -130,6 +132,8 @@ pub struct RecordSub {
     pub name: Option<crate::base::Name>,
     pub ty: Ty,
     pub fields: Vec<(crate::base::Name, Sub)>,
+    /// [`Sub::levels`].
+    pub levels: u32,
 }
 
 impl RecordSub {
@@ -347,6 +351,15 @@ impl Sub {
         }
     }
 
+    /// How many composite subtypes deep it nests: 0 for a scalar.
+    pub fn levels(&self) -> u32 {
+        match self {
+            Sub::Scalar(_) | Sub::Other(_) => 0,
+            Sub::Array(a) => a.levels,
+            Sub::Record(r) => r.levels,
+        }
+    }
+
     /// How arrays of elements of this subtype are stored.
     pub fn packing(&self) -> Packing {
         match self {
@@ -365,6 +378,7 @@ impl Sub {
             index: a.index.clone(),
             bounds: Some(dims),
             element: a.element.clone(),
+            levels: a.levels,
         }))
     }
 }
@@ -406,6 +420,7 @@ mod tests {
                 fields: ["a", "b"]
                     .map(|f| (crate::base::Name::new(f), sub.clone()))
                     .to_vec(),
+                levels: sub.levels() + 1,
             }));
         }
         sub

@@ -826,6 +826,12 @@ fn on_cycle(v: &DeclVal) -> bool {
     )
 }
 
+/// Whether the instances of a library package evaluate a declaration that has
+/// the value `v` in the package: any other keeps that value.
+pub(super) fn of_instance(v: &DeclVal) -> bool {
+    needs_instance(v) || fails(v) || on_cycle(v)
+}
+
 /// Whether evaluation left the value `v` out.
 fn unknown(v: &DeclVal) -> bool {
     matches!(
@@ -919,7 +925,7 @@ fn values_with(
             Some(b) => {
                 // None on a cycle of evaluations.
                 let v = (b.decls.get(i).cloned()).unwrap_or(DeclVal::Deferred(Why::Parts));
-                if inside && (needs_instance(&v) || fails(&v) || on_cycle(&v)) {
+                if inside && of_instance(&v) {
                     slots.push(Slot::Todo);
                     if !nested.has(i) {
                         todo.push(d);
@@ -1338,15 +1344,22 @@ impl Ev<'_> {
         };
         // An instance declared in another instance: the latter as the
         // current instance sees it.
-        if let Some(j) = &ck.instance {
-            let outer = self.map_container(&j.container);
-            if outer == j.container {
-                return c.clone();
+        if ck.instance.is_some() {
+            let within: Vec<&DeclKey> = super::packages::around(ck).collect();
+            let mut outer: Option<Container> = None;
+            for k in within.into_iter().rev() {
+                outer = match (&k.instance, outer) {
+                    (Some(j), Some(outer)) => (outer != j.container).then(|| {
+                        Container::Decl(DeclKey {
+                            instance: Some(Arc::new(Instance::new(outer, j.depth))),
+                            ..k.clone()
+                        })
+                    }),
+                    (Some(_), None) => None,
+                    (None, _) => Some(self.map_container(&Container::Decl(k.clone()))),
+                };
             }
-            return Container::Decl(DeclKey {
-                instance: Some(Arc::new(Instance::new(outer, j.depth))),
-                ..ck.clone()
-            });
+            return outer.unwrap_or_else(|| c.clone());
         }
         let Some(sc) = self.inst.get(self.inst.owner(ck)) else {
             return c.clone();

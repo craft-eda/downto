@@ -302,6 +302,7 @@ impl Default for Session {
             Options::default(),
             VirtualFiles::default(),
             false,
+            crate::db::MAX_NESTING,
         )
         .durability(Durability::MEDIUM)
         .new(&db);
@@ -468,6 +469,24 @@ impl Session {
     /// Whether strict mode is on.
     pub fn strict(&self) -> bool {
         self.project.strict(&self.db)
+    }
+
+    /// Choose how deep types and package instances may nest; the default is
+    /// 512. A record or array type of scalar elements is one level, and one
+    /// with elements of that type two. A type nested more deeply is typed as
+    /// any other, but evaluation gives it and its objects no value and warns
+    /// once, at the first type past the limit (DT0408). Package instances
+    /// each declared in the package of the one before, which wait for values
+    /// of the hierarchy, are elaborated this many deep; past it the outermost
+    /// has the warning DT0408 and they have the values static evaluation
+    /// gives. A unit of the design has an unknown (DT0600) in the place of
+    /// what instances nested more deeply declare. The stack these stages need
+    /// grows with this limit, not with the input: the default fits a stack of
+    /// 2 MiB.
+    pub fn set_max_nesting(&mut self, levels: u32) {
+        if self.project.max_nesting(&self.db) != levels {
+            self.project.set_max_nesting(&mut self.db).to(levels);
+        }
     }
 
     /// Give the deviations of a report the severity of the session's mode.

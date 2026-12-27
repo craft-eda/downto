@@ -95,7 +95,17 @@ pub struct Project {
     /// changing it recomputes no other query.
     #[returns(copy)]
     pub strict: bool,
+    /// How many composite types deep a type, and how many deep package
+    /// instances declared in each other, may nest for evaluation, elaboration
+    /// and the design to follow them: [`MAX_NESTING`] unless the host says
+    /// otherwise.
+    #[returns(copy)]
+    pub max_nesting: u32,
 }
+
+/// The default of [`Project::max_nesting`]. Walking a subtype or a value
+/// recurses once per level: this many levels fit a stack of 2 MiB.
+pub const MAX_NESTING: u32 = 512;
 
 /// The files a host supplies to static evaluation, by file logical name
 /// (LRM 6.4.2.5): the contents of each, one byte per character. Evaluation

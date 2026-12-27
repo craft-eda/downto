@@ -345,6 +345,9 @@ fn composite(t: &Ty, of_key: &mut dyn FnMut(&DeclKey) -> DeclTy) -> bool {
 /// before it gives up and answers that the subtype is unconstrained.
 const ELEMENTS: usize = 4096;
 
+/// What [`unconstrained`] answered for subtypes it read.
+pub type Unconstrained = crate::base::FastMap<Subtype, bool>;
+
 /// Whether the subtype `s` is unconstrained, or no composite subtype at
 /// all: no constraint it or a subtype it names writes gives an index range
 /// or constrains an element, its type is no constrained array type, and
@@ -352,8 +355,14 @@ const ELEMENTS: usize = 4096;
 /// again, at every depth and in every record element (LRM 5.1). A
 /// constraint written by an attribute (`X'SUBTYPE`) is a constraint. An
 /// access type is no composite type. Where a mark does not resolve, or
-/// the types nest past what is read, the answer is true.
-pub fn unconstrained(s: &Subtype, of_key: &mut dyn FnMut(&DeclKey) -> DeclTy) -> bool {
+/// the types nest past what is read, the answer is true. `known` keeps the
+/// answers for the subtypes read on the way, so that asking for each of the
+/// types that nest in each other reads each once.
+pub fn unconstrained(
+    s: &Subtype,
+    known: &mut Unconstrained,
+    of_key: &mut dyn FnMut(&DeclKey) -> DeclTy,
+) -> bool {
     fn gives(c: &ConstraintShape) -> bool {
         match c {
             ConstraintShape::Array {
@@ -364,39 +373,58 @@ pub fn unconstrained(s: &Subtype, of_key: &mut dyn FnMut(&DeclKey) -> DeclTy) ->
             _ => true,
         }
     }
-    let mut todo = vec![s.clone()];
+    // Each subtype read, with the one it is an element of.
+    let mut read: Vec<(Subtype, usize)> = Vec::new();
     let mut seen: crate::base::FastSet<Subtype> = crate::base::FastSet::default();
-    let mut read = 0;
-    while let Some(s) = todo.pop() {
-        read += 1;
-        if read > ELEMENTS {
+    let mut todo = vec![(s.clone(), 0)];
+    while let Some((s, holder)) = todo.pop() {
+        if read.len() >= ELEMENTS {
             return true;
         }
-        if !composite(&s.base, of_key) {
-            continue;
-        }
-        let mut given = false;
-        let kind = walk(&s, of_key, |c| given |= c.as_ref().is_some_and(gives));
-        match kind {
-            _ if given => return false,
-            Some(TypeKind::Array {
-                constrained: true, ..
-            }) => return false,
-            Some(TypeKind::Array { element, .. }) => {
-                if seen.insert(element.clone()) {
-                    todo.push(element);
-                }
-            }
-            Some(TypeKind::Record { fields }) => {
-                for (_, f) in fields.iter() {
-                    if seen.insert(f.clone()) {
-                        todo.push(f.clone());
+        let at = read.len();
+        let constrained = match known.get(&s) {
+            Some(unconstrained) => !unconstrained,
+            None if !composite(&s.base, of_key) => false,
+            None => {
+                let mut given = false;
+                let kind = walk(&s, of_key, |c| given |= c.as_ref().is_some_and(gives));
+                let mut element = |e: &Subtype| {
+                    if seen.insert(e.clone()) {
+                        todo.push((e.clone(), at));
                     }
+                };
+                match kind {
+                    _ if given => true,
+                    Some(TypeKind::Array {
+                        constrained: true, ..
+                    }) => true,
+                    Some(TypeKind::Array { element: e, .. }) => {
+                        element(&e);
+                        false
+                    }
+                    Some(TypeKind::Record { fields }) => {
+                        fields.iter().for_each(|(_, f)| element(f));
+                        false
+                    }
+                    _ => false,
                 }
             }
-            _ => {}
+        };
+        read.push((s, holder));
+        if constrained {
+            // So is each that holds it.
+            let mut at = at;
+            loop {
+                let (s, holder) = &read[at];
+                known.insert(s.clone(), false);
+                if *holder == at {
+                    return false;
+                }
+                at = *holder;
+            }
         }
     }
+    known.extend(read.into_iter().map(|(s, _)| (s, true)));
     true
 }
 

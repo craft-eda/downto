@@ -518,6 +518,7 @@ fn filled(view: &Sub, object: &Sub, known: &mut FastMap<(usize, usize), Sub>) ->
                     index: v.index.clone(),
                     bounds,
                     element,
+                    levels: v.levels,
                 }))
             }
         }
@@ -535,6 +536,7 @@ fn filled(view: &Sub, object: &Sub, known: &mut FastMap<(usize, usize), Sub>) ->
                     name: None,
                     ty: v.ty.clone(),
                     fields,
+                    levels: v.levels,
                 }))
             }
         }

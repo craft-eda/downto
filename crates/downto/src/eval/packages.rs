@@ -339,12 +339,18 @@ pub(super) fn library_arena(db: &dyn Db, arena: Arena) -> bool {
     })
 }
 
+/// `k` and the package instances it is seen through, each declared in the
+/// next, from the inside out.
+pub(super) fn around(k: &DeclKey) -> impl Iterator<Item = &DeclKey> {
+    std::iter::successors(Some(k), |k| match &k.instance.as_ref()?.container {
+        Container::Decl(k) => Some(k),
+        Container::Unit(_) => None,
+    })
+}
+
 /// Whether `k` is declared in a library package or an instance of one.
 pub(crate) fn library_key(db: &dyn Db, k: &DeclKey) -> bool {
-    library_arena(db, k.arena)
-        && k.instance
-            .as_ref()
-            .is_none_or(|j| library_level(db, &j.container))
+    around(k).all(|k| library_arena(db, k.arena))
 }
 
 /// Whether `c` is a library package or is declared in one.
@@ -521,9 +527,16 @@ impl Env {
 
     /// Whether a package with a home is bound here or in an enclosing block.
     pub(super) fn has_homes(&self) -> bool {
-        self.homes
-            || self.parent.as_ref().is_some_and(|p| p.has_homes())
-            || self.around.as_ref().is_some_and(|l| l.has_homes())
+        let mut env = self;
+        loop {
+            if env.homes || env.around.as_ref().is_some_and(|l| l.has_homes()) {
+                return true;
+            }
+            match env.parent.as_deref() {
+                Some(p) => env = p,
+                None => return false,
+            }
+        }
     }
 }
 
@@ -669,6 +682,11 @@ impl Ev<'_> {
         }
         // One declared in such an instance is elaborated with it.
         if let Some(j) = &k.instance {
+            // Most are declared in no subprogram, which the outermost of the
+            // instances around it tells.
+            if !around(k).any(|k| matches!(k.arena, Arena::Body(_))) {
+                return None;
+            }
             let outer = self.elaborated_in_subprogram(&j.container)?;
             return outer.part(&k.uninstantiated()).cloned();
         }
@@ -1003,15 +1021,45 @@ impl Ev<'_> {
         }
         super::held::instance_left(self.db, self.project, site).values
     }
+}
 
+impl<'a> Ev<'a> {
     /// The package instance declared as `site` in the arena being
     /// evaluated, elaborated here (LRM 14.4.2.9), with the failures found,
     /// at the instantiation. None when static evaluation gave it every
-    /// value it has.
+    /// value it has. The instances declared in it are elaborated with it, on
+    /// a stack of their own.
     pub(crate) fn elaborate_package(
         &mut self,
         site: &Container,
     ) -> Option<(Arc<ElabPackage>, Vec<super::Issue>)> {
+        let mut stack = vec![self.start_package(site)?];
+        while let Some(top) = stack.last_mut() {
+            if let Some((k, site, at)) = top.part.next_instance() {
+                if let Some(inner) = top.part.ev.start_package(&site) {
+                    top.part.waits = Some((k, at));
+                    stack.push(inner);
+                }
+                continue;
+            }
+            // Then its body (LRM 14.4.2.9), whose declarations read those of
+            // its declaration.
+            if top.start_body() {
+                continue;
+            }
+            let done = stack.pop()?.finish();
+            match stack.last_mut() {
+                Some(around) => around.part.bind(done),
+                None => return Some(done),
+            }
+        }
+        None
+    }
+
+    /// Start to elaborate the package instance declared as `site`: its
+    /// generics have their values. None when static evaluation gave it every
+    /// value it has.
+    fn start_package(&mut self, site: &Container) -> Option<Elaborating<'a>> {
         let (db, project) = (self.db, self.project);
         let seen = self.seen(site);
         let mut info = instance_info(db, project, seen.clone());
@@ -1099,20 +1147,18 @@ impl Ev<'_> {
         );
         let info = Arc::new(info);
         let env = self.env.clone().unwrap_or_default();
-        let (spec, mut parts, found) =
-            instance_part(db, project, &seen, shape.spec, &info, &env, None);
-        relate(&mut issues, found, shape.spec, name);
-        let spec = Arc::new(spec);
-        // Then its body (LRM 14.4.2.9), whose declarations read those.
-        let body = shape.body.map(|b| {
-            let half = ElabPackage::new(info.clone(), spec.clone(), None, parts.clone(), false);
-            let (values, more, found) =
-                instance_part(db, project, &seen, b, &info, &env, Some(half));
-            relate(&mut issues, found, b, name);
-            parts.extend(more);
-            Arc::new(values)
-        });
-        Some((ElabPackage::new(info, spec, body, parts, false), issues))
+        let part = Part::new(db, project, &seen, shape.spec, &shape, &info, &env, None);
+        Some(Elaborating {
+            seen,
+            name,
+            shape,
+            info,
+            env,
+            issues,
+            parts: Vec::new(),
+            spec: None,
+            part: Box::new(part),
+        })
     }
 
     /// The value of a generic constant of the instance `ev` evaluates, with
@@ -1168,92 +1214,204 @@ fn relate(issues: &mut Vec<super::Issue>, found: Vec<super::Issue>, arena: Arena
     }));
 }
 
-/// The declarations of `arena`, the declaration or the body of the package
-/// instance `seen`, elaborated in the environment `env` with the generics
-/// `info` gives; for the body, `half` is the elaborated declaration. With
-/// the instances declared in it, and the failures found.
-#[allow(clippy::type_complexity)]
-fn instance_part(
-    db: &dyn Db,
-    project: Project,
-    seen: &Container,
+/// A package instance being elaborated.
+struct Elaborating<'a> {
+    /// The instance, as the code around it sees it.
+    seen: Container,
+    /// The name of its uninstantiated package, where failures are reported.
+    name: ExprId,
+    shape: Shape,
+    info: Arc<InstanceInfo>,
+    env: Rc<Env>,
+    issues: Vec<super::Issue>,
+    /// The instances declared in it, those of the part under way left out.
+    parts: Vec<(DeclKey, Arc<ElabPackage>)>,
+    /// The values of its declaration, once its body is under way.
+    spec: Option<Arc<ArenaValues>>,
+    part: Box<Part<'a>>,
+}
+
+impl Elaborating<'_> {
+    /// Take the values of the part under way, which is complete.
+    fn take_part(&mut self) -> Arc<ArenaValues> {
+        let (values, parts, found) = self.part.finish();
+        relate(&mut self.issues, found, self.part.arena, self.name);
+        self.parts.extend(parts);
+        Arc::new(values)
+    }
+
+    /// After its declaration, start with its body, if it has one.
+    fn start_body(&mut self) -> bool {
+        let (None, Some(body)) = (&self.spec, self.shape.body) else {
+            return false;
+        };
+        let spec = self.take_part();
+        let half = ElabPackage::new(
+            self.info.clone(),
+            spec.clone(),
+            None,
+            self.parts.clone(),
+            false,
+        );
+        self.spec = Some(spec);
+        let (db, project) = (self.part.ev.db, self.part.ev.project);
+        *self.part = Part::new(
+            db,
+            project,
+            &self.seen,
+            body,
+            &self.shape,
+            &self.info,
+            &self.env,
+            Some(half),
+        );
+        true
+    }
+
+    /// The package, once its last part is complete, with the failures found.
+    fn finish(mut self) -> (Arc<ElabPackage>, Vec<super::Issue>) {
+        let last = self.take_part();
+        let (spec, body) = match self.spec {
+            Some(spec) => (spec, Some(last)),
+            None => (last, None),
+        };
+        let package = ElabPackage::new(self.info, spec, body, self.parts, false);
+        (package, self.issues)
+    }
+}
+
+/// The declarations of the declaration or the body of a package instance
+/// being elaborated, in their order.
+struct Part<'a> {
+    ev: Ev<'a>,
     arena: Arena,
-    info: &Arc<InstanceInfo>,
-    env: &Rc<Env>,
+    seen: Container,
+    info: Arc<InstanceInfo>,
+    /// For the body, the elaborated declaration.
     half: Option<Arc<ElabPackage>>,
-) -> (
-    ArenaValues,
-    Vec<(DeclKey, Arc<ElabPackage>)>,
-    Vec<super::Issue>,
-) {
-    let statics = instance_values(db, project, seen.clone(), arena);
-    let Some(shape) = &info.shape else {
-        return Default::default();
-    };
-    let cx = Rc::new(Cx::new(db, project, arena));
-    let n = cx.tree().decls.len();
-    let keys: Vec<Option<DeclKey>> = (0..n)
-        .map(|i| cx.table_key(DeclId(i as u32)).filter(|k| shape.inside(k)))
-        .collect();
-    let nested = InNested::new(db, project, arena, shape);
-    let mut todo = vec![false; n];
-    let slots = (0..n)
-        .map(|i| {
-            if arena == shape.spec
-                && let Some((_, v)) = info.values.iter().find(|(x, _)| x.0 as usize == i)
-            {
-                return Slot::Done(v.clone());
+    /// Per declaration, its key when it belongs to the package.
+    keys: Vec<Option<DeclKey>>,
+    nested: InNested,
+    /// Per declaration, whether it is evaluated here.
+    todo: Vec<bool>,
+    /// Whether it holds more instances than are elaborated with it.
+    many: bool,
+    /// The next declaration.
+    next: usize,
+    /// The instances declared in it, elaborated.
+    parts: Vec<(DeclKey, Arc<ElabPackage>)>,
+    /// The instance declared in it that is being elaborated, and its name as
+    /// this instance sees it.
+    waits: Option<(DeclKey, Container)>,
+}
+
+impl<'a> Part<'a> {
+    /// The part `arena` of the package instance `seen` in the environment
+    /// `env`, with the generics `info` gives; for the body, `half` is the
+    /// elaborated declaration.
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        db: &'a dyn Db,
+        project: Project,
+        seen: &Container,
+        arena: Arena,
+        shape: &Shape,
+        info: &Arc<InstanceInfo>,
+        env: &Rc<Env>,
+        half: Option<Arc<ElabPackage>>,
+    ) -> Self {
+        let statics = instance_values(db, project, seen.clone(), arena);
+        let cx = Rc::new(Cx::new(db, project, arena));
+        let n = cx.tree().decls.len();
+        let keys: Vec<Option<DeclKey>> = (0..n)
+            .map(|i| cx.table_key(DeclId(i as u32)).filter(|k| shape.inside(k)))
+            .collect();
+        let nested = InNested::new(db, project, arena, shape);
+        let mut todo = vec![false; n];
+        let slots = (0..n)
+            .map(|i| {
+                if arena == shape.spec
+                    && let Some((_, v)) = info.values.iter().find(|(x, _)| x.0 as usize == i)
+                {
+                    return Slot::Done(v.clone());
+                }
+                let v = (statics.decls.get(i).cloned()).unwrap_or(DeclVal::Deferred(Why::Parts));
+                let inside = keys[i].is_some();
+                // What lies outside the package is evaluated when it is read.
+                // So is a declaration of a generic package declared in it.
+                let apart = !inside || nested.has(i);
+                if waits(&v) || apart && matches!(v, DeclVal::None) {
+                    todo[i] = !apart;
+                    Slot::Todo
+                } else {
+                    Slot::Done(v)
+                }
+            })
+            .collect();
+        let mut ev = Ev::with_cx(db, project, cx, Own::Lazy(slots));
+        ev.global_subtypes = statics.global_subtypes.clone();
+        ev.global_subtypes.resize(n, false);
+        ev.inst.outside = keys.iter().map(Option::is_none).collect();
+        ev.elaborate_inside(shape);
+        ev.replace_env(Some(Rc::new(Env::inside(env.clone()))));
+        if let Some(h) = &half {
+            for (k, p) in &h.parts {
+                let at = through(k, &shape.inst);
+                ev.bind_package(&at, &PackageActual::Elaborated(p.clone()));
             }
-            let v = (statics.decls.get(i).cloned()).unwrap_or(DeclVal::Deferred(Why::Parts));
-            let inside = keys[i].is_some();
-            // What lies outside the package is evaluated when it is read.
-            // So is a declaration of a generic package declared in it.
-            let apart = !inside || nested.has(i);
-            if waits(&v) || apart && matches!(v, DeclVal::None) {
-                todo[i] = !apart;
-                Slot::Todo
-            } else {
-                Slot::Done(v)
-            }
-        })
-        .collect();
-    let mut ev = Ev::with_cx(db, project, cx, Own::Lazy(slots));
-    ev.global_subtypes = statics.global_subtypes.clone();
-    ev.global_subtypes.resize(n, false);
-    ev.inst.outside = keys.iter().map(Option::is_none).collect();
-    ev.elaborate_inside(shape);
-    ev.replace_env(Some(Rc::new(Env::inside(env.clone()))));
-    if let Some(h) = &half {
-        for (k, p) in &h.parts {
-            let at = through(k, &shape.inst);
-            ev.bind_package(&at, &PackageActual::Elaborated(p.clone()));
+        }
+        let parent = ev.parent_scope(info);
+        let root = ev
+            .inst
+            .register(seen.clone(), info.clone(), parent, half.clone());
+        ev.inst.root = root;
+        ev.inst.cur = root;
+        ev.give_enclosing();
+        ev.elaborate_around();
+        Self {
+            ev,
+            arena,
+            seen: seen.clone(),
+            info: info.clone(),
+            half,
+            keys,
+            nested,
+            todo,
+            many: super::held::instance_left(db, project, seen).many,
+            next: 0,
+            parts: Vec::new(),
+            waits: None,
         }
     }
-    let parent = ev.parent_scope(info);
-    let root = ev
-        .inst
-        .register(seen.clone(), info.clone(), parent, half.clone());
-    ev.inst.root = root;
-    ev.inst.cur = root;
-    ev.give_enclosing();
-    ev.elaborate_around();
-    let mut parts = Vec::new();
-    let many = super::held::instance_left(db, project, seen).many;
-    for i in 0..n {
-        let Some(k) = &keys[i] else { continue };
-        if nested.has(i) {
-            continue;
-        }
-        let d = DeclId(i as u32);
-        if ev.root_cx.tree().decl(d).kind == DeclKind::PackageInstance {
-            if many {
+
+    /// Evaluate its declarations up to the next package instance that waits
+    /// for elaboration: that one, by its key, its name where it is declared
+    /// and its name as this instance sees it.
+    fn next_instance(&mut self) -> Option<(DeclKey, Container, Container)> {
+        let n = self.keys.len();
+        while self.next < n {
+            let i = self.next;
+            self.next += 1;
+            let Some(k) = &self.keys[i] else { continue };
+            if self.nested.has(i) {
+                continue;
+            }
+            let d = DeclId(i as u32);
+            if self.ev.root_cx.tree().decl(d).kind != DeclKind::PackageInstance {
+                if self.todo[i] {
+                    let _ = self.ev.own_decl(d);
+                }
+                continue;
+            }
+            if self.many {
                 continue;
             }
             // Elaborated with it, where it is declared (LRM 14.4.2.9): its
             // code sees the declarations of this instance before it.
+            let ev = &mut self.ev;
             let site = Container::Decl(k.clone());
             let at = ev.seen(&site);
-            if !ev.package_waits(&instance_info(db, project, at.clone()), &at) {
+            if !ev.package_waits(&instance_info(ev.db, ev.project, at.clone()), &at) {
                 continue;
             }
             let so_far = Arc::new(ArenaValues {
@@ -1261,32 +1419,48 @@ fn instance_part(
                 global_subtypes: ev.global_subtypes.clone(),
                 ..ArenaValues::default()
             });
-            let partial = match &half {
-                Some(h) => ElabPackage::new(
-                    info.clone(),
-                    h.spec.clone(),
-                    Some(so_far),
-                    Vec::new(),
-                    false,
-                ),
-                None => ElabPackage::new(info.clone(), so_far, None, Vec::new(), false),
+            let info = self.info.clone();
+            let partial = match &self.half {
+                Some(h) => ElabPackage::new(info, h.spec.clone(), Some(so_far), Vec::new(), false),
+                None => ElabPackage::new(info, so_far, None, Vec::new(), false),
             };
-            ev.bind_package(seen, &PackageActual::Elaborated(partial));
-            if let Some((p, issues)) = ev.elaborate_package(&site) {
-                ev.issues.extend(issues);
-                ev.bind_package(&at, &PackageActual::Elaborated(p.clone()));
-                parts.push((k.clone(), p));
-            }
-        } else if todo[i] {
-            let _ = ev.own_decl(d);
+            ev.bind_package(&self.seen, &PackageActual::Elaborated(partial));
+            return Some((k.clone(), site, at));
         }
+        None
     }
-    let values = ArenaValues {
-        decls: ev.own_values(n),
-        global_subtypes: std::mem::take(&mut ev.global_subtypes),
-        ..ArenaValues::default()
-    };
-    (values, parts, std::mem::take(&mut ev.issues))
+
+    /// Bind the instance it waits for, elaborated, with the failures found.
+    fn bind(&mut self, (p, issues): (Arc<ElabPackage>, Vec<super::Issue>)) {
+        let Some((k, at)) = self.waits.take() else {
+            return;
+        };
+        self.ev.issues.extend(issues);
+        self.ev
+            .bind_package(&at, &PackageActual::Elaborated(p.clone()));
+        self.parts.push((k, p));
+    }
+
+    /// Its values, the instances declared in it and the failures found.
+    #[allow(clippy::type_complexity)]
+    fn finish(
+        &mut self,
+    ) -> (
+        ArenaValues,
+        Vec<(DeclKey, Arc<ElabPackage>)>,
+        Vec<super::Issue>,
+    ) {
+        let values = ArenaValues {
+            decls: self.ev.own_values(self.keys.len()),
+            global_subtypes: std::mem::take(&mut self.ev.global_subtypes),
+            ..ArenaValues::default()
+        };
+        (
+            values,
+            std::mem::take(&mut self.parts),
+            std::mem::take(&mut self.ev.issues),
+        )
+    }
 }
 
 impl<'a> Ev<'a> {

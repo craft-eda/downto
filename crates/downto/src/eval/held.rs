@@ -35,8 +35,8 @@ pub(crate) const MAX_ELABORATED: usize = 1 << 16;
 pub(crate) struct Left {
     /// Whether a generic or a declaration waits for a value.
     pub(super) values: bool,
-    /// Whether it holds more instances than elaboration follows: only its own
-    /// declarations are elaborated then.
+    /// Whether it holds more instances than elaboration follows, or nests
+    /// them more deeply: only its own declarations are elaborated then.
     pub(super) many: bool,
 }
 
@@ -49,6 +49,8 @@ pub(crate) struct Held {
     pub(super) issues: Vec<(Arena, Issue)>,
     /// Whether it holds more different ones than the walk follows.
     pub(super) limited: bool,
+    /// The limit on [`Node::levels`], where the instance is past it.
+    deep: Option<u32>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -56,6 +58,9 @@ struct Node {
     left: Left,
     /// How many instances it is, with those it holds.
     count: usize,
+    /// How many instances deep it nests those that wait for elaboration,
+    /// itself included.
+    levels: u32,
     /// The node of each instance declared in its package.
     held: FastMap<DeclKey, usize>,
 }
@@ -132,6 +137,7 @@ fn walk(db: &dyn Db, project: Project, root: &Container) -> Held {
     out.nodes.push(Node {
         left: own_left(db, project, root, &info),
         count: 1,
+        levels: 1,
         held: FastMap::default(),
     });
     sites.insert(root.clone(), 0);
@@ -154,6 +160,7 @@ fn walk(db: &dyn Db, project: Project, root: &Container) -> Held {
                 out.nodes.push(Node {
                     left: own_left(db, project, &site, &info),
                     count: 1,
+                    levels: 1,
                     held: FastMap::default(),
                 });
                 holders.push(Vec::new());
@@ -182,20 +189,33 @@ fn walk(db: &dyn Db, project: Project, root: &Container) -> Held {
     let mut open: Vec<usize> = out.nodes.iter().map(|n| n.held.len()).collect();
     let mut todo: Vec<usize> = (0..open.len()).filter(|&i| open[i] == 0).collect();
     while let Some(i) = todo.pop() {
-        let (left, count) = (out.nodes[i].left, out.nodes[i].count);
+        let Node {
+            left,
+            count,
+            levels,
+            ..
+        } = out.nodes[i];
         for &h in &holders[i] {
             let n = &mut out.nodes[h];
             n.left.values |= left.values;
             n.count = n.count.saturating_add(count);
+            // One with every value it has is not elaborated.
+            if left.values {
+                n.levels = n.levels.max(levels.saturating_add(1));
+            }
             open[h] -= 1;
             if open[h] == 0 {
                 todo.push(h);
             }
         }
     }
+    let most = project.max_nesting(db);
     for n in &mut out.nodes {
-        n.left.many = n.count > MAX_ELABORATED;
+        n.left.many = n.count > MAX_ELABORATED || n.levels > most;
     }
+    out.deep = (out.nodes.first())
+        .is_some_and(|n| n.levels > most)
+        .then_some(most);
     let mut once = crate::base::FastSet::default();
     out.issues.retain(|i| once.insert(i.clone()));
     out
@@ -210,6 +230,13 @@ impl Held {
             format!(
                 "evaluation stopped: this package instance holds more than {MAX_HELD} different \
                  instances, and those past them are not checked and have static values only"
+            )
+        } else if left.values
+            && let Some(most) = self.deep
+        {
+            format!(
+                "evaluation stopped: this package instance waits for values of the hierarchy and \
+                 nests more than {most} instances, so those have static values only"
             )
         } else if left.values && left.many {
             format!(
