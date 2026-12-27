@@ -347,6 +347,8 @@ pub(crate) struct Ev<'a> {
     /// subtype for display: an element subtype that cannot be evaluated is
     /// left opaque instead of stopping.
     pub(super) shape: bool,
+    /// The budget of the elaboration that the evaluator works for.
+    pub(super) meter: Option<Rc<super::env::Meter>>,
     /// The instances of generic packages and subprograms met, and the one
     /// the code being evaluated belongs to.
     pub(crate) inst: super::instance::Scopes,
@@ -446,6 +448,7 @@ impl<'a> Ev<'a> {
             conditional,
             global_subtypes: Vec::new(),
             run: super::interp::Run::default(),
+            meter: None,
             shape: false,
             inst: super::instance::Scopes::default(),
             shared: None,
@@ -1033,6 +1036,12 @@ impl<'a> Ev<'a> {
         // interpreted call reads it first: its errors are its own.
         let cx = std::mem::replace(&mut self.cx, self.root_cx.clone());
         let scope = std::mem::replace(&mut self.inst.cur, self.inst.root);
+        // The steps of a call that reads it are counted before its own are, and
+        // the call goes on with what it leaves of the budget.
+        let calling = self.meter.is_some() && self.run.site.is_some();
+        if calling {
+            self.pause_budget();
+        }
         let run = self.run.enter_decl(d);
         let apart = self.set_apart(d);
         let failures = self.issues.len();
@@ -1068,6 +1077,9 @@ impl<'a> Ev<'a> {
             *g = true;
         }
         self.run.leave_decl(run);
+        if calling {
+            self.resume_budget();
+        }
         self.cx = cx;
         self.inst.cur = scope;
         self.global = outer;
@@ -2135,6 +2147,7 @@ impl<'a> Ev<'a> {
         };
         let el_ty = a.element.ty().clone();
         let el = self.info(&el_ty)?;
+        self.spend(s.len() as u64);
         let mut items = Vec::with_capacity(s.len());
         for c in s.chars() {
             let d = Name::character(&format!("'{c}'"));
@@ -3292,6 +3305,12 @@ impl<'a> Ev<'a> {
                         x.dims.clone()
                     }
                 };
+                if self.meter.is_some() {
+                    let same = matches!(a.element, Sub::Scalar(_) | Sub::Other(_));
+                    if !same || dims != x.dims {
+                        self.count(e, x.data.len() as u64)?;
+                    }
+                }
                 let mut data = None;
                 match &a.element {
                     Sub::Scalar(es) => {
@@ -3335,6 +3354,7 @@ impl<'a> Ev<'a> {
                 if fields.len() != r.fields.len() {
                     return Err(Stop::NotStatic(Why::Typing));
                 }
+                self.count(e, fields.len() as u64)?;
                 let mut out = Vec::with_capacity(fields.len());
                 let mut subs = Vec::with_capacity(fields.len());
                 for ((name, s), f) in r.fields.iter().zip(fields.iter()) {

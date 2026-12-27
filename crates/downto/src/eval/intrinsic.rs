@@ -214,20 +214,19 @@ impl Ev<'_> {
         let top = self.run.site.is_none();
         let saved = (self.run.steps, self.run.elements);
         if top {
-            self.run.site = Some(Site {
+            self.open_site(Site {
                 expr: e,
                 callee: key.name.clone(),
             });
-            self.run.steps = 0;
-            self.run.elements = 0;
         }
         let r = self.intrinsic_apply(e, key, op, actuals);
         if top {
-            self.run.site = None;
+            self.close_site();
         }
         // A call the body answers starts again from where this one did.
         if matches!(r, Ok(None)) {
-            (self.run.steps, self.run.elements) = saved;
+            self.give_up_steps(saved.0);
+            self.run.elements = saved.1;
         }
         r
     }
@@ -280,15 +279,19 @@ impl Ev<'_> {
             args.push(value);
         }
         // The work is charged to the limit on steps before it is done; at
-        // the limit, the body reports it.
+        // that limit, the body reports it. Work the budget of the elaboration
+        // does not hold uses it up, whatever the body would take.
         let before = self.run.steps;
         let charged = before.saturating_add(cost(op, &args));
         if charged > STEPS {
             return Ok(None);
         }
         self.run.steps = charged;
+        if charged > self.run.most.0 {
+            return self.limit(e, format!("more than {STEPS} steps"));
+        }
         let Some(v) = eval(op, &args) else {
-            self.run.steps = before;
+            self.give_up_steps(before);
             return Ok(None);
         };
         // The elements of the result count against the limit as those the
@@ -299,6 +302,7 @@ impl Ev<'_> {
                 return Ok(None);
             }
             self.run.elements = total;
+            self.count(e, a.len() as u64)?;
         }
         Ok(Some(v))
     }

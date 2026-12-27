@@ -167,7 +167,7 @@ impl Ev<'_> {
                         self.global = global || (self.global && !gb);
                     }
                     if starter {
-                        self.run.site = None;
+                        self.close_site();
                     }
                     r
                 }

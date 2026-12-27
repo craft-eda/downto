@@ -221,6 +221,7 @@ pub(super) fn package_names(
     site: &Container,
     scope: Option<&Arc<TypeScope>>,
     subs: &FastMap<DeclKey, SubActual>,
+    ev: &Ev<'_>,
 ) -> Names {
     let through = |c: &Container, types: &ty::InstanceTypes| {
         let shape = ty::shape(db, project, c, types.of.as_ref()?)?;
@@ -230,6 +231,11 @@ pub(super) fn package_names(
     // Nesting ends with that of the declarations.
     let mut todo = vec![(Container::Decl(formal.clone()), site.clone())];
     while let Some((formal, site)) = todo.pop() {
+        // What is elaborated is given up once the limit on work is passed.
+        ev.spend(1);
+        if ev.spent() {
+            break;
+        }
         let types = ty::instance_types(db, project, formal.clone());
         let given = ty::instance_types(db, project, site.clone());
         let (Some(inst), Some(from)) = (through(&formal, &types), through(&site, &given)) else {
