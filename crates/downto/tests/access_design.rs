@@ -462,3 +462,92 @@ fn a_constraint_is_that_of_the_designated_subtype() {
     let TypeKind::Array { indexes, .. } = &u.types[a.2.index()].kind else { panic!("no array") };
     assert!(matches!(&indexes[0].range, IndexRange::Static(r) if (r.left, r.right) == (7, 0)));
 }
+
+/// Types that a block or call elaborates have the entries of the block or call
+/// before where they are equal, whatever the depth of what they lead to (DS-3).
+#[test]
+fn equal_types_of_two_places_are_one_entry() {
+    // Typing a chain needs more than the stack of a test.
+    let run = std::thread::Builder::new().stack_size(64 << 20);
+    let run = run.spawn(equal_types_of_two_places).expect("a thread");
+    run.join().expect("no panic");
+}
+
+fn equal_types_of_two_places() {
+    let chain = |first: &str, step: &str, n: usize| {
+        let steps = (1..n).map(|i| step.replace("$i", &i.to_string()).replace("$j", &(i - 1).to_string()));
+        format!("{first}\n{}", steps.collect::<Vec<_>>().join("\n"))
+    };
+    let pair = "type t$i is record e : q$j; end record; type q$i is access t$i;";
+    for n in [2, 31, 32, 33, 34, 64, 65, 66, 100, 200] {
+        let last = n - 1;
+        for (what, types) in [
+            ("records", chain("type t0 is record e : integer; end record; type q0 is access t0;", pair, n)),
+            ("access types", chain("type q0 is access integer;", "type q$i is access q$j;", n)),
+            (
+                "a chain that leads back",
+                format!(
+                    "type back; type q0 is access back;\n{}\ntype back is record e : q{last}; f : q0; end record;",
+                    chain("", pair, n)
+                ),
+            ),
+            // The last ones differ and the others are equal.
+            (
+                "a bound of the place",
+                chain("type q0 is access integer;", "type q$i is access q$j;", n)
+                    + &format!("type u is record e : q{last}; b : bit_vector(i downto 0); end record;"),
+            ),
+        ] {
+            let top = if what == "a bound of the place" { "u".to_owned() } else { format!("q{last}") };
+            let blocks = |list: &str| format!(
+                "entity top is end entity;\narchitecture rtl of top is\nbegin\n\
+                 g : for i in {list} generate\n{types}\nbegin\nprocess\nvariable v : {top};\nbegin\n\
+                 wait;\nend process;\nend generate;\nend architecture;\n"
+            );
+            let calls = |list: &str| format!(
+                "entity top is end entity;\narchitecture rtl of top is\nbegin\nprocess\n\
+                 procedure run(i : natural) is\n{types}\nvariable v : {top};\nbegin\nnull;\nend procedure;\n\
+                 begin\n{list}\nwait;\nend process;\nend architecture;\n"
+            );
+            let count = |text: String| {
+                let mut s = Session::default();
+                s.set_file(SourceId(0), "t.vhd", "work", text);
+                let found = s.design(&ElabRequest::new("work", "top")).expect("a root");
+                assert!(found.diagnostics.is_empty(), "{:?}", found.diagnostics);
+                crate::design::check_tables(&found.design);
+                found.design.units[0].unit.types.len()
+            };
+            // The record and the vector of each other place.
+            let more = if what == "a bound of the place" { 4 } else { 0 };
+            assert_eq!(
+                count(blocks("1 to 3")),
+                count(blocks("1 to 1")) + more,
+                "{what}, {n} levels, blocks"
+            );
+            assert_eq!(
+                count(calls("run(1); run(2); run(3);")),
+                count(calls("run(1);")) + more,
+                "{what}, {n} levels, calls"
+            );
+            if what == "a chain that leads back" {
+                // The blocks meet the types that lead to each other from
+                // different ones.
+                let enter = |list: &str| {
+                    let part = |i: usize, top: &str| {
+                        format!(
+                            "p{i} : if i = {i} generate\nprocess\nvariable v : {top};\nbegin\n\
+                             wait;\nend process;\nend generate;\n"
+                        )
+                    };
+                    let parts = part(1, &top) + &part(2, &format!("t{}", n / 2)) + &part(3, "back");
+                    count(format!(
+                        "entity top is end entity;\narchitecture rtl of top is\nbegin\n\
+                         g : for i in {list} generate\n{types}\nbegin\n{parts}end generate;\n\
+                         end architecture;\n"
+                    ))
+                };
+                assert_eq!(enter("1 to 3"), enter("1 to 1"), "{n} levels, from different types");
+            }
+        }
+    }
+}

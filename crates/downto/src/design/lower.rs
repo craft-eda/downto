@@ -677,6 +677,16 @@ struct Build<'a> {
     met: u32,
 }
 
+/// Take the entry `t`, which goes with all those from `from` on, out of
+/// `interned`, unless an equal one stays.
+fn unlist(interned: &mut FastMap<Type, TypeId>, t: Type, from: usize) {
+    if let Some(id) = interned.remove(&t)
+        && id.index() < from
+    {
+        interned.insert(t, id);
+    }
+}
+
 impl<'a> Build<'a> {
     /// Empty tables for a unit of a design entity with this architecture.
     fn new(db: &'a dyn Db, project: Project, arch: UnitSource) -> Self {
@@ -854,7 +864,7 @@ impl<'a> Build<'a> {
         self.accesses
             .forget(m.types, self.types.get(m.types..).unwrap_or_default());
         for t in self.types.drain(m.types..) {
-            self.interned.remove(&t);
+            unlist(&mut self.interned, t, m.types);
         }
         for d in self.declarations.drain(m.declarations..) {
             match &self.places[d.span.index()] {
@@ -1310,11 +1320,17 @@ impl<'a> Build<'a> {
     /// The entry of the evaluated subtype `s` that `d` indicates, after
     /// those it is made of.
     fn subtype(&mut self, s: &Sub, d: &Subtype, holder: &mut Holder) -> R<Known<TypeId>> {
-        let t = self.any_subtype(s, d, holder)?;
-        if self.accesses.is_waiting() {
-            self.settle_accesses()?;
+        if self.accesses.depth > 0 {
+            return self.any_subtype(s, d, holder);
         }
-        Ok(t)
+        let before = self.mark();
+        let t = self.any_subtype(s, d, holder)?;
+        if !std::mem::take(&mut self.accesses.late) {
+            return Ok(t);
+        }
+        self.settle_accesses()?;
+        self.accesses.late = false;
+        Ok(self.unite(&before, t))
     }
 
     fn any_subtype(&mut self, s: &Sub, d: &Subtype, holder: &mut Holder) -> R<Known<TypeId>> {

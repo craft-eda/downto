@@ -1607,7 +1607,7 @@ impl<'a> Build<'a> {
         let old = if last { self.types.pop() } else { None };
         let t = match old {
             Some(ty) => {
-                self.interned.remove(&ty);
+                unlist(&mut self.interned, ty.clone(), self.types.len());
                 self.accesses
                     .forget(self.types.len(), std::slice::from_ref(&ty));
                 self.differ.clear();
@@ -1859,7 +1859,7 @@ enum Part {
 }
 
 /// The index subtypes and the element subtypes of an array or record type.
-fn parts_of(kind: &TypeKind) -> impl Iterator<Item = TypeId> {
+pub(super) fn parts_of(kind: &TypeKind) -> impl Iterator<Item = TypeId> {
     let (indexes, element, fields): (&[_], _, &[_]) = match kind {
         TypeKind::Array { indexes, element } => (indexes, Some(*element), &[]),
         TypeKind::Record { fields } => (&[], None, fields),
@@ -1871,7 +1871,7 @@ fn parts_of(kind: &TypeKind) -> impl Iterator<Item = TypeId> {
 }
 
 /// Give `kind` the `parts` in the order of [`parts_of`].
-fn put_parts(kind: &mut TypeKind, parts: &[TypeId]) {
+pub(super) fn put_parts(kind: &mut TypeKind, parts: &[TypeId]) {
     match kind {
         TypeKind::Array { indexes, element } => {
             for (i, t) in indexes.iter_mut().zip(parts) {

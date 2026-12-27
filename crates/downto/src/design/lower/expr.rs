@@ -1040,7 +1040,7 @@ impl<'a> Build<'a> {
             self.types.get(before.types..).unwrap_or_default(),
         );
         for t in self.types.drain(before.types..) {
-            self.interned.remove(&t);
+            unlist(&mut self.interned, t, before.types);
         }
         for k in self.kept.drain(before.subtypes..) {
             self.subtypes.remove(&k);
@@ -1064,7 +1064,7 @@ impl<'a> Build<'a> {
             self.differ.clear();
             if let Some(old) = self.types.pop() {
                 self.accesses.forget(t.index(), std::slice::from_ref(&old));
-                self.interned.remove(&old);
+                unlist(&mut self.interned, old, t.index());
             }
             while self.log.len() > before.log
                 && let Some(Logged::Mark(k)) = self.log.last()

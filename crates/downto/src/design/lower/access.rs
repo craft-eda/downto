@@ -3,9 +3,10 @@
 //! The designated subtype can lead back to the access type, and types can
 //! designate one another in a chain as long as the source. An access type
 //! met again while it is lowered, or too deep in others, gets an entry whose
-//! designated subtype is filled in later.
+//! designated subtype is filled in later. Entries that are equal then become
+//! one (DS-3).
 use super::actual::Named;
-use super::subprogram::Declared;
+use super::subprogram::{Declared, parts_of, put_parts};
 use super::*;
 use crate::eval::subtype::Opaque;
 use crate::hir::TypeDef;
@@ -43,8 +44,6 @@ struct Opening {
     key: AccessKey,
     /// Its entry, if something in the designated subtype has it.
     id: Option<TypeId>,
-    /// The outermost one of these that something within it has.
-    reaches: usize,
 }
 
 /// One whose designated subtype is not lowered yet.
@@ -62,10 +61,14 @@ pub(super) struct Accesses {
     found: FastMap<AccessKey, TypeId>,
     /// The keys of each entry, and what it was made from.
     made: FastMap<TypeId, (Vec<AccessKey>, Recipe)>,
-    /// Those that lead back to themselves, by base type and mark.
-    cyclic: FastMap<(BaseType, Option<DeclarationId>), Vec<TypeId>>,
+    /// The entries that lead to each other, by what [`ring`] gives for them.
+    rings: FastMap<Rc<Vec<Type>>, Vec<TypeId>>,
+    /// The keys of `rings`, each with the last entry of the ring.
+    ringed: Vec<(TypeId, Rc<Vec<Type>>)>,
     opening: Vec<Opening>,
     waiting: VecDeque<Waiting>,
+    /// Whether an entry was added before what it designates.
+    pub late: bool,
     /// How many subtypes around each other are being lowered.
     pub depth: u32,
 }
@@ -95,9 +98,9 @@ impl Accesses {
             for key in self.made.remove(&id).into_iter().flat_map(|m| m.0) {
                 self.found.remove(&key);
             }
-            if let Some(list) = self.cyclic.get_mut(&(t.base, t.mark)) {
-                list.retain(|t| *t != id);
-            }
+        }
+        while let Some((_, key)) = self.ringed.pop_if(|r| r.0.index() >= from) {
+            self.rings.remove(&key);
         }
         for o in &mut self.opening {
             o.id = o.id.filter(|t| t.index() < from);
@@ -110,10 +113,6 @@ impl Accesses {
         let made = made.or_insert_with(|| (Vec::new(), r.clone()));
         made.0.push(key.clone());
         self.found.insert(key, id);
-    }
-
-    pub fn is_waiting(&self) -> bool {
-        self.depth == 0 && !self.waiting.is_empty()
     }
 
     /// What the entry `t` was made from.
@@ -212,9 +211,6 @@ impl Build<'_> {
         };
         let hole = Known::Unknown(UnknownId(u32::MAX));
         if let Some(i) = self.accesses.opening.iter().rposition(|o| o.key == key) {
-            if let Some(last) = self.accesses.opening.last_mut() {
-                last.reaches = last.reaches.min(i);
-            }
             let id = match self.accesses.opening[i].id {
                 Some(id) => id,
                 None => self.push_type(open(hole)),
@@ -229,9 +225,6 @@ impl Build<'_> {
         };
         if self.accesses.depth > 0 && self.accesses.depth.saturating_add(levels) > INLINE {
             let id = self.push_type(open(hole));
-            if let Some(last) = self.accesses.opening.last_mut() {
-                last.reaches = 0;
-            }
             self.accesses.keep(id, key.clone(), &recipe);
             self.accesses.waiting.push_back(Waiting {
                 id,
@@ -242,41 +235,17 @@ impl Build<'_> {
             });
             return Ok(Known::Known(id));
         }
-        let before = self.mark();
-        let at = self.accesses.opening.len();
-        self.accesses.opening.push(Opening {
-            key,
-            id: None,
-            reaches: usize::MAX,
-        });
+        self.accesses.opening.push(Opening { key, id: None });
         let to = self.lower_designated(designated, holder)?;
         let Some(done) = self.accesses.opening.pop() else {
             return broken("an access type is not open");
         };
-        if let Some(last) = self.accesses.opening.last_mut() {
-            last.reaches = last.reaches.min(done.reaches);
-        }
         let ty = open(to);
         let id = match done.id {
             None => self.intern(ty),
             Some(id) => {
-                self.fill(id, ty.clone());
-                // The same subtype in another call or block.
-                let old = self.accesses.cyclic.get(&(ty.base, ty.mark));
-                let same = |t: &&TypeId| self.is_same(**t, id);
-                let old = (old.filter(|_| done.reaches >= at))
-                    .and_then(|list| list.iter().find(same).copied());
-                match old {
-                    Some(old) => {
-                        self.undo(&before);
-                        old
-                    }
-                    None => {
-                        let of = (ty.base, ty.mark);
-                        self.accesses.cyclic.entry(of).or_default().push(id);
-                        id
-                    }
-                }
+                self.fill(id, ty);
+                id
             }
         };
         self.accesses.keep(id, done.key, &recipe);
@@ -302,7 +271,6 @@ impl Build<'_> {
             self.accesses.opening.push(Opening {
                 key: w.key,
                 id: Some(w.id),
-                reaches: usize::MAX,
             });
             let to = self.within(scope, |b| {
                 let to = b.designated(o, &subtype, &holder)?;
@@ -321,6 +289,7 @@ impl Build<'_> {
 
     /// Add an entry that is filled in later.
     fn push_type(&mut self, t: Type) -> TypeId {
+        self.accesses.late = true;
         self.types.push(t);
         TypeId((self.types.len() - 1) as u32)
     }
@@ -330,51 +299,109 @@ impl Build<'_> {
         self.interned.entry(t).or_insert(id);
     }
 
-    /// Whether the entries `a` and `b` are the same subtype, though they lead
-    /// to entries of their own.
-    fn is_same(&self, a: TypeId, b: TypeId) -> bool {
-        let mut met = FastSet::default();
-        let mut todo = vec![(a, b)];
-        while let Some((a, b)) = todo.pop() {
-            if a == b || !met.insert((a, b)) {
+    /// Make one entry of those that are equal, among the ones after `before`
+    /// and those there already. An entry that was added before what it
+    /// designates was compared with none. Gives what `t` is then.
+    pub(super) fn unite(&mut self, before: &Mark, t: Known<TypeId>) -> Known<TypeId> {
+        let first = before.types;
+        let late = self.types.get(first..).unwrap_or_default();
+        let n = late.len();
+        if n == 0 {
+            return t;
+        }
+        // What stands for each entry: one of before, or the first met of
+        // those equal to it.
+        let mut stand: Vec<TypeId> = (first..first + n).map(|i| TypeId(i as u32)).collect();
+        let by = |stand: &[TypeId], t: TypeId| match t.index().checked_sub(first) {
+            Some(i) => stand[i],
+            None => t,
+        };
+        let mut single: FastMap<Type, TypeId> = FastMap::default();
+        let mut rings: FastMap<Vec<Type>, Vec<TypeId>> = FastMap::default();
+        for part in components(late, first) {
+            let alone = match part.as_slice() {
+                [i] if !leads_to(&late[*i].kind).any(|t| t.index() == first + i) => Some(*i),
+                _ => None,
+            };
+            if let Some(i) = alone {
+                let ty = led(&late[i], |t| by(&stand, t));
+                let own = stand[i];
+                stand[i] = match self.interned.get(&ty) {
+                    Some(old) if old.index() < first => *old,
+                    _ => *single.entry(ty).or_insert(own),
+                };
                 continue;
             }
-            let (x, y) = (&self.types[a.index()], &self.types[b.index()]);
-            if (x.base, x.mark) != (y.base, y.mark) {
-                return false;
-            }
-            match (&x.kind, &y.kind) {
-                (
-                    TypeKind::Array {
-                        indexes: i,
-                        element: x,
-                    },
-                    TypeKind::Array {
-                        indexes: j,
-                        element: y,
-                    },
-                ) if i.len() == j.len() && i.iter().zip(j).all(|(i, j)| i.range == j.range) => {
-                    todo.extend(i.iter().zip(j).map(|(i, j)| (i.ty, j.ty)));
-                    todo.push((*x, *y));
-                }
-                (TypeKind::Record { fields: x }, TypeKind::Record { fields: y })
-                    if x.len() == y.len() && x.iter().zip(y).all(|(x, y)| x.name == y.name) =>
-                {
-                    todo.extend(x.iter().zip(y).map(|(x, y)| (x.ty, y.ty)));
-                }
-                (
-                    TypeKind::Access {
-                        designated: Known::Known(x),
-                    },
-                    TypeKind::Access {
-                        designated: Known::Known(y),
-                    },
-                ) => todo.push((*x, *y)),
-                (x, y) if x == y => {}
-                _ => return false,
+            let list = part.iter().map(|i| {
+                let ty = led(&late[*i], |t| match is_in(&part, t, first) {
+                    true => t,
+                    false => by(&stand, t),
+                });
+                (TypeId((first + i) as u32), ty)
+            });
+            let (key, order) = ring(list.collect());
+            let same = match self.accesses.rings.get(&key) {
+                Some(old) => old.clone(),
+                None => rings.entry(key).or_insert_with(|| order.clone()).clone(),
+            };
+            for (t, to) in order.into_iter().zip(same) {
+                stand[t.index() - first] = to;
             }
         }
-        true
+        // Each keeps the place of the first of its equals, so what an array
+        // or record is made of stays before it.
+        let mut place: Vec<Option<TypeId>> = vec![None; n];
+        let mut kept = Vec::new();
+        for (i, to) in stand.iter().enumerate() {
+            if let Some(class) = to.index().checked_sub(first)
+                && place[class].is_none()
+            {
+                place[class] = Some(TypeId((first + kept.len()) as u32));
+                kept.push(i);
+            }
+        }
+        let at = |t: TypeId| {
+            let to = by(&stand, t);
+            let class = to.index().checked_sub(first);
+            class.and_then(|c| place[c]).unwrap_or(to)
+        };
+        let types: Vec<Type> = kept.iter().map(|i| led(&late[*i], at)).collect();
+        let mut rings: Vec<Vec<TypeId>> = (rings.into_values())
+            .map(|r| r.into_iter().map(at).collect())
+            .collect();
+        rings.sort_by_key(|r| r.iter().max().copied());
+        let made = (first..first + n).filter_map(|i| {
+            let t = TypeId(i as u32);
+            Some((at(t), self.accesses.made.remove(&t)?))
+        });
+        let made: Vec<_> = made.collect();
+        let t = match t {
+            Known::Known(t) => Known::Known(at(t)),
+            t => t,
+        };
+        for (keys, _) in made.iter().map(|m| &m.1) {
+            for key in keys {
+                self.accesses.found.remove(key);
+            }
+        }
+        self.drop_types(before);
+        for ty in types {
+            self.intern(ty);
+        }
+        for (t, (keys, recipe)) in made {
+            for key in keys {
+                self.accesses.keep(t, key, &recipe);
+            }
+        }
+        for r in rings {
+            let last = r.iter().max().copied();
+            let list = r.into_iter().map(|t| (t, self.types[t.index()].clone()));
+            let (key, order) = ring(list.collect());
+            let key = Rc::new(key);
+            self.accesses.ringed.extend(last.map(|t| (t, key.clone())));
+            self.accesses.rings.insert(key, order);
+        }
+        t
     }
 
     fn lower_designated(&mut self, d: Designated, holder: &Holder) -> R<Known<TypeId>> {
@@ -481,4 +508,127 @@ impl Build<'_> {
         ev.take_issues();
         Ok(d)
     }
+}
+
+/// The entries that a type is made of, and the one it designates.
+fn leads_to(kind: &TypeKind) -> impl Iterator<Item = TypeId> {
+    let designated = match kind {
+        TypeKind::Access { designated } => designated.known().copied(),
+        _ => None,
+    };
+    parts_of(kind).chain(designated)
+}
+
+/// The type `t` with `to` of each entry that it leads to.
+fn led(t: &Type, to: impl Fn(TypeId) -> TypeId) -> Type {
+    let mut t = t.clone();
+    if let TypeKind::Access {
+        designated: Known::Known(d),
+    } = &mut t.kind
+    {
+        *d = to(*d);
+    } else {
+        let parts: Vec<TypeId> = parts_of(&t.kind).map(to).collect();
+        put_parts(&mut t.kind, &parts);
+    }
+    t
+}
+
+/// Whether the sorted `part` of the entries from `first` on has `t`.
+fn is_in(part: &[usize], t: TypeId, first: usize) -> bool {
+    (t.index().checked_sub(first)).is_some_and(|i| part.binary_search(&i).is_ok())
+}
+
+/// The entries `types`, which are those from `first` on, by which lead to each
+/// other. Each part is sorted and comes after those it leads to.
+fn components(types: &[Type], first: usize) -> Vec<Vec<usize>> {
+    const NONE: usize = usize::MAX;
+    let to: Vec<Vec<usize>> = (types.iter())
+        .map(|t| {
+            leads_to(&t.kind)
+                .filter_map(|t| t.index().checked_sub(first))
+                .collect()
+        })
+        .collect();
+    let mut found = Vec::new();
+    // When each was met, and the earliest it leads to that has no part yet.
+    let (mut met, mut low) = (vec![NONE; types.len()], vec![NONE; types.len()]);
+    let mut done = vec![false; types.len()];
+    let mut open = Vec::new();
+    let mut count = 0;
+    for root in 0..types.len() {
+        if met[root] != NONE {
+            continue;
+        }
+        let mut path = vec![(root, 0)];
+        while let Some((i, next)) = path.last_mut() {
+            let i = *i;
+            if *next == 0 && met[i] == NONE {
+                (met[i], low[i]) = (count, count);
+                count += 1;
+                open.push(i);
+            }
+            if let Some(&j) = to[i].get(*next) {
+                *next += 1;
+                if met[j] == NONE {
+                    path.push((j, 0));
+                } else if !done[j] {
+                    low[i] = low[i].min(met[j]);
+                }
+                continue;
+            }
+            path.pop();
+            if let Some((above, _)) = path.last() {
+                low[*above] = low[*above].min(low[i]);
+            }
+            if low[i] == met[i] {
+                let from = open.iter().rposition(|j| *j == i).unwrap_or(0);
+                let mut part = open.split_off(from);
+                part.iter().for_each(|j| done[*j] = true);
+                part.sort_unstable();
+                found.push(part);
+            }
+        }
+    }
+    found
+}
+
+/// Entries that lead to each other, in an order that does not depend on their
+/// numbers, and what they are with their places in that order in place of the
+/// numbers. Two such rings are the same types when the latter are equal.
+fn ring(list: Vec<(TypeId, Type)>) -> (Vec<Type>, Vec<TypeId>) {
+    let place = |n: usize| TypeId(u32::MAX - n as u32);
+    let types: FastMap<TypeId, &Type> = list.iter().map(|(t, ty)| (*t, ty)).collect();
+    let hash = std::hash::BuildHasherDefault::<crate::base::FastHasher>::default();
+    let hash = |t: &dyn Fn(&mut crate::base::FastHasher)| {
+        let mut h = std::hash::BuildHasher::build_hasher(&hash);
+        t(&mut h);
+        std::hash::Hasher::finish(&h)
+    };
+    let from = |start: TypeId| {
+        let mut places = FastMap::default();
+        places.insert(start, 0);
+        let (mut order, mut key) = (vec![start], Vec::with_capacity(types.len()));
+        while let Some(ty) = order.get(key.len()).and_then(|t| types.get(t)) {
+            for t in leads_to(&ty.kind).filter(|t| types.contains_key(t)) {
+                places.entry(t).or_insert_with(|| {
+                    order.push(t);
+                    order.len() - 1
+                });
+            }
+            key.push(led(ty, |t| places.get(&t).map_or(t, |n| place(*n))));
+        }
+        (key, order)
+    };
+    // It begins at the one that looks least without the others.
+    let looks = list.iter().map(|(t, ty)| {
+        let ty = led(ty, |t| if types.contains_key(&t) { place(0) } else { t });
+        (hash(&|h| std::hash::Hash::hash(&ty, h)), *t)
+    });
+    let looks: Vec<(u64, TypeId)> = looks.collect();
+    let least = looks.iter().map(|l| l.0).min();
+    (looks.iter().filter(|l| Some(l.0) == least))
+        .map(|l| from(l.1))
+        .min_by_key(|r| hash(&|h| std::hash::Hash::hash(&r.0, h)))
+        .unwrap_or_default()
 }
