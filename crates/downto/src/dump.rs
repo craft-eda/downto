@@ -10,7 +10,7 @@ mod eval;
 mod lowered;
 mod types;
 pub use bind::{BindCounts, bind};
-pub use design::{design, design_json};
+pub use design::{design, design_json, word, word_json};
 pub use elab::{elab, elab_facts};
 pub use eval::eval;
 pub use lowered::{hir, hir_with_digest};

@@ -455,6 +455,10 @@ structs! {
     Attribute { declaration, of, ty, value, span }
 }
 
+mod word;
+
+pub use word::word_json;
+
 enums! {
     Part {
         PortDefaults, DeclaredObjects, Regions, Instances, Processes, Subprograms, Attributes;;

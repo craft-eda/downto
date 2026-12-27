@@ -14,8 +14,10 @@ use std::fmt::Write as _;
 mod expr;
 mod json;
 mod stmt;
+mod word;
 
-pub use json::design_json;
+pub use json::{design_json, word_json};
+pub use word::word;
 
 /// The most literals of an enumeration type the text dump lists; of a
 /// longer one, such as CHARACTER, it gives the number. The JSON dump lists
@@ -58,9 +60,25 @@ const LITERALS: usize = 32;
 pub fn design(report: &DesignReport) -> String {
     let d = &report.design;
     let mut out = format!("{FORMAT} {VERSION}\n");
+    top(d, &mut out);
+    for (i, u) in d.units.iter().enumerate() {
+        let _ = writeln!(out, "unit {i}: {}", u.name());
+        let text = Text {
+            design: d,
+            unit: u,
+            added: &[],
+        };
+        text.tables(&mut out);
+        text.unit(&mut out);
+    }
+    out
+}
+
+/// The line that names the root.
+fn top(d: &Design, out: &mut String) {
     match d.top {
         Some(t) => {
-            let _ = write!(out, "top: {}", unit_name(&d.units[t.index()]));
+            let _ = write!(out, "top: {}", d.units[t.index()].name());
             if let Some(c) = &d.configuration {
                 let _ = write!(out, " [configuration {c}]");
             }
@@ -68,16 +86,6 @@ pub fn design(report: &DesignReport) -> String {
         }
         None => out.push_str("top: not elaborated\n"),
     }
-    for (i, u) in d.units.iter().enumerate() {
-        let _ = writeln!(out, "unit {i}: {}", unit_name(u));
-        Text { design: d, unit: u }.unit(&mut out);
-    }
-    out
-}
-
-fn unit_name(u: &DesignUnit) -> String {
-    let u = &u.unit;
-    format!("{}.{}({})", u.library, u.entity, u.architecture)
 }
 
 fn mode(m: Mode) -> &'static str {
@@ -101,10 +109,13 @@ fn direction(d: Direction) -> &'static str {
 struct Text<'a> {
     design: &'a Design,
     unit: &'a DesignUnit,
+    /// Subtypes that count on after those of the unit.
+    added: &'a [Type],
 }
 
 impl Text<'_> {
-    fn unit(&self, out: &mut String) {
+    /// The tables of the unit up to its instances.
+    fn tables(&self, out: &mut String) {
         let u = &self.unit.unit;
         let place = |id| self.place(self.unit.span(id));
         let _ = writeln!(out, "  entity {}", place(u.entity_span));
@@ -187,6 +198,12 @@ impl Text<'_> {
         for i in &u.instances {
             self.instance(i, out);
         }
+    }
+
+    /// What follows the instances.
+    fn unit(&self, out: &mut String) {
+        let u = &self.unit.unit;
+        let place = |id| self.place(self.unit.span(id));
         for p in &u.processes {
             self.process(p, out);
         }
@@ -620,7 +637,11 @@ impl Text<'_> {
     }
 
     fn entry(&self, id: TypeId) -> &Type {
-        &self.unit.unit.types[id.index()]
+        let types = &self.unit.unit.types;
+        match id.index().checked_sub(types.len()) {
+            None => &types[id.index()],
+            Some(i) => &self.added[i],
+        }
     }
 
     fn known(&self, v: &Known<Value>, ty: &Known<TypeId>) -> String {

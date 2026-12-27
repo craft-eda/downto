@@ -20,6 +20,7 @@ mod report;
 mod test_time;
 mod tool_facts;
 mod util;
+mod word;
 
 const USAGE: &str = "\
 usage: cargo xtask <command> [args]
@@ -79,6 +80,11 @@ commands:
                                       Nth top of a corpus design (default 1)
                                       from NVC and GHDL as normalised facts
                                       and compare them
+  word [--write]                      count the processes of every corpus top
+                                      that the word stage lowers and refuses,
+                                      by reason, and fail when they differ from
+                                      xtask/word-expected.txt (--write records
+                                      them)
 
 Commands that run NVC or GHDL expect them on PATH at the pinned versions,
 for example:
@@ -105,6 +111,7 @@ fn main() {
         "test-time" => test_time::main(&args),
         "tool-facts" => tool_facts::main(&args),
         "conform" => conform::main(&args),
+        "word" => word::main(&args),
         "help" | "-h" | "--help" => {
             print!("{USAGE}");
             0

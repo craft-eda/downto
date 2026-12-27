@@ -1,0 +1,1688 @@
+//! The word stage: its tables hold together, whatever the design is, and an
+//! item gives the values of its source (WS-2 to WS-6, WS-12 to WS-15).
+//!
+//! The values are checked against two statements of the language that do not
+//! know of the stage. One is the evaluator of this file, which has the tables
+//! of the logic package and of LRM 9.2.3 written out. The other is the
+//! evaluation of static expressions: each generated assignment stands once
+//! with signals and once for each of several sets of constants, whose items
+//! have the values that the tool computed.
+use downto::SourceId;
+use downto::api::{ElabRequest, Session, WordLimits, WordReport};
+use downto::design::{
+    self, BaseType, BinaryOp, Bounds, Callee, Choice, DesignUnit, Direction, Elements, ExprId,
+    IndexRange, Init, Known, ObjectId, ObjectKind, Operation, Range, Segment, Selector, TypeId,
+    TypeKind, UnaryOp, Value,
+};
+use downto::dump;
+use downto::word::{Driven, ExprKind, ItemKind, Outcome, Reason, Refused, WordUnit};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
+
+mod common;
+use common::mutate::Rng;
+use common::pool;
+use common::session::Reused;
+
+fn session(files: &[(&str, &str, &str)]) -> Session {
+    let mut s = Session::default();
+    for (i, (path, library, text)) in files.iter().enumerate() {
+        s.set_file(SourceId(i as u32), path, library, *text);
+    }
+    s
+}
+
+fn words(text: &str) -> WordReport {
+    let s = session(&[("t.vhd", "work", text)]);
+    s.word(&ElabRequest::new("work", "top"), WordLimits::default())
+        .unwrap()
+}
+
+/// How many processes have items, and how many are refused by reason.
+pub type Counts = BTreeMap<&'static str, usize>;
+
+/// Check that the tables of `report` hold together: every process has items
+/// or a refusal with its warning, every id is of an entry, an expression
+/// stands after those it uses and has a user, and the targets of a process
+/// are in order and have no element in common.
+pub fn check_report(report: &WordReport) -> Counts {
+    let mut counts = Counts::new();
+    assert_eq!(report.design.units.len(), report.units.len());
+    let warnings: HashSet<(usize, usize, &str)> = (report.diagnostics.iter())
+        .map(|(_, d)| (d.span.range.start, d.span.range.end, d.code))
+        .collect();
+    for (d, w) in report.design.units.iter().zip(&report.units) {
+        let u = &d.unit;
+        assert_eq!(u.processes.len(), w.processes.len());
+        let types = u.types.len() + w.types.len();
+        let mut used = vec![false; w.exprs.len()];
+        let mut below = Vec::new();
+        for (i, e) in w.exprs.iter().enumerate() {
+            assert!(e.ty.index() < types, "type {} of expression {i}", e.ty.0);
+            below.clear();
+            e.kind.operands(&mut below);
+            for b in &below {
+                assert!(b.index() < i, "expression {i} uses {}", b.0);
+                used[b.index()] = true;
+            }
+            assert!(!matches!(
+                e.kind,
+                ExprKind::Design(design::ExprKind::Unknown(_))
+            ));
+        }
+        let mut next = 0;
+        let mut refused = 0;
+        for (i, p) in w.processes.iter().enumerate() {
+            let list = match &p.outcome {
+                Outcome::Refused(r) => {
+                    assert_eq!(r.index(), refused);
+                    refused += 1;
+                    let r = &w.refusals[r.index()];
+                    assert_eq!(r.of, Refused::Process(design::ProcessId(i as u32)));
+                    assert!(!r.message.is_empty());
+                    let at = d.span(r.span);
+                    let key = (at.start, at.end, r.reason.code());
+                    assert!(warnings.contains(&key), "no warning: {}", r.message);
+                    if let Some(u) = r.unknown {
+                        assert_eq!(r.reason, Reason::Unknown);
+                        assert!(u.index() < d.explanations.len());
+                    }
+                    *counts.entry(r.reason.word()).or_default() += 1;
+                    continue;
+                }
+                Outcome::Items(list) => list,
+            };
+            *counts.entry("items").or_default() += 1;
+            let mut targets = Vec::new();
+            for id in list {
+                assert_eq!(id.index(), next);
+                next += 1;
+                let item = &w.items[id.index()];
+                assert_eq!(item.process.index(), i);
+                assert!(!item.spans.is_empty());
+                let ItemKind::Assign { data } = &item.kind else {
+                    panic!("an item that this version has not: {item:?}");
+                };
+                used[data.index()] = true;
+                let range = |t: TypeId| static_range(d, w, t);
+                assert_eq!(
+                    range(item.ty),
+                    range(w.exprs[data.index()].ty),
+                    "the index values of {item:?}"
+                );
+                let kind = match item.target.of {
+                    Driven::Object(o) => &u.objects[o.index()].kind,
+                    Driven::Global(g) => &u.globals[g.index()].kind,
+                    Driven::State(s) => panic!("state {}", s.0),
+                };
+                assert!(matches!(
+                    kind,
+                    ObjectKind::Signal { .. } | ObjectKind::Port { .. }
+                ));
+                targets.push((item.target.of, item.target.part.clone()));
+            }
+            assert!(targets.is_sorted_by_key(|t| t.0));
+            if targets.len() <= 64 {
+                for (i, a) in targets.iter().enumerate() {
+                    for b in &targets[..i] {
+                        assert!(a.0 != b.0 || !overlap(&a.1, &b.1), "{a:?} and {b:?}");
+                    }
+                }
+            }
+        }
+        assert_eq!(next, w.items.len());
+        assert_eq!(refused, w.refusals.len());
+        assert!(used.iter().all(|u| *u), "an expression without a user");
+    }
+    counts
+}
+
+/// The index range of an array type of one dimension.
+fn static_range(d: &DesignUnit, w: &WordUnit, t: TypeId) -> Option<Range> {
+    match &w.ty(d, t).kind {
+        TypeKind::Array { indexes, .. } => match indexes.as_slice() {
+            [design::Index {
+                range: IndexRange::Static(r),
+                ..
+            }] => Some(*r),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The index values of a range from left to right.
+fn values(r: &Range) -> Vec<i64> {
+    match r.direction {
+        Direction::To => (r.left..=r.right).collect(),
+        Direction::Downto => (r.right..=r.left).rev().collect(),
+    }
+}
+
+fn overlap(a: &[Selector], b: &[Selector]) -> bool {
+    let set = |s: &Selector| match s {
+        Selector::Index(v) => vec![v.clone()],
+        Selector::Slice(r) => values(r).into_iter().map(|i| vec![i]).collect(),
+        Selector::Field(f) => vec![vec![i64::from(*f)]],
+    };
+    a.iter()
+        .zip(b)
+        .all(|(a, b)| set(a).iter().any(|i| set(b).contains(i)))
+}
+
+// The evaluator.
+
+/// The values of STD_ULOGIC by position.
+const LOGIC: &str = "UX01ZWLH-";
+
+/// The tables of the package body of the logic package, a row for each left
+/// operand (LRM 16.7).
+const AND: [&str; 9] = [
+    "UU0UUU0UU",
+    "UX0XXX0XX",
+    "000000000",
+    "UX01XX01X",
+    "UX0XXX0XX",
+    "UX0XXX0XX",
+    "000000000",
+    "UX01XX01X",
+    "UX0XXX0XX",
+];
+const OR: [&str; 9] = [
+    "UUU1UUU1U",
+    "UXX1XXX1X",
+    "UX01XX01X",
+    "111111111",
+    "UXX1XXX1X",
+    "UXX1XXX1X",
+    "UX01XX01X",
+    "111111111",
+    "UXX1XXX1X",
+];
+const XOR: [&str; 9] = [
+    "UUUUUUUUU",
+    "UXXXXXXXX",
+    "UX01XX01X",
+    "UX10XX10X",
+    "UXXXXXXXX",
+    "UXXXXXXXX",
+    "UX01XX01X",
+    "UX10XX10X",
+    "UXXXXXXXX",
+];
+const NOT: &str = "UX10XX10X";
+const X01: &str = "XX01XX01X";
+/// The matching equality of two elements (LRM 9.2.3).
+const MATCH: [&str; 9] = [
+    "UUUUUUUU1",
+    "UXXXXXXX1",
+    "UX10XX101",
+    "UX01XX011",
+    "UXXXXXXX1",
+    "UXXXXXXX1",
+    "UX10XX101",
+    "UX01XX011",
+    "111111111",
+];
+
+fn logic(c: u8) -> i64 {
+    LOGIC.bytes().position(|l| l == c).unwrap() as i64
+}
+
+fn table(t: &[&str; 9], a: i64, b: i64) -> i64 {
+    logic(t[a as usize].as_bytes()[b as usize])
+}
+
+fn invert(a: i64) -> i64 {
+    logic(NOT.as_bytes()[a as usize])
+}
+
+/// A value: a scalar by its position, a composite by its elements from the
+/// left.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum V {
+    Int(i64),
+    List(Vec<V>),
+}
+
+impl V {
+    fn int(&self) -> i64 {
+        match self {
+            V::Int(i) => *i,
+            V::List(_) => panic!("a scalar, not {self:?}"),
+        }
+    }
+
+    fn list(&self) -> &[V] {
+        match self {
+            V::List(v) => v,
+            V::Int(_) => panic!("a composite, not {self:?}"),
+        }
+    }
+
+    fn ints(&self) -> Vec<i64> {
+        self.list().iter().map(V::int).collect()
+    }
+}
+
+fn from_ints(v: impl IntoIterator<Item = i64>) -> V {
+    V::List(v.into_iter().map(V::Int).collect())
+}
+
+fn from_value(v: &Value) -> V {
+    match v {
+        Value::Integer(i) => V::Int(*i),
+        Value::Array(a) => match &a.elements {
+            Elements::Positions(v) => from_ints(v.iter().map(|i| i64::from(*i))),
+            Elements::Integers(v) => from_ints(v.iter().copied()),
+            Elements::Values(v) => V::List(v.iter().map(from_value).collect()),
+            Elements::Reals(_) => panic!("reals"),
+        },
+        Value::Record(v) => V::List(v.iter().map(from_value).collect()),
+        Value::Real(_) | Value::Null => panic!("{v:?}"),
+    }
+}
+
+/// The evaluation of the expressions of one unit for given values of its
+/// signals. None is an execution with an error, or one that the standard
+/// calls an error for a matching case (LRM 10.9).
+struct Eval<'a> {
+    d: &'a DesignUnit,
+    w: &'a WordUnit,
+    signals: &'a HashMap<ObjectId, V>,
+}
+
+impl Eval<'_> {
+    fn range(&self, e: ExprId, len: usize) -> Range {
+        static_range(self.d, self.w, self.w.exprs[e.index()].ty).unwrap_or(Range {
+            left: 0,
+            direction: Direction::To,
+            right: len as i64 - 1,
+        })
+    }
+
+    /// Whether an operation is left in `e`.
+    fn calls(&self, e: ExprId) -> bool {
+        let kind = &self.w.exprs[e.index()].kind;
+        let mut below = Vec::new();
+        kind.operands(&mut below);
+        matches!(kind, ExprKind::Design(design::ExprKind::Call(_)))
+            || below.iter().any(|b| self.calls(*b))
+    }
+
+    fn is_logic(&self, t: TypeId) -> bool {
+        let last = |d: design::DeclarationId| match self.d.unit.declarations[d.index()].path.last() {
+            Some(Segment::Name { name, .. }) => name.as_str() == "std_ulogic",
+            _ => false,
+        };
+        matches!(self.w.ty(self.d, t).base, BaseType::Declared(d) if last(d))
+    }
+
+    /// The value of `e`, with as many elements as its subtype has.
+    fn expr(&self, e: ExprId) -> Option<V> {
+        let x = &self.w.exprs[e.index()];
+        let v = match &x.kind {
+            ExprKind::Design(k) => self.form(e, k)?,
+            ExprKind::Select { arms, otherwise } => {
+                for a in arms {
+                    if self.expr(a.condition)?.int() == 1 {
+                        return self.expr(a.value);
+                    }
+                }
+                return self.expr(*otherwise);
+            }
+            ExprKind::Case {
+                matching,
+                selector,
+                alternatives,
+            } => {
+                let s = self.expr(*selector)?;
+                if *matching && s.ints().contains(&logic(b'-')) {
+                    return None;
+                }
+                let is = |c: &Choice| match c {
+                    Choice::Others => true,
+                    Choice::Range(r) => values(r).contains(&s.int()),
+                    Choice::Value(v) if *matching => {
+                        let v = from_value(v).ints();
+                        assert_eq!(v.len(), s.list().len());
+                        let mut pairs = v.iter().zip(s.ints());
+                        pairs.all(|(a, b)| table(&MATCH, *a, b) == logic(b'1'))
+                    }
+                    Choice::Value(v) => from_value(v) == s,
+                    c => panic!("{c:?}"),
+                };
+                let a = alternatives.iter().find(|a| a.choices.iter().any(is));
+                return self.expr(a.expect("one alternative is chosen").value);
+            }
+            k => panic!("{k:?}"),
+        };
+        if let (V::List(v), Some(r)) = (&v, static_range(self.d, self.w, x.ty)) {
+            assert_eq!(v.len(), values(&r).len(), "the length of {x:?}");
+        }
+        Some(v)
+    }
+
+    fn form(&self, e: ExprId, k: &design::ExprKind) -> Option<V> {
+        use design::ExprKind as K;
+        Some(match k {
+            K::Value(v) => from_value(v),
+            K::Object(o) => match (self.signals.get(o), &self.d.unit.objects[o.index()].init) {
+                (Some(v), _) => v.clone(),
+                (None, Some(Init::Value(Known::Known(v)))) => from_value(v),
+                (None, i) => panic!("{} has {i:?}", self.d.unit.objects[o.index()].name),
+            },
+            K::Index { prefix, indexes } => {
+                let v = self.expr(*prefix)?;
+                let [i] = indexes.as_slice() else {
+                    panic!("{indexes:?}");
+                };
+                let i = self.expr(*i)?.int();
+                let at = values(&self.range(*prefix, v.list().len()));
+                v.list()[at.iter().position(|a| *a == i)?].clone()
+            }
+            K::Slice {
+                prefix,
+                range: Bounds::Static(r),
+            } => {
+                let v = self.expr(*prefix)?;
+                let at = values(&self.range(*prefix, v.list().len()));
+                let of = |i: i64| Some(v.list()[at.iter().position(|a| *a == i)?].clone());
+                V::List(values(r).into_iter().map(of).collect::<Option<_>>()?)
+            }
+            K::Field { prefix, field } => self.expr(*prefix)?.list()[*field as usize].clone(),
+            K::Convert(x) | K::Qualify(x) => self.expr(*x)?,
+            K::Aggregate(list) => self.aggregate(e, list)?,
+            K::Call(c) => {
+                let args: Option<Vec<(V, TypeId)>> = (c.arguments.iter().flatten())
+                    .map(|a| Some((self.expr(*a)?, self.w.exprs[a.index()].ty)))
+                    .collect();
+                self.call(e, &c.callee, &args?)?
+            }
+            k => panic!("{k:?}"),
+        })
+    }
+
+    fn aggregate(&self, e: ExprId, list: &[design::Association]) -> Option<V> {
+        let t = self.w.ty(self.d, self.w.exprs[e.index()].ty);
+        let at = match &t.kind {
+            TypeKind::Record { fields } => (0..fields.len() as i64).collect(),
+            _ => values(&self.range(e, list.len())),
+        };
+        let mut out: Vec<Option<V>> = vec![None; at.len()];
+        let mut next = 0;
+        for a in list {
+            let v = self.expr(a.value)?;
+            // An element that is a slice of the whole (LRM 9.3.3.3).
+            let of = &self.w.ty(self.d, self.w.exprs[a.value.index()].ty).base;
+            let parts = match (&v, *of == t.base) {
+                (V::List(v), true) => v.clone(),
+                _ => vec![v],
+            };
+            if a.choices.is_empty() {
+                for p in parts {
+                    out[next] = Some(p);
+                    next += 1;
+                }
+                continue;
+            }
+            for c in &a.choices {
+                let set = match c {
+                    Choice::Value(Value::Integer(i)) => vec![*i],
+                    Choice::Field(f) => vec![i64::from(*f)],
+                    Choice::Range(r) => values(r),
+                    Choice::Others => (at.iter().zip(&out))
+                        .filter(|(_, v)| v.is_none())
+                        .map(|(i, _)| *i)
+                        .collect(),
+                    c => panic!("{c:?}"),
+                };
+                for i in set {
+                    out[at.iter().position(|a| *a == i)?] = Some(parts[0].clone());
+                }
+            }
+        }
+        Some(V::List(out.into_iter().map(Option::unwrap).collect()))
+    }
+
+    fn call(&self, e: ExprId, callee: &Callee, args: &[(V, TypeId)]) -> Option<V> {
+        let logical = |o: BinaryOp, a: i64, b: i64, nine: bool| -> i64 {
+            use BinaryOp as B;
+            let two = |v: bool| i64::from(v);
+            match (o, nine) {
+                (B::And, true) => table(&AND, a, b),
+                (B::Nand, true) => invert(table(&AND, a, b)),
+                (B::Or, true) => table(&OR, a, b),
+                (B::Nor, true) => invert(table(&OR, a, b)),
+                (B::Xor, true) => table(&XOR, a, b),
+                (B::Xnor, true) => invert(table(&XOR, a, b)),
+                (B::And, false) => two(a == 1 && b == 1),
+                (B::Nand, false) => two(!(a == 1 && b == 1)),
+                (B::Or, false) => two(a == 1 || b == 1),
+                (B::Nor, false) => two(a == 0 && b == 0),
+                (B::Xor, false) => two(a != b),
+                (B::Xnor, false) => two(a == b),
+                _ => panic!("{o:?}"),
+            }
+        };
+        let element = |t: TypeId| match &self.w.ty(self.d, t).kind {
+            TypeKind::Array { element, .. } => *element,
+            _ => t,
+        };
+        let joined = |o: BinaryOp, nine: bool| match (&args[0].0, &args[1].0) {
+            (V::Int(a), V::Int(b)) => V::Int(logical(o, *a, *b, nine)),
+            (V::List(a), V::Int(b)) => from_ints(a.iter().map(|a| logical(o, a.int(), *b, nine))),
+            (V::Int(a), V::List(b)) => from_ints(b.iter().map(|b| logical(o, *a, b.int(), nine))),
+            (V::List(a), V::List(b)) => {
+                assert_eq!(a.len(), b.len());
+                from_ints((a.iter().zip(b)).map(|(a, b)| logical(o, a.int(), b.int(), nine)))
+            }
+        };
+        let of_name = |n: &str| {
+            Some(match n {
+                "and" => BinaryOp::And,
+                "nand" => BinaryOp::Nand,
+                "or" => BinaryOp::Or,
+                "nor" => BinaryOp::Nor,
+                "xor" => BinaryOp::Xor,
+                "xnor" => BinaryOp::Xnor,
+                _ => return None,
+            })
+        };
+        let bool = |b: bool| V::Int(i64::from(b));
+        Some(match callee {
+            Callee::Operation(Operation::Unary(o)) => {
+                let v = &args[0].0;
+                match o {
+                    UnaryOp::Not => match v {
+                        V::Int(i) => V::Int(1 - i),
+                        V::List(v) => from_ints(v.iter().map(|i| 1 - i.int())),
+                    },
+                    UnaryOp::Condition => v.clone(),
+                    UnaryOp::Minus => V::Int(-v.int()),
+                    o => panic!("{o:?}"),
+                }
+            }
+            Callee::Operation(Operation::Binary(o)) => {
+                use BinaryOp as B;
+                let (a, b) = (&args[0].0, &args[1].0);
+                match o {
+                    B::Eq => bool(a == b),
+                    B::Ne => bool(a != b),
+                    B::Lt | B::Le | B::Gt | B::Ge => {
+                        // Arrays by their first difference (LRM 9.2.3).
+                        let key = |v: &V| match v {
+                            V::Int(i) => vec![*i],
+                            V::List(_) => v.ints(),
+                        };
+                        let order = key(a).cmp(&key(b));
+                        bool(match o {
+                            B::Lt => order.is_lt(),
+                            B::Le => order.is_le(),
+                            B::Gt => order.is_gt(),
+                            _ => order.is_ge(),
+                        })
+                    }
+                    B::MatchEq | B::MatchNe => {
+                        let nine = self.is_logic(element(args[0].1));
+                        let (all, one) = if nine { (3, &MATCH) } else { (1, &MATCH) };
+                        let equal = |a: i64, b: i64| match nine {
+                            true => table(one, a, b),
+                            false => i64::from(a == b),
+                        };
+                        let v = match (a, b) {
+                            (V::Int(a), V::Int(b)) => equal(*a, *b),
+                            _ => {
+                                assert_eq!(a.list().len(), b.list().len());
+                                let pairs = a.ints().into_iter().zip(b.ints());
+                                pairs.fold(all, |v, (a, b)| {
+                                    logical(B::And, v, equal(a, b), nine)
+                                })
+                            }
+                        };
+                        V::Int(match (o, nine) {
+                            (B::MatchEq, _) => v,
+                            (_, true) => invert(v),
+                            (_, false) => 1 - v,
+                        })
+                    }
+                    B::Add => V::Int(a.int() + b.int()),
+                    B::Sub => V::Int(a.int() - b.int()),
+                    B::Mul => V::Int(a.int() * b.int()),
+                    B::Mod => V::Int(match b.int() {
+                        0 => return None,
+                        b => {
+                            assert!(b > 0);
+                            a.int().rem_euclid(b)
+                        }
+                    }),
+                    B::Concat => {
+                        // An operand is of the type of the result or of its
+                        // element (LRM 9.2.5).
+                        let base = |t: TypeId| &self.w.ty(self.d, t).base;
+                        let whole = base(self.w.exprs[e.index()].ty);
+                        let mut out = Vec::new();
+                        for (v, t) in args {
+                            match base(*t) == whole {
+                                true => out.extend_from_slice(v.list()),
+                                false => out.push(v.clone()),
+                            }
+                        }
+                        V::List(out)
+                    }
+                    B::Sll | B::Srl | B::Rol | B::Ror => {
+                        let v = a.ints();
+                        let n = v.len() as i64;
+                        let by = match o {
+                            B::Sll | B::Rol => b.int(),
+                            _ => -b.int(),
+                        };
+                        let turned = matches!(o, B::Rol | B::Ror);
+                        from_ints((0..n).map(|i| match i + by {
+                            j if turned => v[j.rem_euclid(n) as usize],
+                            j if (0..n).contains(&j) => v[j as usize],
+                            _ => 0,
+                        }))
+                    }
+                    o => joined(*o, false),
+                }
+            }
+            Callee::Operation(Operation::Package { declaration, .. }) => {
+                let path = &self.d.unit.declarations[declaration.index()].path;
+                let name = |i: usize| match &path[i] {
+                    Segment::Name { name, .. } => name.as_str().trim_matches('"').to_owned(),
+                    s => panic!("{s:?}"),
+                };
+                let (package, name) = (name(0), name(1));
+                match (package.as_str(), name.as_str(), args) {
+                    ("std_logic_1164", "??", [(v, _)]) => bool(matches!(v.int(), 3 | 7)),
+                    (_, "not", [(V::Int(a), _)]) => V::Int(invert(*a)),
+                    (_, "not", [(v, _)]) => from_ints(v.ints().into_iter().map(invert)),
+                    ("std_logic_1164", "to_x01", [(v, _)]) => {
+                        let one = |a: i64| logic(X01.as_bytes()[a as usize]);
+                        match v {
+                            V::Int(a) => V::Int(one(*a)),
+                            v => from_ints(v.ints().into_iter().map(one)),
+                        }
+                    }
+                    (_, n, [(v, _)]) if of_name(n).is_some() => {
+                        // The reduction starts with the neutral value.
+                        let (o, not) = match n {
+                            "nand" => (BinaryOp::And, true),
+                            "nor" => (BinaryOp::Or, true),
+                            "xnor" => (BinaryOp::Xor, true),
+                            n => (of_name(n)?, false),
+                        };
+                        let start = if o == BinaryOp::And { 3 } else { 2 };
+                        let v = v.ints().into_iter().fold(start, |a, b| logical(o, a, b, true));
+                        V::Int(if not { invert(v) } else { v })
+                    }
+                    (_, n, [_, _]) if of_name(n).is_some() => joined(of_name(n)?, true),
+                    ("numeric_std", n, args) => unsigned(n, args),
+                    x => panic!("{x:?}"),
+                }
+            }
+            c => panic!("{c:?}"),
+        })
+    }
+}
+
+/// The functions of the arithmetic package for UNSIGNED (LRM 16.8.5): with
+/// a metalogical value, a sum is all `'X'`, a comparison FALSE and a number 0.
+fn unsigned(name: &str, args: &[(V, TypeId)]) -> V {
+    let number = |v: &V| -> Option<i64> {
+        match v {
+            V::Int(i) => Some(*i),
+            v => v.ints().into_iter().try_fold(0, |n, b| match b {
+                2 | 6 => Some(2 * n),
+                3 | 7 => Some(2 * n + 1),
+                _ => None,
+            }),
+        }
+    };
+    let len = |v: &V| match v {
+        V::Int(_) => 0,
+        v => v.list().len(),
+    };
+    let bits = |n: i64, len: usize| from_ints((0..len).rev().map(|i| 2 + ((n >> i) & 1)));
+    let numbers: Vec<Option<i64>> = args.iter().map(|a| number(&a.0)).collect();
+    let bool = |b: bool| V::Int(i64::from(b));
+    match (name, numbers.as_slice()) {
+        ("+" | "-", [a, b]) => {
+            let n = len(&args[0].0).max(len(&args[1].0));
+            match a.zip(*b) {
+                Some((a, b)) if name == "+" => bits(a + b, n),
+                Some((a, b)) => bits(a - b, n),
+                None => from_ints(vec![1; n]),
+            }
+        }
+        ("=", [a, b]) => bool(a.zip(*b).is_some_and(|(a, b)| a == b)),
+        ("<", [a, b]) => bool(a.zip(*b).is_some_and(|(a, b)| a < b)),
+        ("to_integer", [a]) => V::Int(a.unwrap_or(0)),
+        ("to_unsigned", [Some(a), Some(n)]) => bits(*a, *n as usize),
+        ("resize", [_, Some(n)]) => {
+            let v = args[0].0.ints();
+            let zero = std::iter::repeat_n(2, (*n as usize).saturating_sub(v.len()));
+            from_ints(zero.chain(v.iter().copied().skip(v.len().saturating_sub(*n as usize))))
+        }
+        ("shift_left", [_, Some(n)]) => {
+            let v = args[0].0.ints();
+            let zero = std::iter::repeat_n(2, (*n as usize).min(v.len()));
+            from_ints(v.iter().copied().skip(*n as usize).chain(zero))
+        }
+        x => panic!("{x:?}"),
+    }
+}
+
+// The generator.
+
+/// The types of the generated expressions; each vector has 4 elements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ty {
+    Logic,
+    Vector,
+    Unsigned,
+    Bit,
+    Bits,
+    Boolean,
+    /// From 0 to 3.
+    Integer,
+}
+
+/// The inputs with their types, as declarations.
+const INPUTS: [(&str, Ty, &str); 12] = [
+    ("a", Ty::Logic, "std_logic"),
+    ("b", Ty::Logic, "std_ulogic"),
+    ("c", Ty::Logic, "std_logic"),
+    ("v", Ty::Vector, "std_logic_vector(3 downto 0)"),
+    ("w", Ty::Vector, "std_logic_vector(0 to 3)"),
+    ("u", Ty::Unsigned, "unsigned(3 downto 0)"),
+    ("p", Ty::Bit, "bit"),
+    ("q", Ty::Bits, "bit_vector(3 downto 0)"),
+    ("t", Ty::Boolean, "boolean"),
+    ("s", Ty::Boolean, "boolean"),
+    ("i", Ty::Integer, "integer range 0 to 3"),
+    ("j", Ty::Integer, "natural range 0 to 3"),
+];
+
+/// A random value of a type and its literal.
+fn literal(ty: Ty, rng: &mut Rng) -> (String, V) {
+    // Mostly '0' and '1', so that conditions of both values occur.
+    let nine = |rng: &mut Rng| match rng.below(3) {
+        0 => rng.below(9) as i64,
+        _ => 2 + rng.below(2) as i64,
+    };
+    let glyph = |i: i64| char::from(LOGIC.as_bytes()[i as usize]);
+    match ty {
+        Ty::Logic => {
+            let i = nine(rng);
+            (format!("std_ulogic'('{}')", glyph(i)), V::Int(i))
+        }
+        Ty::Vector | Ty::Unsigned => {
+            let v: Vec<i64> = (0..4).map(|_| nine(rng)).collect();
+            let text: String = v.iter().map(|i| glyph(*i)).collect();
+            let mark = if ty == Ty::Vector { "std_logic_vector" } else { "unsigned" };
+            (format!("{mark}'(\"{text}\")"), from_ints(v))
+        }
+        Ty::Bit => {
+            let i = rng.below(2) as i64;
+            (format!("bit'('{i}')"), V::Int(i))
+        }
+        Ty::Bits => {
+            let v: Vec<i64> = (0..4).map(|_| rng.below(2) as i64).collect();
+            let text: String = v.iter().map(i64::to_string).collect();
+            (format!("bit_vector'(\"{text}\")"), from_ints(v))
+        }
+        Ty::Boolean => {
+            let i = rng.below(2) as i64;
+            (["false", "true"][i as usize].into(), V::Int(i))
+        }
+        Ty::Integer => {
+            let i = rng.below(4) as i64;
+            (i.to_string(), V::Int(i))
+        }
+    }
+}
+
+/// A random expression of a type with at most `depth` operators in each
+/// other.
+fn expression(ty: Ty, depth: usize, rng: &mut Rng) -> String {
+    if depth == 0 || rng.below(6) == 0 {
+        if rng.below(4) == 0 {
+            return literal(ty, rng).0;
+        }
+        let of: Vec<_> = INPUTS.iter().filter(|i| i.1 == ty).collect();
+        let k = rng.below(4);
+        return match (ty, rng.below(3)) {
+            (Ty::Logic, 0) => format!("{}({k})", ["v", "w", "u"][rng.below(3)]),
+            (Ty::Logic, 1) => format!("{}({})", ["v", "w"][rng.below(2)], ["i", "j"][rng.below(2)]),
+            (Ty::Bit, 0) => format!("q({k})"),
+            _ => of[rng.below(of.len())].0.to_owned(),
+        };
+    }
+    let mut e = |ty: Ty| expression(ty, depth - 1, rng);
+    let [l, l2] = [e(Ty::Logic), e(Ty::Logic)];
+    let same = [e(ty), e(ty)];
+    let [x, y] = &same;
+    let (vector, bits, number) = (e(Ty::Vector), e(Ty::Bits), e(Ty::Integer));
+    let (vector2, number2) = (e(Ty::Vector), e(Ty::Integer));
+    let (whole, whole2) = (e(Ty::Unsigned), e(Ty::Unsigned));
+    let word = ["and", "or", "xor", "nand", "nor", "xnor"][rng.below(6)];
+    let k = rng.below(4);
+    match ty {
+        Ty::Logic => match rng.below(7) {
+            0 => format!("(not {x})"),
+            1 => format!("({word} {vector})"),
+            2 => format!("({l} ?= {l2})"),
+            3 => format!("({vector} ?/= {vector2})"),
+            4 => format!("to_x01({x})"),
+            _ => format!("({x} {word} {y})"),
+        },
+        Ty::Vector => match rng.below(10) {
+            0 => format!("(not {x})"),
+            1 => format!("({x} {word} {l})"),
+            2 => format!("({l} & v(2 downto 0))"),
+            3 => format!("(w(1 to 2) & {l} & {l2})"),
+            4 => format!("four'({l}, {l2}, {l}, '1')"),
+            5 => format!("four'({k} => {l}, others => {l2})"),
+            6 => format!("std_logic_vector({whole})"),
+            7 => "four'(v(1 downto 0), w(2 to 3))".into(),
+            _ => format!("({x} {word} {y})"),
+        },
+        Ty::Unsigned => match rng.below(8) {
+            0 => format!("({x} - {y})"),
+            1 => format!("({x} + {number})"),
+            2 => format!("unsigned({vector})"),
+            3 => format!("resize(u({k} downto 0), 4)"),
+            4 => format!("shift_left({x}, {k})"),
+            5 => format!("to_unsigned({number}, 4)"),
+            6 => format!("({x} {word} {y})"),
+            _ => format!("({x} + {y})"),
+        },
+        Ty::Bit => match rng.below(3) {
+            0 => format!("(not {x})"),
+            1 => format!("({x} ?= {y})"),
+            _ => format!("({x} {word} {y})"),
+        },
+        Ty::Bits => match rng.below(4) {
+            0 => format!("(not {x})"),
+            1 => format!("({x} {} {number})", ["sll", "srl", "rol", "ror"][rng.below(4)]),
+            2 => "(q(1 downto 0) & q(3 downto 2))".into(),
+            _ => format!("({x} {word} {y})"),
+        },
+        Ty::Boolean => match rng.below(10) {
+            0 => format!("(not {x})"),
+            1 => format!("({l} = '1')"),
+            2 => format!("({vector} = {vector2})"),
+            3 => format!("({number} < {number2})"),
+            4 => format!("({number} /= {number2})"),
+            5 => format!("({whole} = {whole2})"),
+            6 => format!("({whole} < {whole2})"),
+            7 => format!("(?? {l})"),
+            8 => format!("({bits} >= q)"),
+            _ => format!("({x} {word} {y})"),
+        },
+        Ty::Integer => match rng.below(4) {
+            0 => format!("(({x} * {y}) mod 4)"),
+            1 => format!("(({x} - {y}) mod 4)"),
+            2 => format!("(to_integer({whole}) mod 4)"),
+            _ => format!("(({x} + {y}) mod 4)"),
+        },
+    }
+}
+
+/// A random concurrent assignment to the outputs with the number `k`, and
+/// their declarations.
+fn statement(k: usize, rng: &mut Rng) -> (String, String) {
+    const OUTPUTS: [(Ty, &str); 8] = [
+        (Ty::Logic, "std_logic"),
+        (Ty::Vector, "std_logic_vector(3 downto 0)"),
+        (Ty::Vector, "std_logic_vector(0 to 3)"),
+        (Ty::Unsigned, "unsigned(4 downto 1)"),
+        (Ty::Bit, "bit"),
+        (Ty::Bits, "bit_vector(1 to 4)"),
+        (Ty::Boolean, "boolean"),
+        (Ty::Integer, "integer range 0 to 3"),
+    ];
+    let (ty, mark) = OUTPUTS[rng.below(OUTPUTS.len())];
+    let mut declared = format!("signal y{k} : {mark};");
+    let mut target = format!("y{k}");
+    let depth = 1 + rng.below(3);
+    if ty == Ty::Vector {
+        match rng.below(6) {
+            0 => {
+                declared = format!("signal y{k}, x{k} : std_logic; signal z{k} : pair;");
+                target = format!("(y{k}, z{k}.h, x{k})");
+            }
+            1 => {
+                declared = format!("signal y{k} : std_logic_vector(7 downto 0);");
+                target = format!("(y{k}(1), y{k}(6 downto 4), y{k}(0))");
+                target = target.replace("6 downto 4", "5 downto 4");
+            }
+            2 => {
+                declared = format!(
+                    "signal y{k} : std_logic_vector(7 downto 0); \
+                     alias z{k} : std_logic_vector(0 to 5) is y{k}(6 downto 1);"
+                );
+                target = format!("z{k}(1 to 4)");
+            }
+            _ => {}
+        }
+    }
+    let mut e = || expression(ty, depth, rng);
+    let [x, y, z] = [e(), e(), e()];
+    let [c, d] = [(); 2].map(|()| expression(Ty::Boolean, depth - 1, rng));
+    let text = match rng.below(6) {
+        0 | 1 => format!("{target} <= {x};"),
+        2 => format!("{target} <= {x} when {c} else {y};"),
+        3 => format!("{target} <= {x} when {c} else {y} when {d} else {z} after 1 ns;")
+            .replace(" after 1 ns", ""),
+        4 => format!("with i select {target} <= {x} when 0 | 3, {y} when 1 to 1, {z} when others;"),
+        _ => match rng.below(2) {
+            0 => format!(
+                "with v select? {target} <= {x} when \"1---\", {y} when \"01-0\" | \"0-11\", \
+                 {z} when others;"
+            ),
+            _ => format!(
+                "with w select {target} <= {x} when \"1001\", {y} when \"0110\" | \"01X0\", \
+                 {z} when others;"
+            ),
+        },
+    };
+    (declared, text)
+}
+
+const SETS: usize = 6;
+const STATEMENTS: usize = 8;
+
+/// A design with the same assignments in a block over signals and in one
+/// block for each of `SETS` sets of constants, and the values of these.
+fn generated(rng: &mut Rng) -> (String, Vec<Vec<V>>) {
+    let statements: Vec<(String, String)> = (0..STATEMENTS).map(|k| statement(k, rng)).collect();
+    let mut text = String::from(
+        "library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;\n\
+         entity top is end entity;\narchitecture rtl of top is\n\
+         subtype four is std_logic_vector(3 downto 0);\n\
+         type pair is record f : bit; h : std_logic_vector(0 to 1); end record;\nbegin\n",
+    );
+    let mut sets = Vec::new();
+    for n in 0..=SETS {
+        let _ = writeln!(text, "b{n} : block");
+        let mut set = Vec::new();
+        for (name, ty, mark) in INPUTS {
+            if n == 0 {
+                let _ = writeln!(text, "signal {name} : {mark};");
+            } else {
+                let (literal, value) = literal(ty, rng);
+                let _ = writeln!(text, "constant {name} : {mark} := {literal};");
+                set.push(value);
+            }
+        }
+        if n > 0 {
+            sets.push(set);
+        }
+        for (d, _) in &statements {
+            let _ = writeln!(text, "{d}");
+        }
+        text.push_str("begin\n");
+        for (_, s) in &statements {
+            let _ = writeln!(text, "{s}");
+        }
+        text.push_str("end block;\n");
+    }
+    text.push_str("end architecture;\n");
+    (text, sets)
+}
+
+/// The parameters of a run, for longer ones by hand.
+fn number(name: &str, default: u64) -> u64 {
+    std::env::var(name).map_or(default, |v| v.parse().unwrap())
+}
+
+/// The item of an assignment has, for any values of the signals it reads,
+/// the value that the tool computes for the same expression over constants
+/// (WS-2, WS-3). `WORD_SEED` and `WORD_DESIGNS` run others.
+#[test]
+fn items_have_the_values_of_the_source() {
+    let designs = number("WORD_DESIGNS", if cfg!(debug_assertions) { 12 } else { 150 });
+    let seed = number("WORD_SEED", 0x5EED_0000_1076_0001);
+    let inputs: Vec<u64> = (0..designs).collect();
+    let results = pool::map(&inputs, |i| format!("design {i}"), Reused::new, |r, n| {
+        let mut rng = Rng(seed.wrapping_add(n.wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1);
+        let (text, sets) = generated(&mut rng);
+        let s = r.load(&[("t.vhd", "work", &text)]);
+        let req = ElabRequest::new("work", "top");
+        let report = s.word(&req, WordLimits::default()).unwrap();
+        let errors: Vec<_> = (report.diagnostics.iter())
+            .filter(|(_, d)| d.severity == downto::base::Severity::Error)
+            .map(|(_, d)| format!("{:?}: {}", d.span.range, d.message))
+            .collect();
+        assert!(errors.is_empty(), "{errors:#?}\n{text}");
+        check_report(&report);
+        let (d, w) = (&report.design.units[0], &report.units[0]);
+        let objects = |region: u32| {
+            let list = (0..).map(ObjectId).zip(&d.unit.objects);
+            let of: HashMap<&str, ObjectId> = list
+                .filter(|(_, o)| o.region.0 == region)
+                .map(|(i, o)| (o.name.as_str(), i))
+                .collect();
+            of
+        };
+        let block = |n: usize| {
+            let processes = d.unit.processes.iter().zip(&w.processes);
+            let of: Vec<_> = processes.filter(|(p, _)| p.region.index() == n + 1).collect();
+            assert_eq!(of.len(), STATEMENTS);
+            of
+        };
+        let (mut compared, mut folded, mut refused) = (0, 0, 0);
+        let names = objects(1);
+        for (n, set) in sets.iter().enumerate() {
+            let signals: HashMap<ObjectId, V> = INPUTS
+                .iter()
+                .zip(set)
+                .map(|((name, ..), v)| (names[name], v.clone()))
+                .collect();
+            let of = Eval {
+                d,
+                w,
+                signals: &signals,
+            };
+            for (k, (a, b)) in block(0).iter().zip(block(n + 1)).enumerate() {
+                let (Outcome::Items(a), Outcome::Items(b)) = (&a.1.outcome, &b.1.outcome) else {
+                    refused += 1;
+                    continue;
+                };
+                assert_eq!(a.len(), b.len());
+                for (a, b) in a.iter().zip(b) {
+                    let (a, b) = (&w.items[a.index()], &w.items[b.index()]);
+                    let (ItemKind::Assign { data: x }, ItemKind::Assign { data: y }) =
+                        (&a.kind, &b.kind)
+                    else {
+                        unreachable!("this version has no others");
+                    };
+                    assert_eq!(a.target.part, b.target.part);
+                    folded += usize::from(!of.calls(*y));
+                    compared += 1;
+                    let (x, y) = (of.expr(*x), of.expr(*y));
+                    assert_eq!(x, y, "set {n}, statement {k}\n{text}\n{}", dump::word(&report));
+                }
+            }
+        }
+        (compared, folded, refused)
+    });
+    let sum = |f: fn(&(usize, usize, usize)) -> usize| results.iter().map(f).sum::<usize>();
+    let (compared, folded, refused) = (sum(|r| r.0), sum(|r| r.1), sum(|r| r.2));
+    println!("{compared} values compared, {folded} computed by the tool, {refused} refused");
+    assert!(refused * 4 < compared, "{refused} refused, {compared} compared");
+    assert!(folded * 10 > compared * 7, "{folded} of {compared} computed by the tool");
+}
+
+/// What a statement gives in a unit with the generic `n`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gives {
+    Items(usize),
+    /// One item where `n` is above 2. Where not, the driver keeps the initial
+    /// value, which is no value to assign.
+    Above2,
+    Refused(Reason),
+}
+
+/// Concurrent statements with what becomes of them. Each stands in a block
+/// with the signals of [`LOCALS`].
+const SHAPES: &[(&str, Gives)] = {
+    use Gives::{Above2, Items, Refused};
+    use Reason::{Activity, Attribute, Delay, Postponed, Sensitivity, Type, Unknown};
+    &[
+        ("y <= a and c;", Items(1)),
+        ("y <= '1';", Items(1)),
+        ("y <= v(i);", Items(1)),
+        ("z <= v;", Items(1)),
+        ("z <= (others => a);", Items(1)),
+        ("z <= (others => 'Z');", Items(1)),
+        ("(y, z) <= std_logic_vector'(a & v);", Items(2)),
+        ("(o.g, o.f) <= std_logic_vector'(v(1 downto 0) & a) when c = '1' \
+             else std_logic_vector'(\"010\");", Items(2)),
+        ("o <= (f => a, g => v(1 downto 0));", Items(1)),
+        ("y <= a after 1 ns;", Items(1)),
+        ("y <= transport a after 1 ns when c else '0' after 1000 ps;", Items(1)),
+        ("z(n - 1) <= z(0);", Items(1)),
+        ("y <= y and a;", Items(1)),
+        ("y <= y after 1 ns;", Items(1)),
+        ("with v select y <= a when \"1111\", c when others;", Items(1)),
+        ("m(0) <= m(n);", Items(1)),
+        ("y <= unaffected;", Items(0)),
+        ("y <= a when n > 2 else unaffected;", Above2),
+        ("y <= a when c = '1';", Refused(Unknown)),
+        ("y <= a when c = '1' else y;", Refused(Unknown)),
+        ("(y, z) <= std_logic_vector'(a & z);", Refused(Unknown)),
+        ("z(i) <= a;", Refused(Unknown)),
+        ("y <= a when rising_edge(c) else c;", Refused(Unknown)),
+        ("y <= 'Z' when c = '1' else a;", Refused(Unknown)),
+        ("z <= (0 => 'Z', others => a);", Refused(Unknown)),
+        ("process (a) begin y <= a; end process;", Refused(Unknown)),
+        ("assert a = '1' report \"a\";", Refused(Unknown)),
+        ("y <= guarded a;", Refused(Unknown)),
+        ("y <= f(a);", Refused(Unknown)),
+        ("y <= a'last_value;", Refused(Unknown)),
+        ("y <= a, c after 1 ns;", Refused(Delay)),
+        ("y <= a after i * 1 ns;", Refused(Delay)),
+        ("y <= a when c = '1' else c after 1 ns;", Refused(Delay)),
+        ("postponed y <= a;", Refused(Postponed)),
+        ("y <= a'delayed;", Refused(Attribute)),
+        ("y <= a when now > 1 ns else c;", Refused(Attribute)),
+        ("y <= a when r > 0.5 else c;", Refused(Type)),
+        ("y <= m(i).f;", Refused(Sensitivity)),
+        ("watched <= a;", Refused(Activity)),
+    ]
+};
+
+/// The declarations of the block of each statement.
+const LOCALS: &str = "signal y, watched : std_logic; signal z : std_logic_vector(n - 1 downto 0); \
+     signal o : pair; signal m : pairs(0 to n); signal r : real;";
+
+/// Random concurrent statements in blocks and generate statements, at most
+/// `depth` in each other.
+fn region(depth: usize, serial: &mut usize, rng: &mut Rng, out: &mut String) {
+    for _ in 0..1 + rng.below(3) {
+        *serial += 1;
+        let k = *serial;
+        if depth > 0 && rng.below(3) > 0 {
+            let _ = match rng.below(3) {
+                0 => writeln!(out, "g{k} : for g in 0 to {} generate", rng.below(3)),
+                1 => writeln!(out, "g{k} : if n > {} generate", rng.below(4)),
+                _ => writeln!(out, "g{k} : block begin"),
+            };
+            region(depth - 1, serial, rng, out);
+            out.push_str(if out.lines().rev().any(|l| l == format!("g{k} : block begin")) {
+                "end block;\n"
+            } else {
+                "end generate;\n"
+            });
+            continue;
+        }
+        let shape = rng.below(SHAPES.len());
+        let _ = writeln!(
+            out,
+            "b{k} : block (c = '1') is {LOCALS} begin\n\
+             process (watched'transaction) begin end process;\nx{shape}_{k} : {}\nend block;",
+            SHAPES[shape].0
+        );
+    }
+}
+
+/// Files with a tree of units, each instantiated with several generics.
+fn hierarchy(rng: &mut Rng) -> Vec<(String, String)> {
+    const USE: &str = "library ieee;\nuse ieee.std_logic_1164.all;\nuse work.p.all;\n";
+    let mut files = vec![(
+        "p.vhd".to_owned(),
+        format!(
+            "{}package p is\ntype pair is record f : std_logic; g : std_logic_vector(1 downto 0); \
+             end record;\ntype pairs is array (natural range <>) of pair;\n\
+             function f(x : std_logic) return std_logic;\nend package;\n\
+             package body p is\nfunction f(x : std_logic) return std_logic is\n\
+             begin return not x; end function;\nend package body;\n",
+            USE.replace("use work.p.all;\n", "")
+        ),
+    )];
+    let units = 1 + rng.below(3);
+    for u in 0..=units {
+        let name = if u == units { "top".to_owned() } else { format!("e{u}") };
+        let mut text = format!(
+            "{USE}entity {name} is\ngeneric (n : positive := 3);\n\
+             port (a, c : in std_logic; v : in std_logic_vector(n - 1 downto 0); \
+             i : in integer range 0 to n - 1);\nend entity;\narchitecture rtl of {name} is\nbegin\n"
+        );
+        region(3, &mut 0, rng, &mut text);
+        for below in 0..u {
+            for n in 0..1 + rng.below(2) {
+                let _ = writeln!(
+                    text,
+                    "u{below}_{n} : entity work.e{below} generic map ({}) port map (a, c, open, 0);",
+                    2 + rng.below(3)
+                );
+            }
+        }
+        text = text.replace(", open, 0)", ", (others => a), 0)");
+        text.push_str("end architecture;\n");
+        files.push((format!("{name}.vhd"), text));
+    }
+    files
+}
+
+fn render(report: &WordReport) -> String {
+    let mut out = dump::word(report) + &dump::word_json(report);
+    for (path, d) in &report.diagnostics {
+        let _ = writeln!(out, "{path}:{:?}: {}: {}", d.span.range, d.code, d.message);
+    }
+    out
+}
+
+/// Each shape gives what [`SHAPES`] says at any depth of blocks, generate
+/// statements and instances, whichever order the host adds the files in
+/// (WS-12, WS-14). `WORD_SEED` and `WORD_HIERARCHIES` run others.
+#[test]
+fn shapes_have_items_or_their_reason_in_every_place() {
+    let trees = number("WORD_HIERARCHIES", if cfg!(debug_assertions) { 12 } else { 120 });
+    let seed = number("WORD_SEED", 0x5EED_0000_1076_0002);
+    let inputs: Vec<u64> = (0..trees).collect();
+    let results = pool::map(&inputs, |i| format!("tree {i}"), Reused::new, |r, k| {
+        let mut rng = Rng(seed.wrapping_add(k.wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1);
+        let files = hierarchy(&mut rng);
+        let mut order: Vec<(&str, &str, &str)> = files
+            .iter()
+            .map(|(p, t)| (p.as_str(), "work", t.as_str()))
+            .collect();
+        let req = ElabRequest::new("work", "top");
+        let limits = WordLimits::default();
+        let report = r.load(&order).word(&req, limits).unwrap();
+        for (p, d) in &report.diagnostics {
+            assert!(
+                d.severity != downto::base::Severity::Error,
+                "{p}: {}: {}\n{files:#?}",
+                d.code,
+                d.message
+            );
+        }
+        check_report(&report);
+        order.reverse();
+        let other = r.load(&order).word(&req, limits).unwrap();
+        assert_eq!(render(&report), render(&other), "{files:#?}");
+        let mut seen = vec![0usize; SHAPES.len()];
+        for (d, w) in report.design.units.iter().zip(&report.units) {
+            let n = d.unit.generics.iter().find_map(|g| match &g.kind {
+                design::GenericKind::Constant(o) => match d.unit.objects[o.index()].init {
+                    Some(Init::Value(Known::Known(Value::Integer(n)))) => Some(n),
+                    _ => None,
+                },
+                _ => None,
+            });
+            for (p, o) in d.unit.processes.iter().zip(&w.processes) {
+                let label = p.label.as_ref().map_or("", |l| l.as_str());
+                let Some(shape) = label.strip_prefix('x').and_then(|l| l.split('_').next()) else {
+                    continue;
+                };
+                let shape: usize = shape.parse().unwrap();
+                seen[shape] += 1;
+                let gives = match &o.outcome {
+                    Outcome::Items(v) => Gives::Items(v.len()),
+                    Outcome::Refused(r) => Gives::Refused(w.refusals[r.index()].reason),
+                };
+                let expected = match SHAPES[shape].1 {
+                    Gives::Above2 if n.unwrap() > 2 => Gives::Items(1),
+                    Gives::Above2 => Gives::Refused(Reason::Unknown),
+                    e => e,
+                };
+                assert_eq!(gives, expected, "{label} {}: {}", SHAPES[shape].0, d.name());
+            }
+        }
+        seen
+    });
+    let mut seen = vec![0; SHAPES.len()];
+    for r in &results {
+        seen.iter_mut().zip(r).for_each(|(a, b)| *a += b);
+    }
+    println!("{} statements in {trees} trees", seen.iter().sum::<usize>());
+    let missing: Vec<&str> = SHAPES
+        .iter()
+        .zip(&seen)
+        .filter(|(_, n)| **n == 0)
+        .map(|(s, _)| s.0)
+        .collect();
+    assert!(missing.is_empty(), "shapes in no tree: {missing:?}");
+}
+
+/// Fixtures of this stage with random faults give words whose tables hold
+/// together. `WORD_SEED` and `WORD_MUTATIONS`, a number for each fixture,
+/// run others.
+#[test]
+fn mutated_fixtures_have_words() {
+    let mut paths = Vec::new();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit/word");
+    common::edits::lit_fixtures(&dir, &mut paths);
+    paths.sort();
+    let inputs: Vec<String> = paths
+        .iter()
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect();
+    let per_input = number("WORD_MUTATIONS", if cfg!(debug_assertions) { 4 } else { 40 });
+    let failures = std::sync::Mutex::new(Vec::new());
+    for mutate in [common::mutate::mutations, common::mutate::renamings] {
+        common::mutate::each_mutation_by(
+            mutate,
+            &inputs,
+            number("WORD_SEED", 0x5EED_0000_1076_0003),
+            per_input as usize,
+            Session::default,
+            |s, text| {
+                s.set_file(SourceId(0), "m.vhd", "work", text);
+                let mut req = ElabRequest::new("work", "top");
+                req.max_instances = 4096;
+                req.max_depth = 12;
+                let Ok(report) = s.word(&req, WordLimits { max_steps: 64 }) else {
+                    return;
+                };
+                let check = || {
+                    check_report(&report);
+                    render(&report)
+                };
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)).is_err() {
+                    failures.lock().unwrap().push(text.to_owned());
+                }
+            },
+        );
+    }
+    let failures = failures.into_inner().unwrap();
+    assert!(failures.is_empty(), "{} faults, one of them:\n{}", failures.len(), failures[0]);
+}
+
+/// Words name their places by index, so an edit that only moves text leaves
+/// those of a unit equal (WS-14).
+#[test]
+fn moving_text_keeps_the_words() {
+    let text = "entity top is port (a, b : in bit; x, y : out bit); end entity;\n\
+                architecture rtl of top is begin\nx <= a and b;\ny <= a when b = '1';\n\
+                end architecture;\n";
+    let (before, after) = (words(text), words(&format!("-- A new first line.\n{text}")));
+    assert_eq!(before.units, after.units);
+    assert_ne!(render(&before), render(&after));
+    assert_ne!(before.units, words(&text.replace("and", "or")).units);
+}
+
+/// A process has the steps of its assignments and joined values (WS-15): 3
+/// assignments of 2 parts are 9 steps, where one alone is 1.
+#[test]
+fn a_process_has_a_budget_of_steps() {
+    let text = "entity top is port (a, b, c : in bit); end entity;\n\
+                architecture rtl of top is signal x, y, z : bit; signal v : bit_vector(0 to 1); begin\n\
+                (x, y) <= v when a = '1' else v(1) & v(0) when b = '1' else bit_vector'(\"01\");\n\
+                z <= c;\nend architecture;\n";
+    let s = session(&[("t.vhd", "work", text)]);
+    let run = |max_steps| {
+        let req = ElabRequest::new("work", "top");
+        let report = s.word(&req, WordLimits { max_steps }).unwrap();
+        check_report(&report)
+    };
+    assert_eq!(run(9), Counts::from([("items", 2)]));
+    assert_eq!(run(8), Counts::from([("items", 1), ("limit", 1)]));
+    assert_eq!(run(1), Counts::from([("items", 1), ("limit", 1)]));
+    assert_eq!(run(0), Counts::from([("limit", 2)]));
+}
+
+/// Long expressions, many conditions and wide targets are lowered and
+/// printed on a stack of 2 MiB, in a number of entries that grows with the
+/// source and not faster (WS-15).
+#[test]
+fn words_are_linear_and_need_no_stack() {
+    let n = if cfg!(debug_assertions) { 250 } else { 4_000 };
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let count = |n: usize| {
+                let mut chain = "a".to_owned();
+                let (mut arms, mut names, mut choices) = (String::new(), Vec::new(), String::new());
+                for k in 0..n {
+                    chain += if k % 2 == 0 { " xor b" } else { " xor a" };
+                    let _ = write!(arms, "a when i = {k} else ");
+                    names.push(format!("s{k}"));
+                    let _ = write!(choices, "{} when {k}, ", ["a", "b"][k % 2]);
+                }
+                let list = names.join(", ");
+                let text = format!(
+                    "entity top is port (a, b : in bit; i : in natural); end entity;\n\
+                     architecture rtl of top is\nsignal {list}, x, y, z : bit;\n\
+                     signal w : bit_vector(1 to {n});\n\
+                     constant k : bit_vector(1 to {n}) := (others => '1');\nbegin\n\
+                     x <= {chain};\ny <= {arms}b;\nwith i select z <= {choices}a when others;\n\
+                     ({list}) <= k;\nw <= ({list});\nend architecture;\n"
+                );
+                let report = words(&text);
+                let counts = check_report(&report);
+                assert_eq!(counts, Counts::from([("items", 5)]), "{:?}", report.diagnostics.first());
+                let w = &report.units[0];
+                w.exprs.len() + w.items.len() + dump::word(&report).len() / 40
+            };
+            let (a, b) = (count(n), count(4 * n));
+            assert!(a > 4 * n && b < 5 * a, "{a} entries and {b}");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// The JSON form of every table and variant, those of later versions of the
+/// tool too: the unit is built by hand (WS-4, WS-13).
+#[test]
+fn words_have_a_json_form() {
+    use downto::word::{
+        Alternative, Arm, Clock, Delay, Edge, EdgeDirection, Expr, Initial, Item, ItemId,
+        Mechanism, Off, Part, Process, Refusal, RefusalId, Signal, Source, Start, State, StateId,
+        Step, Target,
+    };
+    // The ids below are of entries this design has.
+    let mut report = words(
+        "package p is signal s0, s1 : bit; end;\n\
+         entity top is port (p0, p1, p2, p3, p4 : in bit); end;\n\
+         architecture rtl of top is signal x, y : bit; begin\n\
+         x <= work.p.s0;\ny <= work.p.s1;\nend;\n",
+    );
+    let (at, ty) = (design::SpanId(0), TypeId(0));
+    let e = ExprId;
+    let expr = |kind| Expr {
+        ty,
+        kind,
+        span: at,
+        call: None,
+    };
+    let range = Range {
+        left: 3,
+        direction: Direction::Downto,
+        right: 0,
+    };
+    let state = Driven::State(StateId(0));
+    let item = |kind, start, delay| Item {
+        process: design::ProcessId(0),
+        target: Target {
+            of: state,
+            part: vec![Selector::Index(vec![2]), Selector::Field(1), Selector::Slice(range)],
+        },
+        ty,
+        kind,
+        start,
+        delay,
+        spans: vec![at],
+    };
+    let initial = |given| Initial {
+        value: Value::Integer(1),
+        given,
+    };
+    let arm = Arm {
+        condition: e(1),
+        value: e(2),
+    };
+    let edge = |direction| Edge {
+        clock: e(0),
+        direction,
+        from: vec![2, 6],
+        to: vec![3, 7],
+    };
+    let clock = |direction, driven| Clock {
+        edge: edge(direction),
+        data: e(3),
+        driven,
+        span: at,
+    };
+    let reasons = [
+        Reason::Unknown,
+        Reason::Postponed,
+        Reason::Foreign,
+        Reason::SideEffect,
+        Reason::Force,
+        Reason::Attribute,
+        Reason::Type,
+        Reason::Wait,
+        Reason::Loop,
+        Reason::Limit,
+        Reason::Delay,
+        Reason::Disconnection,
+        Reason::Clock,
+        Reason::Sensitivity,
+        Reason::Unsettled,
+        Reason::StateMix,
+        Reason::StoredOff,
+        Reason::Activity,
+        Reason::Resolution,
+    ];
+    let refusal = |of, reason| Refusal {
+        of,
+        reason,
+        span: at,
+        message: "m".into(),
+        unknown: None,
+        drivers: Vec::new(),
+    };
+    report.units[0] = WordUnit {
+        types: Vec::new(),
+        states: vec![State {
+            variable: ObjectId(4),
+            part: Vec::new(),
+            ty,
+            process: design::ProcessId(1),
+            span: at,
+        }],
+        exprs: vec![
+            expr(ExprKind::Design(design::ExprKind::Value(Value::Null))),
+            expr(ExprKind::State(StateId(0))),
+            Expr {
+                call: Some(at),
+                ..expr(ExprKind::Hold)
+            },
+            expr(ExprKind::Select {
+                arms: vec![arm],
+                otherwise: e(0),
+            }),
+            expr(ExprKind::Case {
+                matching: true,
+                selector: e(0),
+                alternatives: vec![Alternative {
+                    choices: vec![Choice::Others],
+                    value: e(1),
+                }],
+            }),
+            expr(ExprKind::Update {
+                base: e(0),
+                part: vec![
+                    Step::Index(vec![e(1)]),
+                    Step::Slice(Bounds::Static(range)),
+                    Step::Field(1),
+                ],
+                value: e(2),
+            }),
+        ],
+        items: vec![
+            item(ItemKind::Assign { data: e(0) }, Start::Run, None),
+            item(
+                ItemKind::Register {
+                    asynchronous: vec![arm],
+                    clocks: vec![
+                        clock(EdgeDirection::Rising, false),
+                        clock(EdgeDirection::Falling, true),
+                    ],
+                    initial: initial(true),
+                },
+                Start::Wait(vec![e(0)]),
+                Some(Delay {
+                    after: 5,
+                    mechanism: Mechanism::Transport,
+                }),
+            ),
+            item(
+                ItemKind::Latch {
+                    enable: e(1),
+                    data: e(2),
+                    initial: initial(false),
+                },
+                Start::Run,
+                Some(Delay {
+                    after: 5,
+                    mechanism: Mechanism::Inertial { reject: 2 },
+                }),
+            ),
+            item(
+                ItemKind::Tristate {
+                    enable: e(1),
+                    data: e(2),
+                    off: Off::HighImpedance,
+                },
+                Start::Run,
+                None,
+            ),
+            item(
+                ItemKind::Tristate {
+                    enable: e(1),
+                    data: e(2),
+                    off: Off::Null,
+                },
+                Start::Run,
+                None,
+            ),
+        ],
+        signals: vec![Signal {
+            signal: Driven::Global(design::GlobalId(1)),
+            sources: vec![
+                Source::Item(ItemId(0)),
+                Source::Process(design::ProcessId(1)),
+                Source::Instance {
+                    instance: design::InstanceId(2),
+                    connection: 3,
+                },
+            ],
+        }],
+        processes: vec![
+            Process {
+                outcome: Outcome::Items((0..5).map(ItemId).collect()),
+                assertions: vec![at],
+            },
+            Process {
+                outcome: Outcome::Refused(RefusalId(0)),
+                assertions: Vec::new(),
+            },
+        ],
+        refusals: reasons
+            .iter()
+            .map(|r| refusal(Refused::Process(design::ProcessId(1)), *r))
+            .chain([refusal(Refused::Signal(Driven::Object(ObjectId(2))), Reason::Resolution)])
+            .collect(),
+        pending: vec![Part::Signals],
+    };
+    let json = dump::word_json(&report);
+    let span = {
+        let s = report.design.units[0].span(at);
+        format!("[{},{},{}]", s.file, s.start, s.end)
+    };
+    let tail = json.split_once(",\"types\":[],\"states\":").unwrap().1;
+    let tail = tail.replace(&span, "@");
+    let items = |list: &[(&str, &str, &str)]| {
+        let of = |(kind, start, delay): &(&str, &str, &str)| {
+            format!(
+                "{{\"process\":0,\"target\":{{\"of\":{{\"state\":0}},\"part\":[{{\"index\":[2]}},\
+                 {{\"field\":1}},{{\"slice\":[3,\"downto\",0]}}]}},\"type\":0,\"kind\":{kind},\
+                 \"start\":{start},\"delay\":{delay},\"spans\":[@]}}"
+            )
+        };
+        list.iter().map(of).collect::<Vec<_>>().join(",")
+    };
+    let expr = |list: &[(&str, &str)]| {
+        let of = |(kind, call): &(&str, &str)| {
+            format!("{{\"type\":0,\"kind\":{kind},\"span\":@,\"call\":{call}}}")
+        };
+        list.iter().map(of).collect::<Vec<_>>().join(",")
+    };
+    let names = [
+        "unknown", "postponed", "foreign", "side_effect", "force", "attribute", "type", "wait",
+        "loop", "limit", "delay", "disconnection", "clock", "sensitivity", "unsettled",
+        "state_mix", "stored_off", "activity", "resolution",
+    ];
+    for (i, (r, n)) in reasons.iter().zip(names).enumerate() {
+        assert_eq!((r.word(), r.code()), (n, format!("DT07{i:02}").as_str()));
+    }
+    let refused = |of: &str, reason: &str| {
+        format!(
+            "{{\"of\":{of},\"reason\":\"{reason}\",\"span\":@,\"message\":\"m\",\"unknown\":null,\
+             \"drivers\":[]}}"
+        )
+    };
+    let mut refusals: Vec<String> = names.map(|n| refused("{\"process\":1}", n)).into();
+    refusals.push(refused("{\"signal\":{\"object\":2}}", "resolution"));
+    let expected = [
+        "[{\"variable\":4,\"part\":[],\"type\":0,\"process\":1,\"span\":@}]".to_owned(),
+        format!(
+            "\"exprs\":[{}]",
+            expr(&[
+                ("{\"design\":{\"value\":\"null\"}}", "null"),
+                ("{\"state\":0}", "null"),
+                ("\"hold\"", "@"),
+                (
+                    "{\"select\":{\"arms\":[{\"condition\":1,\"value\":2}],\"otherwise\":0}}",
+                    "null"
+                ),
+                (
+                    "{\"case\":{\"matching\":true,\"selector\":0,\"alternatives\":\
+                     [{\"choices\":[\"others\"],\"value\":1}]}}",
+                    "null"
+                ),
+                (
+                    "{\"update\":{\"base\":0,\"part\":[{\"index\":[1]},\
+                     {\"slice\":{\"static\":[3,\"downto\",0]}},{\"field\":1}],\"value\":2}}",
+                    "null"
+                ),
+            ])
+        ),
+        format!(
+            "\"items\":[{}]",
+            items(&[
+                ("{\"assign\":{\"data\":0}}", "\"run\"", "null"),
+                (
+                    "{\"register\":{\"asynchronous\":[{\"condition\":1,\"value\":2}],\"clocks\":\
+                     [{\"edge\":{\"clock\":0,\"direction\":\"rising\",\"from\":[2,6],\"to\":[3,7]},\
+                     \"data\":3,\"driven\":false,\"span\":@},\
+                     {\"edge\":{\"clock\":0,\"direction\":\"falling\",\"from\":[2,6],\"to\":[3,7]},\
+                     \"data\":3,\"driven\":true,\"span\":@}],\
+                     \"initial\":{\"value\":1,\"given\":true}}}",
+                    "{\"wait\":[0]}",
+                    "{\"after\":5,\"mechanism\":\"transport\"}"
+                ),
+                (
+                    "{\"latch\":{\"enable\":1,\"data\":2,\
+                     \"initial\":{\"value\":1,\"given\":false}}}",
+                    "\"run\"",
+                    "{\"after\":5,\"mechanism\":{\"inertial\":{\"reject\":2}}}"
+                ),
+                (
+                    "{\"tristate\":{\"enable\":1,\"data\":2,\"off\":\"high_impedance\"}}",
+                    "\"run\"",
+                    "null"
+                ),
+                (
+                    "{\"tristate\":{\"enable\":1,\"data\":2,\"off\":\"null\"}}",
+                    "\"run\"",
+                    "null"
+                ),
+            ])
+        ),
+        "\"signals\":[{\"signal\":{\"global\":1},\"sources\":[{\"item\":0},{\"process\":1},\
+         {\"instance\":{\"instance\":2,\"connection\":3}}]}]"
+            .into(),
+        "\"processes\":[{\"outcome\":{\"items\":[0,1,2,3,4]},\"assertions\":[@]},\
+         {\"outcome\":{\"refused\":0},\"assertions\":[]}]"
+            .into(),
+        format!("\"refusals\":[{}]", refusals.join(",")),
+        "\"pending\":[\"signals\"]}]}\n".into(),
+    ];
+    assert_eq!(tail, expected.join(","));
+
+    let text = dump::word(&report);
+    let tail = text.split_once("items 0, 1, 2, 3, 4\n").unwrap().1;
+    let (tail, at) = (tail.replace("state 0(2).1(3 downto 0) : type 0", "T"), "t.vhd:46..49");
+    let expected = "    item 0: assign T, start run, from @
+      data: null
+    item 1: register T, start wait on null, transport after 5 fs, from @
+      async state 0: hold
+      rising null from 2 6 to 3 7: expr 3
+      falling null from 2 6 to 3 7 driven by an item: expr 3
+      initial: 1, given
+    item 2: latch T, start run, reject 2 fs inertial after 5 fs, from @
+      enable: state 0
+      data: hold
+      initial: 1, default
+    item 3: tristate T, start run, from @
+      enable: state 0
+      data: hold
+      off: 'Z'
+    item 4: tristate T, start run, from @
+      enable: state 0
+      data: hold
+      off: null
+    left out: assertion at @
+";
+    assert_eq!(tail.split_once("  process ").unwrap().0, expected.replace('@', at));
+}

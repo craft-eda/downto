@@ -72,15 +72,7 @@ pub(crate) fn report(
         None => Design::default(),
     };
     crate::base::strict::apply(&mut diagnostics, project.strict(db));
-    diagnostics.sort_by(|(pa, a), (pb, b)| {
-        (pa, a.span.range.start, a.span.range.end, a.code, &a.message).cmp(&(
-            pb,
-            b.span.range.start,
-            b.span.range.end,
-            b.code,
-            &b.message,
-        ))
-    });
+    sort(&mut diagnostics);
     Ok(DesignReport {
         design,
         diagnostics,
@@ -126,6 +118,19 @@ fn design(
         top: Some(UnitId(units.len() as u32 - 1)),
         units,
     })
+}
+
+/// Put diagnostics in the order of a report: by place, then code and message.
+pub(crate) fn sort(diagnostics: &mut [(Arc<str>, Diagnostic)]) {
+    diagnostics.sort_by(|(pa, a), (pb, b)| {
+        (pa, a.span.range.start, a.span.range.end, a.code, &a.message).cmp(&(
+            pb,
+            b.span.range.start,
+            b.span.range.end,
+            b.code,
+            &b.message,
+        ))
+    });
 }
 
 /// A lowered unit with the unit of each of its [`ChildId`]s and its first

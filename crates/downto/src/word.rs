@@ -1,0 +1,129 @@
+//! The word stage: what each signal of an elaborated design is assigned from
+//! which others, and where a value is stored (WS-1 to WS-15, decision 0067).
+//!
+//! [`Session::word`](crate::api::Session::word) returns a [`WordReport`],
+//! whose data the `model` module describes; [`crate::dump::word`] and
+//! [`crate::dump::word_json`] print it. The stage turns the processes of the
+//! design into items, each with a defining process of the same behaviour in
+//! every simulation cycle, and refuses with a reason each process for which
+//! it has none (WS-2, WS-12).
+//!
+//! It reads the design alone. This version lowers concurrent signal
+//! assignments that assign their target on every path.
+mod activity;
+mod expr;
+mod lower;
+mod model;
+mod names;
+
+pub use model::*;
+pub(crate) use names::shown;
+
+use crate::base::{Diagnostic, FastSet, Severity};
+use crate::db::{Db, Project};
+use crate::design::{Design, DesignReport, DesignUnit, SourceSpan};
+use crate::elab::ElabRequest;
+use activity::Observed;
+use std::sync::Arc;
+
+/// The name of the format the dumps begin with.
+pub const FORMAT: &str = "downto-word";
+
+/// The version of the format. It grows by the rules of the format of the
+/// design (DS-1).
+pub const VERSION: u32 = 1;
+
+/// Limits of the stage (WS-15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WordLimits {
+    /// The most steps that the execution of one process takes. A step is a
+    /// statement executed or a value joined, once for each choice where a
+    /// case statement chooses it.
+    pub max_steps: u64,
+}
+
+impl Default for WordLimits {
+    fn default() -> Self {
+        Self {
+            max_steps: 1_048_576,
+        }
+    }
+}
+
+/// Elaborate the hierarchy `req` names and lower its processes. An error is a
+/// usage error, as for [`crate::elab::report`].
+pub(crate) fn report(
+    db: &dyn Db,
+    project: Project,
+    req: &ElabRequest,
+    limits: WordLimits,
+) -> Result<WordReport, String> {
+    let DesignReport {
+        design,
+        mut diagnostics,
+    } = crate::design::report(db, project, req)?;
+    let units = units(&design, limits);
+    diagnostics.extend(warnings(&design, &units));
+    crate::design::sort(&mut diagnostics);
+    Ok(WordReport {
+        design,
+        units,
+        diagnostics,
+    })
+}
+
+/// The words of each unit of `design`.
+fn units(design: &Design, limits: WordLimits) -> Vec<WordUnit> {
+    let observed = Observed::new(design);
+    let units = design.units.iter().enumerate();
+    units
+        .map(|(i, d)| lower::unit(d, i, &observed, limits.max_steps))
+        .collect()
+}
+
+/// A warning for each refusal, once for those of several units that are the
+/// same.
+fn warnings(design: &Design, units: &[WordUnit]) -> Vec<(Arc<str>, Diagnostic)> {
+    let mut seen: FastSet<(SourceSpan, String)> = FastSet::default();
+    let mut out = Vec::new();
+    for (d, w) in design.units.iter().zip(units) {
+        for r in &w.refusals {
+            let at = d.span(r.span);
+            let message = format!("{} (in {})", refused(d, r), d.name());
+            if !seen.insert((at, message.clone())) {
+                continue;
+            }
+            let span = |s: SourceSpan| crate::Span {
+                source: design.files[s.file as usize].id,
+                range: s.start..s.end,
+            };
+            let mut warning = Diagnostic::error(r.reason.code(), span(at), message);
+            warning.severity = Severity::Warning;
+            if let Some(u) = r.unknown {
+                let e = &d.explanations[u.index()];
+                let note = format!("{}: {}", e.code, e.message);
+                warning.related.push((span(e.span), note));
+            }
+            out.push((design.files[at.file as usize].path.clone(), warning));
+        }
+    }
+    out
+}
+
+/// What is refused and why, in words.
+fn refused(d: &DesignUnit, r: &Refusal) -> String {
+    let unit = &d.unit;
+    let what = match r.of {
+        Refused::Process(p) => match (&unit.processes[p.index()].label, r.drivers.as_slice()) {
+            (Some(l), _) => format!("process {l} has no items"),
+            (None, []) => "the process has no items".to_owned(),
+            (None, [t]) => format!("the driver of {} has no item", shown(unit, t.of, &t.part)),
+            (None, [t, ..]) => format!(
+                "the drivers of {} and other signals have no items",
+                shown(unit, t.of, &t.part)
+            ),
+        },
+        Refused::Signal(s) => format!("signal {} is refused", shown(unit, s, &[])),
+    };
+    format!("{what}: {}", r.message)
+}

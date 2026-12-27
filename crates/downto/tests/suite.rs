@@ -66,6 +66,7 @@ modules!(
     syntax = "syntax.rs",
     types = "types.rs",
     typing = "typing.rs",
+    word = "word.rs",
     work = "work.rs",
 );
 

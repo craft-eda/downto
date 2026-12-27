@@ -2,7 +2,7 @@
 //! with the diagnostics of elaboration, the JSON is canonical, the dumps do
 //! not depend on the order of the files, and a unit is shared across edits
 //! that only move text.
-use downto::api::{ArchDefault, DesignReport, ElabRequest, Session};
+use downto::api::{ArchDefault, DesignReport, ElabRequest, Session, WordLimits};
 use downto::design::{Attributed, Body, Call, Callee, ParameterClass, Scope, Subprogram, SubprogramKind, 
     BaseType, Binding, BlackBoxGenericKind, Bounds, Choice, Delay, Design, DesignUnit,
     DynamicRange, ExprId, ExprKind, Generic, GenericKind, GlobalOrigin, IndexRange, Init, Known,
@@ -1175,6 +1175,12 @@ fn corpus_tops_have_designs() {
                 problems.push(format!("{name}: {text}"));
             }
             check_report(&report, design.files.iter().map(|f| f.text.as_str()));
+            let words = s.word(&req, WordLimits::default()).unwrap();
+            crate::word::check_report(&words);
+            let json = dump::word_json(&words);
+            if reserialised(&json) != json {
+                problems.push(format!("{name}: the JSON of the words is not canonical"));
+            }
             let shown: HashSet<String> = facts(&report.design).into_iter().collect();
             let seen: HashSet<String> = dump::elab_facts(&elab)
                 .lines()
