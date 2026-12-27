@@ -946,6 +946,19 @@ impl Session {
     }
 }
 
+pub use crate::word::{WordLimits, WordReport};
+
+impl Session {
+    /// Elaborate the design under the root `req` names, as
+    /// [`Session::design`] does, and turn its processes into items: see
+    /// [`crate::word`]. The diagnostics are those of [`Session::design`] and
+    /// one warning (DT0700 to DT0718) for each process that has no items. An
+    /// error is a usage error.
+    pub fn word(&self, req: &ElabRequest, limits: WordLimits) -> Result<WordReport, String> {
+        crate::word::report(&self.db, self.project, req, limits)
+    }
+}
+
 pub use crate::nav::{Marks, Occurrence, Symbol, SymbolKind, Target, TypingChoice};
 
 impl Session {

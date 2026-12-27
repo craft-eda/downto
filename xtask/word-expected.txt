@@ -1,0 +1,442 @@
+# cargo xtask word: the processes of each corpus top by what the word stage makes of them (WS-12).
+# DESIGN N lowered L [REASON COUNT]...
+# total tops T complete C lowered L [REASON COUNT]..., where a complete top has no refusal
+lfsr 1 lowered 3 unknown 3
+lfsr 2 lowered 3 unknown 3
+lfsr 3 lowered 2 unknown 2
+fir_fixed 1 lowered 2 unknown 15
+fir_fixed 2 lowered 2 unknown 35
+fir_fixed 3 lowered 1 unknown 9
+cordic 1 lowered 4 unknown 16
+cordic 2 lowered 4 unknown 24
+cordic 3 lowered 3 unknown 12
+crc_gen 1 lowered 60 unknown 9
+crc_gen 2 lowered 93 unknown 18
+crc_gen 3 lowered 93 unknown 16
+crc_gen 4 lowered 61 unknown 11
+hamming_ecc 1 lowered 2 unknown 9
+hamming_ecc 2 lowered 2 unknown 8
+hamming_ecc 3 lowered 2 unknown 11
+hamming_ecc 4 lowered 1 unknown 7
+tree_adder 1 lowered 6 unknown 1
+tree_adder 2 lowered 1 unknown 1
+tree_adder 3 lowered 4 unknown 1
+tree_adder 4 lowered 17 unknown 1
+pipelined_mult 1 lowered 5 unknown 5
+pipelined_mult 2 lowered 5 unknown 4
+pipelined_mult 3 lowered 5 unknown 9
+pipelined_mult 4 lowered 4 unknown 4
+sine_rom 1 lowered 2 unknown 4
+sine_rom 2 lowered 2 unknown 4
+sine_rom 3 lowered 1 unknown 5
+sine_rom 4 lowered 1 unknown 3
+units_and_reals 1 lowered 2 unknown 16
+units_and_reals 2 lowered 2 unknown 16
+units_and_reals 3 lowered 1 unknown 2
+divider 1 lowered 4 unknown 3
+divider 2 lowered 4 unknown 3
+divider 3 lowered 4 unknown 3
+divider 4 lowered 3 unknown 1
+prio_encoder 1 lowered 35 unknown 5
+prio_encoder 2 lowered 19 unknown 5
+prio_encoder 3 lowered 259 unknown 5
+prio_encoder 4 lowered 1 unknown 2
+prio_encoder 5 lowered 1 unknown 2
+gray_counter 1 lowered 2 unknown 5
+gray_counter 2 lowered 2 unknown 5
+gray_counter 3 lowered 2 unknown 5
+gray_counter 4 lowered 0 unknown 2
+uart 1 lowered 4 unknown 4
+uart 2 lowered 4 unknown 4
+uart 3 lowered 2 unknown 1
+fifo_sync 1 lowered 30 unknown 13
+fifo_sync 2 lowered 30 unknown 13
+fifo_sync 3 lowered 10 unknown 2
+fifo_async 1 lowered 9 unknown 7
+fifo_async 2 lowered 9 unknown 7
+fifo_async 3 lowered 5 unknown 5
+axi_lite_regs 1 lowered 4 unknown 3
+axi_lite_regs 2 lowered 3 unknown 1
+axis_width_conv 1 lowered 18 unknown 8
+axis_width_conv 2 lowered 18 unknown 8
+axis_width_conv 3 lowered 9 unknown 5
+axis_width_conv 4 lowered 14 unknown 3
+axis_width_conv 5 lowered 14 unknown 3
+axis_width_conv 6 lowered 5 unknown 1
+arbiter 1 lowered 5 unknown 9
+arbiter 2 lowered 5 unknown 9
+arbiter 3 lowered 2 unknown 2
+spi_master 1 lowered 7 unknown 7
+spi_master 2 lowered 6 unknown 8
+spi_master 3 lowered 7 unknown 7
+spi_master 4 lowered 7 unknown 7
+spi_master 5 lowered 6 unknown 8
+spi_master 6 lowered 10 unknown 5
+dp_ram 1 lowered 0 unknown 7 activity 1
+dp_ram 2 lowered 0 unknown 7 activity 1
+scoreboard_tb 1 lowered 0 unknown 6 activity 1
+scoreboard_tb 2 lowered 0 unknown 6 activity 1
+scoreboard_tb 3 lowered 1 unknown 2
+packet_parser 1 lowered 0 unknown 3
+packet_parser 2 lowered 0 unknown 1
+cache_dm 1 lowered 2 unknown 5
+cache_dm 2 lowered 2 unknown 5
+cache_dm 3 lowered 0 unknown 3
+risc_cpu 1 lowered 17 unknown 12
+risc_cpu 2 lowered 17 unknown 12
+risc_cpu 3 lowered 17 unknown 12
+risc_cpu 4 lowered 13 unknown 10
+stack_machine 1 lowered 1 unknown 3
+stack_machine 2 lowered 1 unknown 3
+stack_machine 3 lowered 0 unknown 1
+config_zoo 1 lowered 13 unknown 8 activity 17
+config_zoo 2 lowered 0 unknown 9 activity 8
+config_zoo 3 lowered 17 unknown 7 activity 11
+config_zoo 4 lowered 1 unknown 6 activity 10
+generate_zoo 1 lowered 88 unknown 6
+generate_zoo 2 lowered 51 unknown 6
+generate_zoo 3 lowered 11
+generate_zoo 4 lowered 3 unknown 4
+guarded_blocks 1 lowered 4 unknown 12
+guarded_blocks 2 lowered 4 unknown 21
+guarded_blocks 3 lowered 3 unknown 5
+resolved_bus 1 lowered 1 unknown 9
+resolved_bus 2 lowered 1 unknown 15
+resolved_bus 3 lowered 1 unknown 3
+external_names_tb 1 lowered 0 unknown 5 activity 2
+external_names_tb 2 lowered 0 unknown 5 activity 2
+external_names_tb 3 lowered 2 unknown 2
+context_lib 1 lowered 7 unknown 22
+context_lib 2 lowered 12 unknown 37
+context_lib 3 lowered 1 unknown 6
+traffic_fsm 1 lowered 0 unknown 10 activity 2
+traffic_fsm 2 lowered 0 unknown 10 activity 2
+traffic_fsm 3 lowered 0 unknown 8 activity 1
+bitonic_sorter 1 lowered 3 unknown 13 activity 3
+bitonic_sorter 2 lowered 3 unknown 15 activity 3
+bitonic_sorter 3 lowered 1 unknown 3 activity 3
+pwm_timer 1 lowered 9 unknown 8
+pwm_timer 2 lowered 9 unknown 8
+pwm_timer 3 lowered 3 unknown 5
+generic_pkgs 1 lowered 0 unknown 3
+generic_pkgs 2 lowered 0 unknown 3
+generic_pkgs 3 lowered 0 unknown 3
+generic_pkgs 4 lowered 0 unknown 1
+protected_mem_model 1 lowered 0 unknown 7
+protected_mem_model 2 lowered 0 unknown 11
+protected_mem_model 3 lowered 0 unknown 3
+textio_report 1 lowered 5 unknown 3
+textio_report 2 lowered 5 unknown 3
+textio_report 3 lowered 4 unknown 2
+type_zoo 1 lowered 10 unknown 12
+type_zoo 2 lowered 10 unknown 12
+type_zoo 3 lowered 12 unknown 3
+aggregates_slices 1 lowered 1 unknown 4
+aggregates_slices 2 lowered 1 unknown 4
+aggregates_slices 3 lowered 1 unknown 2
+matching_decoder 1 lowered 3 unknown 8
+matching_decoder 2 lowered 3 unknown 8
+matching_decoder 3 lowered 3 unknown 4
+seq_assign_2008 1 lowered 0 unknown 8 postponed 2 activity 1
+seq_assign_2008 2 lowered 0 unknown 8 postponed 2 activity 1
+seq_assign_2008 3 lowered 0 unknown 6 postponed 2 activity 1
+attribute_zoo 1 lowered 0 unknown 14 attribute 1 activity 1
+attribute_zoo 2 lowered 0 unknown 14 attribute 1 activity 1
+attribute_zoo 3 lowered 0 unknown 2 activity 1
+lexical_zoo 1 lowered 2 unknown 7
+lexical_zoo 2 lowered 2 unknown 7
+lexical_zoo 3 lowered 2 unknown 4
+overloaded_ops 1 lowered 1 unknown 11
+overloaded_ops 2 lowered 1 unknown 11
+overloaded_ops 3 lowered 1 unknown 2
+bcd_display 1 lowered 0 unknown 14
+bcd_display 2 lowered 0 unknown 16
+bcd_display 3 lowered 0 unknown 7
+fft_twiddle 1 lowered 2 unknown 10 activity 1
+fft_twiddle 2 lowered 5 unknown 9 activity 3
+fft_twiddle 3 lowered 2 unknown 10 activity 3
+fft_twiddle 4 lowered 7 unknown 5
+float_mac 1 lowered 1 unknown 7
+float_mac 2 lowered 1 unknown 7
+float_mac 3 lowered 0 unknown 4
+float_mac 4 lowered 0 unknown 1
+bit_alu 1 lowered 1 unknown 5 activity 2
+bit_alu 2 lowered 1 unknown 5 activity 2
+bit_alu 3 lowered 2 unknown 2
+adc_logger 1 lowered 1 unknown 7
+adc_logger 2 lowered 1 unknown 7
+adc_logger 3 lowered 0 unknown 4
+filter_bank 1 lowered 13 unknown 17
+filter_bank 2 lowered 17 unknown 23
+filter_bank 3 lowered 2 unknown 5
+filter_bank 4 lowered 2 unknown 1
+job_sched 1 lowered 1 unknown 3
+job_sched 2 lowered 1 unknown 3
+job_sched 3 lowered 0 unknown 2
+sat_audio 1 lowered 0 unknown 6
+sat_audio 2 lowered 0 unknown 6
+local_pkg_stats 1 lowered 3 unknown 5
+local_pkg_stats 2 lowered 3 unknown 5
+local_pkg_stats 3 lowered 2 unknown 2
+crc_link 1 lowered 1 unknown 10
+crc_link 2 lowered 1 unknown 10
+crc_link 3 lowered 0 unknown 1
+framer_default 1 lowered 0 unknown 6 activity 3
+framer_default 2 lowered 0 unknown 6 activity 3
+power_meter 1 lowered 0 unknown 12 postponed 2 attribute 1 activity 2
+power_meter 2 lowered 0 unknown 12 postponed 2 attribute 1 activity 2
+power_meter 3 lowered 0 unknown 5 postponed 2 attribute 1 activity 2
+bus_matrix_guarded 1 lowered 21 unknown 19
+bus_matrix_guarded 2 lowered 21 unknown 16
+bus_matrix_guarded 3 lowered 17 unknown 16
+bus_matrix_guarded 4 lowered 13 unknown 15
+bus_matrix_guarded 5 lowered 13 unknown 14
+probe_harness 1 lowered 0 unknown 5 activity 3
+probe_harness 2 lowered 0 unknown 5 activity 3
+probe_harness 3 lowered 0 unknown 3 activity 3
+credit_probe 1 lowered 0 unknown 4 activity 2
+credit_probe 2 lowered 0 unknown 4 activity 2
+irq_ctrl 1 lowered 5 unknown 8 postponed 1
+irq_ctrl 2 lowered 5 unknown 8 postponed 1
+irq_ctrl 3 lowered 5 unknown 6 postponed 1
+power_seq 1 lowered 0 unknown 5 activity 11
+power_seq 2 lowered 0 unknown 5 activity 7
+power_seq 3 lowered 0 unknown 3 activity 6
+perf_counters 1 lowered 0 unknown 6 activity 4
+perf_counters 2 lowered 0 unknown 4 activity 2
+perf_counters 3 lowered 0 unknown 5 activity 4
+perf_counters 4 lowered 0 unknown 3 activity 4
+perf_counters 5 lowered 0 unknown 9 activity 9
+sensor_frontend 1 lowered 0 unknown 15 activity 8
+sensor_frontend 2 lowered 0 unknown 9 activity 4
+sensor_frontend 3 lowered 0 unknown 13 activity 8
+backplane_arb 1 lowered 0 unknown 31 postponed 1 attribute 1 activity 17
+backplane_arb 2 lowered 0 unknown 13 postponed 1 attribute 1 activity 15
+backplane_arb 3 lowered 0 unknown 56 postponed 1 attribute 1 activity 14
+xbar_cfgs 1 lowered 0 unknown 24
+xbar_cfgs 2 lowered 0 unknown 28
+xbar_cfgs 3 lowered 0 unknown 18
+xbar_cfgs 4 lowered 0 unknown 17 activity 6
+xbar_cfgs 5 lowered 0 unknown 8 activity 3
+xbar_cfgs 6 lowered 0 unknown 19 activity 3
+soc_config 1 lowered 4 unknown 18 activity 4
+soc_config 2 lowered 4 unknown 17 activity 3
+soc_config 3 lowered 4 unknown 10 activity 3
+soc_config 4 lowered 0 unknown 6
+soc_config 5 lowered 0 unknown 6
+line_coder 1 lowered 1 unknown 3
+line_coder 2 lowered 1 unknown 3
+line_coder 3 lowered 1 unknown 2
+timing_groups 1 lowered 0 unknown 8 postponed 1 attribute 2 activity 3
+timing_groups 2 lowered 0 unknown 10 postponed 1 attribute 2 activity 3
+timing_groups 3 lowered 0 unknown 6 postponed 1 attribute 2 activity 2
+cdc_constraints 1 lowered 3 unknown 3
+cdc_constraints 2 lowered 3 unknown 3
+cdc_constraints 3 lowered 1 unknown 2
+barrel_ctx 1 lowered 2 unknown 9
+barrel_ctx 2 lowered 2 unknown 8
+barrel_ctx 3 lowered 2 unknown 9
+irq_wired 1 lowered 6 unknown 18 postponed 1
+irq_wired 2 lowered 6 unknown 24 postponed 1
+irq_wired 3 lowered 5 unknown 7 postponed 1
+trace_recorder 1 lowered 0 unknown 3 activity 1
+trace_recorder 2 lowered 0 unknown 3 activity 1
+trace_recorder 3 lowered 0 unknown 2
+dma_chain 1 lowered 1 unknown 7
+dma_chain 2 lowered 1 unknown 7
+dma_chain 3 lowered 1 unknown 5
+beamformer 1 lowered 0 unknown 7
+beamformer 2 lowered 0 unknown 7
+beamformer 3 lowered 0 unknown 7
+mac_cluster 1 lowered 2 unknown 8
+mac_cluster 2 lowered 2 unknown 8
+mac_cluster 3 lowered 1 unknown 2
+cic_decimator 1 lowered 2 unknown 7
+cic_decimator 2 lowered 2 unknown 7
+cic_decimator 3 lowered 2 unknown 7
+cic_decimator 4 lowered 0 unknown 2
+cic_decimator 5 lowered 1 unknown 3
+cordic_atan 1 lowered 3 unknown 18
+cordic_atan 2 lowered 3 unknown 22
+cordic_atan 3 lowered 3 unknown 23
+fir_polyphase 1 lowered 0 unknown 4
+fir_polyphase 2 lowered 0 unknown 4
+fir_polyphase 3 lowered 0 unknown 4
+fir_polyphase 4 lowered 0 unknown 1
+iir_biquad 1 lowered 4 unknown 6
+iir_biquad 2 lowered 4 unknown 6
+iir_biquad 3 lowered 4 unknown 1
+nco_dds 1 lowered 0 unknown 8
+nco_dds 2 lowered 0 unknown 8
+nco_dds 3 lowered 0 unknown 4
+fixed_filter 1 lowered 0 unknown 10
+fixed_filter 2 lowered 0 unknown 10
+fixed_filter 3 lowered 0 unknown 2
+fixed_filter 4 lowered 0 unknown 2
+float_norm 1 lowered 1 unknown 8
+float_norm 2 lowered 1 unknown 8
+float_norm 3 lowered 0 unknown 2
+float_norm 4 lowered 1 unknown 1
+booth_multiplier 1 lowered 12 unknown 5
+booth_multiplier 2 lowered 12 unknown 5
+booth_multiplier 3 lowered 27 unknown 5
+booth_multiplier 4 lowered 1 unknown 1
+booth_multiplier 5 lowered 38 unknown 1
+sqrt_restoring 1 lowered 5 unknown 19
+sqrt_restoring 2 lowered 5 unknown 23
+sqrt_restoring 3 lowered 5 unknown 10
+sqrt_restoring 4 lowered 4 unknown 33
+sqrt_restoring 5 lowered 1 unknown 1
+goertzel 1 lowered 2 unknown 13
+goertzel 2 lowered 2 unknown 13
+goertzel 3 lowered 2 unknown 10
+queue_generic 1 lowered 3 unknown 5 delay 1 activity 8
+queue_generic 2 lowered 3 unknown 5 delay 1 activity 8
+queue_generic 3 lowered 10 unknown 2
+sb_protected 1 lowered 2 unknown 6 activity 6
+sb_protected 2 lowered 2 unknown 6 activity 6
+sb_protected 3 lowered 8 unknown 2
+rand_stimulus 1 lowered 0 unknown 3
+rand_stimulus 2 lowered 0 unknown 3
+rand_stimulus 3 lowered 0 unknown 1
+textio_vectors 1 lowered 1 unknown 2
+textio_vectors 2 lowered 1 unknown 2
+textio_vectors 3 lowered 0 unknown 1
+list_sorter 1 lowered 0 unknown 3 activity 5
+list_sorter 2 lowered 0 unknown 3 activity 5
+list_sorter 3 lowered 5 unknown 1
+resolved_records 1 lowered 7 unknown 14
+resolved_records 2 lowered 6 unknown 18
+resolved_records 3 lowered 11 unknown 26
+phys_units 1 lowered 1 unknown 7
+phys_units 2 lowered 1 unknown 7
+phys_units 3 lowered 1 unknown 2
+phys_units 4 lowered 0 unknown 1
+assoc_zoo 1 lowered 1 unknown 7 activity 11
+assoc_zoo 2 lowered 1 unknown 7 activity 11
+assoc_zoo 3 lowered 3 unknown 1
+wait_forms 1 lowered 4 unknown 8 attribute 1
+wait_forms 2 lowered 4 unknown 8 attribute 1
+wait_forms 3 lowered 4 unknown 5 attribute 1
+sig_attr_monitor 1 lowered 5 unknown 13 postponed 3 attribute 1
+sig_attr_monitor 2 lowered 5 unknown 13 postponed 3 attribute 1
+sig_attr_monitor 3 lowered 3 unknown 2
+i2c_master 1 lowered 3 unknown 7 postponed 1 delay 1
+i2c_master 2 lowered 3 unknown 7 postponed 1 delay 1
+i2c_master 3 lowered 1 unknown 4
+spi_slave 1 lowered 9 unknown 6
+spi_slave 2 lowered 9 unknown 6
+spi_slave 3 lowered 9 unknown 6
+spi_slave 4 lowered 9 unknown 6
+spi_slave 5 lowered 9 unknown 3
+axis_packet_fifo 1 lowered 1 unknown 6 activity 5
+axis_packet_fifo 2 lowered 1 unknown 6 activity 5
+axis_packet_fifo 3 lowered 1 unknown 6 activity 5
+axis_packet_fifo 4 lowered 5 unknown 3
+axil_interconnect 1 lowered 11 unknown 7 delay 1
+axil_interconnect 2 lowered 11 unknown 7 delay 1
+axil_interconnect 3 lowered 11 unknown 5
+axil_interconnect 4 lowered 1 unknown 2
+hdlc_framer 1 lowered 0 unknown 7 activity 6
+hdlc_framer 2 lowered 0 unknown 7 activity 6
+hdlc_framer 3 lowered 1 unknown 1
+manchester_codec 1 lowered 5 unknown 10
+manchester_codec 2 lowered 5 unknown 10
+manchester_codec 3 lowered 1 unknown 2
+ps2_receiver 1 lowered 7 unknown 6
+ps2_receiver 2 lowered 7 unknown 6
+ps2_receiver 3 lowered 0 unknown 1
+uart_autobaud 1 lowered 9 unknown 8
+uart_autobaud 2 lowered 9 unknown 8
+uart_autobaud 3 lowered 9 unknown 8
+uart_autobaud 4 lowered 8 unknown 5
+mdio_master 1 lowered 4 unknown 7 postponed 1
+mdio_master 2 lowered 4 unknown 7 postponed 1
+mdio_master 3 lowered 2 unknown 3
+jtag_tap 1 lowered 4 unknown 6
+jtag_tap 2 lowered 4 unknown 6
+jtag_tap 3 lowered 3 unknown 4
+accum_cpu 1 lowered 3 unknown 3 delay 1
+accum_cpu 2 lowered 3 unknown 3 delay 1
+accum_cpu 3 lowered 3 unknown 1
+rv_decoder 1 lowered 2 unknown 2 delay 1
+rv_decoder 2 lowered 0 unknown 3 delay 1
+rv_decoder 3 lowered 0 unknown 2
+cache_2way 1 lowered 1 unknown 4 delay 1
+cache_2way 2 lowered 1 unknown 4 delay 1
+cache_2way 3 lowered 1 unknown 2
+tlb_cam 1 lowered 0 unknown 4 delay 1
+tlb_cam 2 lowered 0 unknown 4 delay 1
+tlb_cam 3 lowered 0 unknown 3
+regfile_bypass 1 lowered 0 unknown 5
+regfile_bypass 2 lowered 0 unknown 6
+regfile_bypass 3 lowered 0 unknown 5
+regfile_bypass 4 lowered 0 unknown 1
+microcode_seq 1 lowered 2 unknown 2 delay 1
+microcode_seq 2 lowered 2 unknown 2 delay 1
+microcode_seq 3 lowered 2 unknown 1
+sparse_mem_model 1 lowered 0 unknown 2 delay 1
+sparse_mem_model 2 lowered 0 unknown 2 delay 1
+sparse_mem_model 3 lowered 0 unknown 1
+wishbone_ram 1 lowered 2 unknown 6 postponed 1 delay 1
+wishbone_ram 2 lowered 2 unknown 6 postponed 1 delay 1
+wishbone_ram 3 lowered 0 unknown 1
+wishbone_ram 4 lowered 1 unknown 2
+sdram_timing_model 1 lowered 2 unknown 4 delay 1
+sdram_timing_model 2 lowered 2 unknown 4 delay 1
+sdram_timing_model 3 lowered 2 unknown 2
+branch_predictor 1 lowered 5 unknown 7
+branch_predictor 2 lowered 5 unknown 7
+branch_predictor 3 lowered 5 unknown 6
+video_timing 1 lowered 5 unknown 8
+video_timing 2 lowered 5 unknown 8
+video_timing 3 lowered 5 unknown 8
+video_timing 4 lowered 5 unknown 8
+video_timing 5 lowered 5 unknown 6
+packet_classifier 1 lowered 6 unknown 6
+packet_classifier 2 lowered 6 unknown 6
+packet_classifier 3 lowered 6 unknown 2
+config_binding 1 lowered 213 unknown 7
+config_binding 2 lowered 318 unknown 7
+config_binding 3 lowered 2 unknown 5
+config_binding 4 lowered 451 unknown 2
+config_binding 5 lowered 5 unknown 3
+generate_nest 1 lowered 34 unknown 9
+generate_nest 2 lowered 30 unknown 3
+generate_nest 3 lowered 103 unknown 4
+generate_nest 4 lowered 14 unknown 4
+generate_nest 5 lowered 59 unknown 2
+guarded_regs 1 lowered 40 unknown 268
+guarded_regs 2 lowered 48 unknown 532
+guarded_regs 3 lowered 37 unknown 169
+guarded_regs 4 lowered 64 unknown 1058
+wrr_scheduler 1 lowered 1 unknown 4
+wrr_scheduler 2 lowered 1 unknown 4
+wrr_scheduler 3 lowered 1 unknown 4
+wrr_scheduler 4 lowered 1 unknown 2
+scrambler_bank 1 lowered 1 unknown 10
+scrambler_bank 2 lowered 1 unknown 14
+scrambler_bank 3 lowered 1 unknown 6
+scrambler_bank 4 lowered 0 unknown 8
+token_bucket 1 lowered 5 unknown 7
+token_bucket 2 lowered 5 unknown 7
+token_bucket 3 lowered 5 unknown 7
+token_bucket 4 lowered 5 unknown 4
+deep_aggregates 1 lowered 0 unknown 4
+deep_aggregates 2 lowered 0 unknown 4
+deep_aggregates 3 lowered 0 unknown 4
+deep_aggregates 4 lowered 0 unknown 4
+deep_aggregates 5 lowered 0 unknown 2
+lcd_seq_2008 1 lowered 1 unknown 5
+lcd_seq_2008 2 lowered 1 unknown 5
+lcd_seq_2008 3 lowered 1 unknown 5
+lcd_seq_2008 4 lowered 1 unknown 2
+onewire_master 1 lowered 3 unknown 6
+onewire_master 2 lowered 3 unknown 5
+onewire_master 3 lowered 3 unknown 6
+onewire_master 4 lowered 1 unknown 3
+seq_forms_2008 1 lowered 3 unknown 6
+seq_forms_2008 2 lowered 3 unknown 6
+seq_forms_2008 3 lowered 3 unknown 6
+seq_forms_2008 4 lowered 1 unknown 2
+total tops 438 complete 1 lowered 3557 unknown 5032 postponed 36 attribute 19 delay 22 activity 342

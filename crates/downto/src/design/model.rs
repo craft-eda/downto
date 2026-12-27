@@ -123,6 +123,13 @@ impl DesignUnit {
     pub fn span(&self, id: SpanId) -> SourceSpan {
         self.spans[id.index()]
     }
+
+    /// The library, entity and architecture of the unit, as in
+    /// `work.top(rtl)`.
+    pub fn name(&self) -> String {
+        let u = &self.unit;
+        format!("{}.{}({})", u.library, u.entity, u.architecture)
+    }
 }
 
 /// The diagnostic that says why something is not known. The report the

@@ -1938,7 +1938,10 @@ impl Engine<'_> {
             DeclData::AttributeSpec { signatures, .. } => signatures.clone(),
             _ => Vec::new(),
         };
+        // How many entities the designators before each one gave.
+        let mut before = Vec::with_capacity(list.len());
         for (i, (designator, _)) in list.iter().enumerate() {
+            before.push(out.len());
             let Some(designator) = designator else {
                 continue;
             };
@@ -2164,6 +2167,15 @@ impl Engine<'_> {
                     if self.def_class(&def).is_none_or(|c| c == class) {
                         out.push(def);
                     }
+                }
+            }
+        }
+        if let Def::Decl(attribute) = attribute {
+            let after = before.iter().skip(1).copied().chain([out.len()]);
+            for ((designator, _), (from, to)) in list.iter().zip(before.iter().zip(after)) {
+                if let (Some(n), true) = (designator, *from == to) {
+                    let left_out = (attribute.clone(), class, n.clone());
+                    self.out.undecorated.push(left_out);
                 }
             }
         }
