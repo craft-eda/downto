@@ -26,8 +26,10 @@ pub(super) enum Reader {
     Known,
     /// By an attribute of a signal the design does not know.
     Attribute,
-    /// By an architecture or subprogram with the attribute FOREIGN.
+    /// By an architecture with the attribute FOREIGN.
     Foreign,
+    /// By a subprogram with that attribute ([`Observed::subprogram`]).
+    Subprogram,
     /// By a PSL verification unit, which the design does not have.
     Verification,
     /// By something the design does not know.
@@ -39,12 +41,13 @@ pub(super) enum Reader {
 pub(super) struct Observed {
     /// Those that a name observes.
     known: Reached,
-    /// Those that a subprogram outside VHDL is given.
-    given: Reached,
     /// Those that something unknown can observe.
     possible: Reached,
     /// How any signal can be observed, if one can.
     any: Option<Reader>,
+    /// The name of a subprogram outside VHDL that can observe signals, if a
+    /// source has one.
+    pub subprogram: Option<String>,
     /// Whether something unknown can name the signals of packages.
     packages: bool,
 }
@@ -340,8 +343,6 @@ fn is_blind(d: &DesignUnit) -> bool {
 struct Seeds {
     /// Those that attributes name.
     known: Vec<Vec<Root>>,
-    /// Those that subprograms outside VHDL are given.
-    given: Vec<Vec<Root>>,
     /// Those that something unknown can.
     possible: Vec<Vec<Root>>,
     any: Option<Reader>,
@@ -349,10 +350,9 @@ struct Seeds {
     blind: bool,
 }
 
-fn seeds(design: &Design, sources: Sources) -> Seeds {
+fn seeds(design: &Design, sources: &Sources) -> Seeds {
     let mut s = Seeds {
         known: Vec::with_capacity(design.units.len()),
-        given: Vec::with_capacity(design.units.len()),
         possible: vec![Vec::new(); design.units.len()],
         any: None,
         blind: false,
@@ -383,21 +383,6 @@ fn seeds(design: &Design, sources: Sources) -> Seeds {
             s.any = Some(Reader::Attribute);
         }
         s.known.push(found);
-        // A pure function outside VHDL can do what it wants with a signal it is
-        // given, and with no other (LRM 4.2.1, 20.4.2).
-        let mut given = Vec::new();
-        for s in &unit.subprograms {
-            if let Body::Foreign(_) = s.body {
-                let signals = s.parameters.iter();
-                let signals = signals.filter(|p| p.class == ParameterClass::Signal);
-                given.extend(signals.map(|p| Root::Object(p.object)));
-            }
-        }
-        parameters(unit, &mut given);
-        if given.contains(&Root::Unknown) {
-            s.any = s.any.or(Some(Reader::Foreign));
-        }
-        s.given.push(given);
         if is_blind(d) {
             s.blind = true;
             // A subprogram or package that a generic denotes can be of a design
@@ -441,15 +426,21 @@ fn seeds(design: &Design, sources: Sources) -> Seeds {
     }
     // What runs in place of such an architecture can access all of the design
     // (LRM 20.5). One that is only below another is not elaborated, but then
-    // that one is. No rule limits a procedure or an impure function outside
-    // VHDL to its parameters: it can register a callback for any signal (LRM
-    // 4.2.1, 20.4.2, 21.1, 21.3.2.5).
-    if sources.called || design.units.iter().any(|d| is_foreign(&d.unit)) {
+    // that one is.
+    if design.units.iter().any(|d| is_foreign(&d.unit)) {
         s.any = Some(Reader::Foreign);
+    }
+    // No rule limits a procedure or an impure function outside VHDL to its
+    // parameters: it can register a callback for any signal (LRM 4.2.1, 20.4.2,
+    // 21.1, 21.3.2.5), as a pure one can for a signal it is given. The design
+    // does not show every call that elaboration makes, so one in the sources is
+    // enough.
+    if sources.subprogram.is_some() {
+        s.any = Some(Reader::Subprogram);
     }
     // Something unknown can hold one of these too. An external name reaches
     // every signal as well (LRM 8.7).
-    if s.any.is_none() && s.blind && (sources.external || sources.foreign) {
+    if s.any.is_none() && s.blind && (sources.external || sources.architecture) {
         s.any = Some(Reader::Unknown);
     }
     // A verification unit names the signals of the design entity it is bound to,
@@ -669,21 +660,20 @@ impl Observed {
     /// Find the observed signals of `design`. A signal is observed with every
     /// signal of its net, and in a unit if it is in one instance of it.
     pub fn new(design: &Design, sources: Sources) -> Self {
-        let seeds = seeds(design, sources);
+        let seeds = seeds(design, &sources);
         let mut observed = Self {
             known: Reached::default(),
-            given: Reached::default(),
             possible: Reached::default(),
             any: seeds.any,
+            subprogram: sources.subprogram,
             packages: seeds.blind,
         };
         let some = |list: &[Vec<Root>]| list.iter().any(|l| !l.is_empty());
-        if seeds.any.is_some() || !(some(&seeds.known) || some(&seeds.given) || seeds.blind) {
+        if seeds.any.is_some() || !(some(&seeds.known) || seeds.blind) {
             return observed;
         }
         let mut nets = Nets::new(design);
         observed.known = nets.reached(design, &seeds.known, false);
-        observed.given = nets.reached(design, &seeds.given, false);
         observed.possible = nets.reached(design, &seeds.possible, seeds.blind);
         observed
     }
@@ -691,7 +681,6 @@ impl Observed {
     fn reader(&self, of: impl Fn(&Reached) -> bool, possible: bool) -> Option<Reader> {
         let by = [
             (of(&self.known), Reader::Known),
-            (of(&self.given), Reader::Foreign),
             (possible || of(&self.possible), Reader::Unknown),
         ];
         let found = || by.into_iter().find(|b| b.0).map(|b| b.1);

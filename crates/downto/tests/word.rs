@@ -1758,14 +1758,18 @@ fn a_missing_part_of_the_hierarchy_observes_what_it_can_hold() {
 
 /// What a design that is complete can hold that turns the activity of `s`, or
 /// that of every signal, into a value: a conversion function that is evaluated
-/// again with the net (LRM 14.7.3.3, 14.7.3.4), and what is outside VHDL and no
-/// pure function, called or evaluated while the design is elaborated (LRM 4.2.1,
+/// again with the net (LRM 14.7.3.3, 14.7.3.4). A procedure or impure function
+/// outside VHDL does it where a source has one, called or not (LRM 4.2.1,
 /// 21.3.2.5).
 #[test]
 fn what_runs_with_a_net_or_outside_vhdl_observes() {
     let probe = "impure function probe return integer;\n\
                  attribute foreign of probe : function is \"lib probe\";\n";
     let look = "procedure look;\nattribute foreign of look : procedure is \"lib look\";\n";
+    let watch = "function watch(signal x : in bit) return integer;\n\
+                 attribute foreign of watch : function is \"lib watch\";\n";
+    let probe_body = &format!("{probe}impure function probe return integer is begin return 0; end;\n");
+    let look_body = &format!("{look}procedure look is begin end;\n");
     let steady = "function steady(x : bit) return bit;\n\
                   attribute foreign of steady : function is \"lib steady\";\n";
     let odd = "impure function odd(x : bit) return bit is begin return x xor b; end;\n\
@@ -1793,31 +1797,51 @@ fn what_runs_with_a_net_or_outside_vhdl_observes() {
         ("", "", odd, "u : component cell port map (p => odd(s));", "s"),
         (steady, "", "", "u : entity work.sub port map (p => work.p.steady(s), q => open);", ""),
         (steady, "", grid, unknown, "?"),
-        // A subprogram outside VHDL, called or not.
-        (probe, "", "", "", ""),
-        (look, "", "", "", ""),
+        // A procedure or impure function outside VHDL, whatever the design does
+        // with it: nothing, call it, or call it while something is elaborated.
+        (probe, "", "", "", "st"),
+        (look, "", "", "", "st"),
+        ("", probe_body, "", "", "st"),
+        ("", "", probe_body, "", "st"),
+        ("", "", look_body, "", "st"),
+        ("", "", "", &format!("process (b) {probe_body}begin end process;"), "st"),
+        ("", "", &format!("procedure outer is {look_body}begin end;\n"), "", "st"),
+        (probe, "", grid, unknown, "st"),
         (probe, "", "", "process (b) begin z <= bit'val(work.p.probe); end process;", "st"),
         (look, "", "", "process (b) begin work.p.look; end process;", "st"),
         (look, "", "", "work.p.look;", "st"),
-        (probe, "", grid, unknown, "st"),
-        (look, "", grid, unknown, "st"),
-        // One with a body in VHDL too, which evaluation runs, counts as called.
-        (&format!("{probe}{wrap}"), wrapped, "", "", "st"),
-        (&format!("{probe}{wrap}"), wrapped, "", "process (b) begin z <= bit'val(work.p.wrap); end process;", "st"),
-        // Through one with a body.
         (probe, "", "impure function wrap return integer is begin return work.p.probe; end;\n", "process (b) begin z <= bit'val(wrap); end process;", "st"),
-        (probe, "", "impure function wrap return integer is begin return work.p.probe; end;\n", "", ""),
         (probe, "", "alias q is work.p.probe [return integer];\n", "process (b) begin z <= bit'val(q); end process;", "st"),
-        (look, "", "procedure wrap is begin work.p.look; end;\n", "wrap;", "st"),
-        (look, "", "function pure_one(x : bit) return bit is begin return x; end;\nconstant c : bit := pure_one('1');\n", "", ""),
-        // While the design is elaborated.
         (probe, "", "constant c : integer := work.p.probe;\n", "", "st"),
         (probe, "", "type wide is array (0 to work.p.probe) of bit;\n", "", "st"),
-        (probe, "", "subtype part is integer range 0 to work.p.probe;\n", "", "st"),
+        (probe, "", "", "process (b) variable x : bit_vector(0 to work.p.probe); begin end process;", "st"),
+        (probe, "", "", "process (b) variable x : integer range 0 to work.p.probe; begin end process;", "st"),
         (probe, "", "", "process (b) subtype part is integer range 0 to work.p.probe; begin end process;", "st"),
-        (probe, "", "", "process (b) variable v : integer := work.p.probe; begin end process;", "st"),
-        (&format!("{probe}{wrap}"), &format!("{wrapped}constant c : integer := wrap;\n"), "", "", "st"),
-        (&format!("{probe}{wrap}constant c : integer;\n"), &format!("{wrapped}constant c : integer := wrap;\n"), "", "", "st"),
+        (probe, "", "", "process (b) package i is new work.sized generic map (work.p.probe); begin end process;", "st"),
+        (probe, "", "", "process (b) attribute size : integer; variable x : bit; attribute size of x : variable is work.p.probe; begin end process;", "st"),
+        (probe, "", "", "process (b) impure function wrap return integer is begin return work.p.probe; end; variable x : bit_vector(0 to wrap); begin end process;", "st"),
+        (probe, "", "", "k : block generic (n : integer); generic map (n => work.p.probe); begin end block;", "st"),
+        (probe, "", "", "u : entity work.counted generic map (work.p.probe);", "st"),
+        // One that has a body in VHDL too.
+        (&format!("{probe}{wrap}"), wrapped, "", "", "st"),
+        // Named by the other forms of an attribute specification.
+        ("procedure look;\nattribute foreign of all : procedure is \"lib look\";\n", "", "", "", "st"),
+        ("procedure look;\nattribute foreign of others : procedure is \"lib look\";\n", "", "", "", "st"),
+        ("procedure look;\nprocedure look(x : bit);\nattribute foreign of look [bit] : procedure is \"lib look\";\n", "", "", "", "st"),
+        ("procedure look;\nalias peek is look [];\nattribute foreign of peek : procedure is \"lib look\";\n", "", "", "", "st"),
+        ("impure function \"+\"(x : bit) return bit;\nattribute foreign of \"+\" : function is \"lib plus\";\n", "", "", "", "st"),
+        // An attribute of the user, and the subprograms of the bundled packages.
+        ("procedure look;\nattribute foreign : string;\nattribute foreign of look : procedure is \"lib look\";\n", "procedure look is begin end;\n", "", "", ""),
+        ("", "", "constant c : time := now;\n", "process (b) use std.textio.all; use std.env.all; variable l : line; variable r : time := resolution_limit; begin write(l, now); writeline(output, l); stop; end process;", ""),
+        // A pure function that takes a signal can do so with that one.
+        (watch, "", "", "process (b) variable v : bit_vector(0 to work.p.watch(s)); begin end process;", "st"),
+        (watch, "", "", "process (b) variable v : integer := work.p.watch(s); begin end process;", "st"),
+        (watch, "", "", "process (b) subtype part is integer range 0 to work.p.watch(s); begin end process;", "st"),
+        (watch, "", "", "process (b) package i is new work.sized generic map (work.p.watch(s)); begin end process;", "st"),
+        (watch, "", "", "process (b) variable v : integer; begin v := work.p.watch(s); end process;", "st"),
+        (watch, "", "", "k : block generic (n : integer); generic map (n => work.p.watch(s)); begin end block;", "st"),
+        (watch, "", "", "", "st"),
+        // Any other pure function has its result only.
         (steady, steady_body, "", "", ""),
     ];
     for (package, package_body, declarations, statements, observed) in &cases {
@@ -1827,7 +1851,10 @@ fn what_runs_with_a_net_or_outside_vhdl_observes() {
         };
         let package = format!("package p is\n{package}end;\n{body}");
         let text = format!(
-            "entity sub is port (p : in bit; q : out bit); end;\n\
+            "package sized is generic (n : integer); end;\n\
+             entity counted is generic (n : integer); end;\n\
+             architecture rtl of counted is begin end;\n\
+             entity sub is port (p : in bit; q : out bit); end;\n\
              architecture rtl of sub is begin end;\n\
              entity outer is port (p : in bit); end;\n\
              architecture rtl of outer is begin\n\

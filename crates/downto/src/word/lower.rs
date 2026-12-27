@@ -1121,6 +1121,15 @@ impl<'a> Lower<'a> {
                      21.3.2.5)",
                     shown()
                 ),
+                Reader::Subprogram => format!(
+                    "{}, which has the attribute FOREIGN, can read the activity of {} (LRM \
+                     20.4.2, 21.3.2.5)",
+                    self.observed
+                        .subprogram
+                        .as_deref()
+                        .unwrap_or("a subprogram"),
+                    shown()
+                ),
                 Reader::Verification => format!(
                     "a PSL verification unit can read the activity of {} (LRM 14.2)",
                     shown()
