@@ -1762,7 +1762,11 @@ impl<'a> Stat<'a> {
         }
         let (db, project) = (self.db, self.project);
         match prior {
-            Some(p) if !ty::unconstrained(p, &mut |k| ty::decl_type(db, project, k)) => {
+            Some(p)
+                if !ty::unconstrained(p, &mut Default::default(), &mut |k| {
+                    ty::decl_type(db, project, k)
+                }) =>
+            {
                 Static::None
             }
             _ => class,

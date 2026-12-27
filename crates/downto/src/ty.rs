@@ -58,6 +58,7 @@ pub use model::{
     Param, Profile, ResolutionInd, Signature, Subtype, Ty, TypeDef, TypeKind, Untyped, Visibility,
 };
 pub use narrow::{bind_report, narrowed, narrowed_query, unit_bind_report, unit_bind_report_query};
+pub(crate) use report::units_in_order;
 pub use report::{
     TypeMetrics, TypesReport, TypesUnit, decl_line, implicit_line, report, unit_diagnostics,
 };

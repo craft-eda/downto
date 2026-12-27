@@ -94,6 +94,12 @@ fn sort(list: &mut Vec<(Arc<str>, Diagnostic)>) {
 /// profile.
 pub fn report(db: &dyn Db, project: Project, bundled: bool, probe: &[Name]) -> TypesReport {
     let bind = super::narrow::bind_report(db, project, bundled);
+    for unit in units_in_order(db, project) {
+        let _ = arena_types(db, project, Arena::Unit(unit));
+        if resolve::unit_id(db, unit).is_some_and(|u| u.kind == UnitKind::PackageInstance) {
+            let _ = super::instance_types(db, project, resolve::Container::Unit(unit));
+        }
+    }
     let mut out = TypesReport {
         diagnostics: bind.diagnostics.clone(),
         bundled: bind.bundled.clone(),
@@ -181,6 +187,40 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool, probe: &[Name]) -> T
     out
 }
 
+/// The primary units of the host, each after those it names. A type or value
+/// can be made of a chain of others, each of another unit: typing and
+/// evaluation would nest once for each where the source has the units in the
+/// other order, and so would finding what an edit leaves valid. None
+/// where they are too few for that to matter.
+pub(crate) fn units_in_order(db: &dyn Db, project: Project) -> Vec<UnitSource> {
+    let mut units = Vec::new();
+    for &file in project.files(db).iter() {
+        if matches!(file.origin(db), Origin::Bundled(_)) {
+            continue;
+        }
+        let stubs = file_units(db, file);
+        let primary = stubs.units().iter().filter(|s| resolve::is_primary(s.kind));
+        units.extend(primary.map(|s| UnitSource { file, ast: s.ast }));
+    }
+    if units.len() <= resolve::CHAIN {
+        return Vec::new();
+    }
+    let at: FastMap<UnitSource, usize> = units.iter().enumerate().map(|(i, u)| (*u, i)).collect();
+    let edges: Vec<Vec<usize>> = units
+        .iter()
+        .map(|&u| {
+            let uses = &super::narrow::unit_bind_report(db, project, u).uses;
+            let needs = resolve::used_units(u, uses);
+            needs
+                .iter()
+                .filter_map(|(v, _)| at.get(v).copied())
+                .collect()
+        })
+        .collect();
+    let order = resolve::components(&edges).into_iter().flatten();
+    order.map(|i| units[i]).collect()
+}
+
 /// The unit's arena, then every body, nested bodies after their parent.
 fn arenas(db: &dyn Db, unit: UnitSource) -> Vec<Arena> {
     let mut out = vec![Arena::Unit(unit)];
@@ -205,6 +245,8 @@ struct Render<'a> {
     names: FastMap<DeclKey, (String, String)>,
     /// The base type of each type printed, in words.
     bases: FastMap<DeclKey, String>,
+    /// Which subtypes are unconstrained, of those asked about.
+    unconstrained: super::element::Unconstrained,
     metrics: TypeMetrics,
 }
 
@@ -224,6 +266,7 @@ impl<'a> Render<'a> {
             text: unit.file.text(db),
             names: FastMap::default(),
             bases: FastMap::default(),
+            unconstrained: Default::default(),
             metrics: TypeMetrics::default(),
         }
     }
@@ -329,7 +372,8 @@ impl<'a> Render<'a> {
             mark: Some(k.clone()),
             ..Subtype::of(t.clone())
         };
-        if !super::unconstrained(&named, &mut |k| super::decl_type(db, project, k)) {
+        let known = &mut self.unconstrained;
+        if !super::unconstrained(&named, known, &mut |k| super::decl_type(db, project, k)) {
             out.push_str("'base");
         }
         self.bases.insert(k.clone(), out.clone());
