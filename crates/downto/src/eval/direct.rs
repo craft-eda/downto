@@ -1605,8 +1605,8 @@ impl<'a> Ev<'a> {
             }
         }
         // An object can be the prefix of `'SUBTYPE` and `'ELEMENT` alone.
-        let named = self.names_subtype(at);
-        let object = matches!(chain.last(), Some(SubtypeOf::Object | SubtypeOf::Element)) && !named;
+        let object = matches!(chain.last(), Some(SubtypeOf::Object | SubtypeOf::Element))
+            && !self.names_subtype(at);
         // `'SUBTYPE` is of an object, which no other of them denotes (LRM
         // 16.2.2): typing reported it.
         let objects = chain.iter().filter(|of| **of == SubtypeOf::Object).count();
