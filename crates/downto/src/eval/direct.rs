@@ -1663,6 +1663,11 @@ impl<'a> Ev<'a> {
                 _ => break,
             };
         }
+        // Only an object has elements and slices (LRM 8.4, 8.5): those of a type
+        // are an error.
+        if !parts.is_empty() && self.names_subtype(at) {
+            return Err(Stop::NotStatic(Why::Typing));
+        }
         let mut s = self.whole_object(at)?;
         for x in parts.into_iter().rev() {
             s = match (self.expr(x), s) {
@@ -1675,6 +1680,10 @@ impl<'a> Ev<'a> {
                     Some(i) => r.fields[i].1.clone(),
                     None => return Err(Stop::NotStatic(Why::Typing)),
                 },
+                // Whether it is an element or a slice, only the error could tell.
+                (Expr::Apply { args, .. }, Sub::Array(_)) if self.names_untyped_subtype(&args) => {
+                    return Err(Stop::NotStatic(Why::Typing));
+                }
                 // A slice has a range of its own, which is not evaluated.
                 (Expr::Apply { args, .. }, Sub::Array(a)) if self.is_range(&args) => {
                     Sub::Array(Arc::new(ArraySub {
@@ -1756,6 +1765,34 @@ impl<'a> Ev<'a> {
             ),
             _ => self.names_subtype(*x),
         }
+    }
+
+    /// Whether the one argument of a name is that of a type or subtype with an
+    /// error, or of an alias with one, which may be of a type.
+    fn names_untyped_subtype(&mut self, args: &[Assoc]) -> bool {
+        let [
+            Assoc {
+                actual: Actual::Expr(x),
+                ..
+            },
+        ] = args
+        else {
+            return false;
+        };
+        self.decl_of(*x).is_some_and(|k| {
+            matches!(ty::decl_type(self.db, self.project, &k), DeclTy::Untyped(_))
+                && matches!(
+                    ty::decl_kind(self.db, &k),
+                    Some(
+                        DeclKind::Type(_)
+                            | DeclKind::Subtype
+                            | DeclKind::Alias {
+                                signature: false,
+                                ..
+                            }
+                    )
+                )
+        })
     }
 
     /// Whether the name `e` denotes a type or subtype, and not an object.
