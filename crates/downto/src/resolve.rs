@@ -79,7 +79,7 @@ pub use scope::{
 };
 pub(crate) use table::overloadable;
 pub use table::{Item, ItemDef, RTable, RegionSeg, Table, table_query};
-pub use through::header_package_query;
+pub use through::{header_package_query, mapped_package_query};
 pub use visible::{
     Imported, Visible, alias_index_query, alias_members_query, candidates_at, decl_kind_query,
     imported_query, providers_index_query, providers_query, resolve_name_at_query,
