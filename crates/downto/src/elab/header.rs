@@ -490,6 +490,7 @@ pub(super) fn elaborate(
     let table = crate::resolve::table_query(db, file, ast, key);
     let generics = interface(&tree, &table, region, ListKind::Generic);
     let ports = interface(&tree, &table, region, ListKind::Port);
+    ev.spend((generics.len() + ports.len()) as u64);
     let (gslots, pslots) = match &mut actuals {
         Actuals::Map {
             exprs,
@@ -547,7 +548,7 @@ pub(super) fn elaborate(
             // A generic package denotes the instance its actual names (LRM
             // 6.5.5, 14.3.3.5), whose declarations they may name too.
             if matches!(decl.kind, DeclKind::InterfacePackage { .. })
-                && let Some((p, types)) = package_actual(db, project, k, slot, &mut actuals)
+                && let Some((p, types)) = package_actual(db, project, k, slot, &mut actuals, ev)
             {
                 out_types.extend(types);
                 if let Some(p) = &p {
@@ -1088,9 +1089,10 @@ fn package_actual(
     k: &DeclKey,
     slot: &Slot,
     actuals: &mut Actuals<'_, '_>,
+    worker: &Ev<'_>,
 ) -> Option<(Option<PackageActual>, Names)> {
     let names = |site: &Container, scope: Option<&Arc<TypeScope>>, subs: &_| {
-        super::typed::package_names(db, project, k, site, scope, subs)
+        super::typed::package_names(db, project, k, site, scope, subs, worker)
     };
     match (slot, actuals) {
         (Slot::Whole(x), Actuals::Map { ev, res, scope, .. }) => match res.get(x)? {

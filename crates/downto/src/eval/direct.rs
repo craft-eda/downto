@@ -347,6 +347,8 @@ pub(crate) struct Ev<'a> {
     /// subtype for display: an element subtype that cannot be evaluated is
     /// left opaque instead of stopping.
     pub(super) shape: bool,
+    /// The budget of the elaboration that the evaluator works for.
+    pub(super) meter: Option<Rc<super::env::Meter>>,
     /// The instances of generic packages and subprograms met, and the one
     /// the code being evaluated belongs to.
     pub(crate) inst: super::instance::Scopes,
@@ -446,6 +448,7 @@ impl<'a> Ev<'a> {
             conditional,
             global_subtypes: Vec::new(),
             run: super::interp::Run::default(),
+            meter: None,
             shape: false,
             inst: super::instance::Scopes::default(),
             shared: None,
@@ -1033,6 +1036,7 @@ impl<'a> Ev<'a> {
         // interpreted call reads it first: its errors are its own.
         let cx = std::mem::replace(&mut self.cx, self.root_cx.clone());
         let scope = std::mem::replace(&mut self.inst.cur, self.inst.root);
+        self.count_steps();
         let run = self.run.enter_decl(d);
         let apart = self.set_apart(d);
         let failures = self.issues.len();
@@ -1068,6 +1072,7 @@ impl<'a> Ev<'a> {
             *g = true;
         }
         self.run.leave_decl(run);
+        self.meet_budget();
         self.cx = cx;
         self.inst.cur = scope;
         self.global = outer;

@@ -893,15 +893,14 @@ impl<'a> Causes<'a> {
                 self.find(file, &range, within, same)
                     .or_else(|| self.find(file, &range, within, |d| d.code == *code))
             }
-            Gap::Limit { deep, arena, at } => {
-                use crate::elab::code::{DEPTH, INSTANCES, WITHHELD};
-                let code = if *deep { DEPTH } else { INSTANCES };
+            Gap::Limit { code, arena, at } => {
+                use crate::elab::code::{DEPTH, WITHHELD};
                 let range = crate::elab::place(self.db, *arena, *at)?;
-                let here = self.find(arena.unit().file, &range, within, |d| d.code == code);
+                let here = self.find(arena.unit().file, &range, within, |d| d.code == *code);
                 // Only so many of the instances beyond the depth have a
-                // report of their own, and only the first one beyond the
-                // number of instances has.
-                here.or_else(|| self.errors.any(WITHHELD).filter(|_| *deep))
+                // report of their own, and only the first one beyond another
+                // limit has.
+                here.or_else(|| self.errors.any(WITHHELD).filter(|_| *code == DEPTH))
                     .or_else(|| self.errors.any(code))
             }
         }

@@ -18,7 +18,7 @@
 //! instantiates itself, so its parts are named through the generic package
 //! instead ([`place`]).
 use super::direct::{Cx, Ev, Own, Slot};
-use super::env::{Env, needs_elaboration, waits_for_object};
+use super::env::{Env, Meter, needs_elaboration, waits_for_object};
 use super::home::{AtHome, block_operation};
 use super::instance::{
     InNested, InstanceInfo, closed, instance_info, instance_values, subprogram_site, unknown_info,
@@ -736,6 +736,7 @@ impl Ev<'_> {
             env.packages
                 .insert(s.clone(), PackageActual::Named(s.clone()));
         }
+        at.meter = self.meter.clone();
         at.replace_env(Some(Rc::new(env)));
         let mut out = Vec::new();
         let mut issues = Vec::new();
@@ -1055,6 +1056,10 @@ impl<'a> Ev<'a> {
     /// generics have their values. None when static evaluation gave it every
     /// value it has.
     fn start_package(&mut self, site: &Container) -> Option<Elaborating<'a>> {
+        // What a used up budget leaves out is given up with the rest.
+        if self.spent() {
+            return None;
+        }
         let (db, project) = (self.db, self.project);
         let seen = self.seen(site);
         let mut info = instance_info(db, project, seen.clone());
@@ -1083,6 +1088,8 @@ impl<'a> Ev<'a> {
         let mut ev = Ev::with_cx(db, project, cx, Own::Lazy(vec![Slot::Todo; n]));
         ev.global_subtypes = vec![false; n];
         ev.elaborate_inside(&shape);
+        ev.meter = self.meter.clone();
+        ev.spend(1);
         ev.replace_env(self.env.clone());
         let parent = ev.parent_scope(&info);
         let root = ev
@@ -1141,7 +1148,17 @@ impl<'a> Ev<'a> {
         );
         let info = Arc::new(info);
         let env = self.env.clone().unwrap_or_default();
-        let part = Part::new(db, project, &seen, shape.spec, &shape, &info, &env, None);
+        let part = Part::new(
+            db,
+            project,
+            &seen,
+            shape.spec,
+            &shape,
+            &info,
+            &env,
+            None,
+            self.meter.clone(),
+        );
         Some(Elaborating {
             seen,
             name,
@@ -1258,6 +1275,7 @@ impl Elaborating<'_> {
             &self.info,
             &self.env,
             Some(half),
+            self.part.ev.meter.clone(),
         );
         true
     }
@@ -1313,6 +1331,7 @@ impl<'a> Part<'a> {
         info: &Arc<InstanceInfo>,
         env: &Rc<Env>,
         half: Option<Arc<ElabPackage>>,
+        meter: Option<Rc<Meter>>,
     ) -> Self {
         let statics = instance_values(db, project, seen.clone(), arena);
         let cx = Rc::new(Cx::new(db, project, arena));
@@ -1347,6 +1366,8 @@ impl<'a> Part<'a> {
         ev.global_subtypes.resize(n, false);
         ev.inst.outside = keys.iter().map(Option::is_none).collect();
         ev.elaborate_inside(shape);
+        ev.meter = meter;
+        ev.spend(n as u64);
         ev.replace_env(Some(Rc::new(Env::inside(env.clone()))));
         if let Some(h) = &half {
             for (k, p) in &h.parts {
@@ -1474,6 +1495,7 @@ impl<'a> Ev<'a> {
         let cx = contexts.get(db, project, arena);
         let n = cx.tree().decls.len();
         let mut ev = Self::with_cx(db, project, cx, Own::Lazy(vec![Slot::Shared; n]));
+        ev.meter = contexts.meter.clone();
         ev.replace_env(Some(env));
         let s = ev.scope_id(site)?;
         let scope = ev.inst.get(s)?;

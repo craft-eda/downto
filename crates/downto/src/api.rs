@@ -302,6 +302,7 @@ impl Default for Session {
             VirtualFiles::default(),
             false,
             crate::db::MAX_NESTING,
+            None,
         )
         .durability(Durability::MEDIUM)
         .new(&db);
@@ -485,6 +486,29 @@ impl Session {
     pub fn set_max_nesting(&mut self, levels: u32) {
         if self.project.max_nesting(&self.db) != levels {
             self.project.set_max_nesting(&mut self.db).to(levels);
+        }
+    }
+
+    /// Choose how much work one elaboration may take, that of
+    /// [`Session::elab`] or [`Session::design`]; none, the default, leaves it
+    /// open. Each step of an interpreted call, each array element evaluation
+    /// creates, and each declaration, statement, generated block and package
+    /// instance elaborated is one unit, counted for every instance of the
+    /// hierarchy, also where equal instances share their elaboration.
+    /// [`ElabMetrics::work`] says how many an elaboration took.
+    ///
+    /// The instance whose own work passes the limit is not elaborated, nor is
+    /// any after it; the first has the error DT0471. A hierarchy with external
+    /// names or library packages that wait for it is elaborated as a whole or
+    /// not at all, as its values are known only at the end.
+    ///
+    /// The count is that of the elaboration done from nothing: neither the
+    /// results the session holds nor earlier requests change it. The analysis
+    /// of the sources before elaboration, and what the design stage adds after
+    /// it, are not counted.
+    pub fn set_max_work(&mut self, units: Option<u64>) {
+        if self.project.max_work(&self.db) != units {
+            self.project.set_max_work(&mut self.db).to(units);
         }
     }
 

@@ -478,6 +478,9 @@ pub(super) struct LocalState {
     input: Arc<ExtIn>,
     own: std::cell::RefCell<FastMap<(Arc<str>, Name), ExtWhat>>,
     children: std::cell::RefCell<FastMap<Arc<str>, super::block::Header>>,
+    meter: Rc<crate::eval::Meter>,
+    /// The instances below, by path, whose work the meter counts.
+    counted: std::cell::RefCell<crate::base::FastSet<String>>,
 }
 
 impl LocalState {
@@ -488,6 +491,7 @@ impl LocalState {
         policy: super::ArchDefault,
         limit: usize,
         input: Option<&Arc<ExtIn>>,
+        meter: &Rc<crate::eval::Meter>,
     ) -> Option<Rc<Self>> {
         let input = input?;
         if !input.binds.iter().any(|b| b.2.local.is_some()) {
@@ -500,6 +504,8 @@ impl LocalState {
             input: input.clone(),
             own: Default::default(),
             children: Default::default(),
+            meter: meter.clone(),
+            counted: Default::default(),
         }))
     }
 
@@ -539,13 +545,23 @@ impl crate::eval::LocalObjects for LocalState {
         let raw = self.children.borrow().get(first)?.clone();
         let mut header = self.header(raw, &self.input, first);
         let mut hops = rest.iter();
+        let mut path = first.to_string();
         let block = loop {
             let above = header.ext.clone().unwrap_or_default();
             let block =
                 super::block::elab_block_query(db, self.project, header, self.policy, self.limit);
+            // The walk counts each instance below in its turn; what is
+            // elaborated of it here is work of this one too, once.
+            if self.counted.borrow_mut().insert(path.clone()) {
+                self.meter.spend(block.work);
+            }
+            if self.meter.over() {
+                return None;
+            }
             let Some(hop) = hops.next() else {
                 break block;
             };
+            path.push_str(hop);
             let raw = child_header(&block.region, hop)?.clone();
             header = self.header(raw, &above, hop);
         };
@@ -2730,6 +2746,7 @@ pub(super) fn library_blocks(
     project: Project,
     libs: &[UnitSource],
     inputs: &FastMap<Arc<str>, Arc<ExtIn>>,
+    meter: &Rc<crate::eval::Meter>,
 ) -> LibraryBlocks {
     let mut out = LibraryBlocks::default();
     if libs.is_empty() {
@@ -2747,7 +2764,7 @@ pub(super) fn library_blocks(
             LibraryState {
                 unit,
                 rec: Rec::of(db, project, &units, inputs.get(path).cloned(), false),
-                cxs: crate::eval::Contexts::default(),
+                cxs: crate::eval::Contexts::metered(meter.clone()),
                 aliases: Vec::new(),
             }
         })
@@ -2884,6 +2901,11 @@ pub(super) fn library_blocks(
             }
             continue;
         }
+        // What is elaborated is given up once the limit on work is passed.
+        meter.spend(1);
+        if meter.over() {
+            break;
+        }
         steps += 1;
         last_cycle = None;
         let i = top.part.package;
@@ -2947,6 +2969,7 @@ pub(super) fn library_blocks(
         let block = Block {
             region: super::block::Region::default(),
             unknown_generics: 0,
+            work: 0,
             roots: Vec::new(),
             objs: Vec::new(),
             uses: std::mem::take(&mut rec.uses),

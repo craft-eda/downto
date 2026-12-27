@@ -48,12 +48,10 @@ impl<'a> Ev<'a> {
         self.lend_names(&mut ev, &home, up);
         let top = self.run.site.is_none();
         if top {
-            self.run.site = Some(Site {
+            self.open_site(Site {
                 expr: e,
                 callee: key.name.clone(),
             });
-            self.run.steps = 0;
-            self.run.elements = 0;
         }
         ev.cx = self.cx.clone();
         let r = match ev.implicit_actual(&k) {
@@ -61,7 +59,7 @@ impl<'a> Ev<'a> {
             None => self.home_body(&mut ev, e, &k, actuals),
         };
         if top {
-            self.run.site = None;
+            self.close_site();
         }
         self.homes.push((home, ev));
         r.map(Some)
@@ -81,6 +79,7 @@ impl<'a> Ev<'a> {
         let copied = env.decls.len() + env.aliases.len() + env.packages.len();
         self.db
             .note_steps("elab home evaluator", 1 + copied + ev.conditional.len());
+        ev.meter = self.meter.clone();
         ev.replace_env(Some(Rc::new(env)));
         ev
     }
@@ -126,6 +125,8 @@ impl<'a> Ev<'a> {
         fn exchange(a: &mut Run, b: &mut Run) {
             std::mem::swap(&mut a.site, &mut b.site);
             std::mem::swap(&mut a.steps, &mut b.steps);
+            std::mem::swap(&mut a.counted, &mut b.counted);
+            std::mem::swap(&mut a.most, &mut b.most);
             std::mem::swap(&mut a.elements, &mut b.elements);
             std::mem::swap(&mut a.store, &mut b.store);
             std::mem::swap(&mut a.objects, &mut b.objects);

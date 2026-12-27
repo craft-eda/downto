@@ -4,6 +4,7 @@
 use super::super::lower;
 use super::actual::Receiver;
 use super::*;
+use crate::elab::code::{DEPTH, INSTANCES, WORK};
 use crate::elab::{Child, ChildKind, Typed};
 use crate::eval::Ev;
 use crate::hir::{EntryKind, StmtKind};
@@ -767,8 +768,12 @@ impl<'a> Build<'a> {
             ChildKind::Instance { .. } => {
                 let kid = self.met;
                 self.met += 1;
-                if self.cut.deep || !self.admit() {
-                    Some(self.limit(c, self.cut.deep))
+                if self.cut.deep {
+                    Some(self.limit(c, DEPTH))
+                } else if !self.admit() {
+                    Some(self.limit(c, INSTANCES))
+                } else if self.cut.worked.is_some_and(|n| kid >= n) {
+                    Some(self.limit(c, WORK))
                 } else if reported.is_some() {
                     reported
                 } else {
@@ -776,7 +781,7 @@ impl<'a> Build<'a> {
                 }
             }
             ChildKind::Unbound { .. } => return self.instance(c, None, span),
-            ChildKind::Block(_) if !self.admit() => Some(self.limit(c, false)),
+            ChildKind::Block(_) if !self.admit() => Some(self.limit(c, INSTANCES)),
             ChildKind::Block(r) => return self.block(c, r, around, span, steps),
             ChildKind::Generate { .. } => {
                 return broken(format!("the blocks of {} are not met", c.label));
@@ -786,7 +791,7 @@ impl<'a> Build<'a> {
             }
             ChildKind::Failed | ChildKind::Stopped(_) => Some(match reported {
                 Some(gap) => gap,
-                None if self.full() => self.limit(c, false),
+                None if self.full() => self.limit(c, INSTANCES),
                 None => self.statement_gap(stmt, c, Stop::Failed),
             }),
         };
@@ -834,9 +839,9 @@ impl<'a> Build<'a> {
         })
     }
 
-    fn limit(&self, c: &Child, deep: bool) -> Gap {
+    fn limit(&self, c: &Child, code: &'static str) -> Gap {
         Gap::Limit {
-            deep,
+            code,
             arena: self.statement_arena(),
             at: c.at,
         }
@@ -1070,7 +1075,7 @@ impl<'a> Build<'a> {
         self.named_statement = Some(c.label.clone());
         let span = span.unwrap_or_else(|| self.label(c));
         let Some(g) = g.filter(|_| self.admit()) else {
-            let gap = self.limit(c, false);
+            let gap = self.limit(c, INSTANCES);
             let what = match next {
                 0 => format!("what generate statement {} generates", c.label),
                 n => format!(

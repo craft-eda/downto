@@ -193,6 +193,10 @@ pub(crate) struct Run {
     pub(super) frames: Vec<Frame>,
     pub(super) site: Option<Site>,
     pub(super) steps: u64,
+    /// The steps that the budget of the elaboration has counted, and the most
+    /// that the call under way may take: [`STEPS`], or what the budget leaves.
+    counted: u64,
+    pub(super) most: Most,
     pub(super) elements: u64,
     /// While library packages are elaborated, how many reads and calls
     /// lacked a value because of a need; debug builds check that no
@@ -235,11 +239,23 @@ pub(crate) struct Run {
     pub(super) natives: FastMap<DeclKey, Option<super::native::Native>>,
 }
 
+/// A limit on the steps of a call.
+#[derive(Clone, Copy)]
+pub(super) struct Most(pub(super) u64);
+
+impl Default for Most {
+    fn default() -> Self {
+        Self(STEPS)
+    }
+}
+
 /// What [`Run::enter_decl`] set aside.
 pub(super) struct Saved {
     frames: Vec<Frame>,
     site: Option<Site>,
     steps: u64,
+    counted: u64,
+    most: Most,
     elements: u64,
     store: super::store::Store,
     objects: Vec<Option<Frame>>,
@@ -283,6 +299,8 @@ impl Run {
             frames: std::mem::take(&mut self.frames),
             site: self.site.take(),
             steps: std::mem::take(&mut self.steps),
+            counted: std::mem::take(&mut self.counted),
+            most: std::mem::take(&mut self.most),
             elements: std::mem::take(&mut self.elements),
             store: std::mem::take(&mut self.store),
             objects: std::mem::take(&mut self.objects),
@@ -295,6 +313,8 @@ impl Run {
         self.frames = saved.frames;
         self.site = saved.site;
         self.steps = saved.steps;
+        self.counted = saved.counted;
+        self.most = saved.most;
         self.elements = saved.elements;
         self.store = saved.store;
         self.objects = saved.objects;
@@ -706,6 +726,51 @@ impl Ev<'_> {
         None
     }
 
+    /// Start a call evaluated from a declaration, with limits of its own.
+    pub(super) fn open_site(&mut self, site: Site) {
+        self.run.site = Some(site);
+        self.run.steps = 0;
+        self.run.counted = 0;
+        self.run.elements = 0;
+        self.meet_budget();
+    }
+
+    /// End the call under way.
+    pub(super) fn close_site(&mut self) {
+        self.count_steps();
+        self.run.site = None;
+    }
+
+    /// Count the steps taken since they were last counted in the budget of
+    /// the elaboration.
+    pub(super) fn count_steps(&mut self) {
+        if let Some(m) = &self.meter {
+            m.spend(self.run.steps.saturating_sub(self.run.counted));
+            self.run.counted = self.run.steps;
+        }
+    }
+
+    /// Let the call under way, whose steps are counted, take no more steps
+    /// than the budget leaves: past them the budget is used up, and what is
+    /// elaborated is given up.
+    pub(super) fn meet_budget(&mut self) {
+        self.run.most = Most(self.meter.as_ref().map_or(STEPS, |m| {
+            STEPS.min(self.run.steps.saturating_add(m.left()))
+        }));
+    }
+
+    /// Count `n` units of work in the budget of the elaboration.
+    pub(crate) fn spend(&self, n: u64) {
+        if let Some(m) = &self.meter {
+            m.spend(n);
+        }
+    }
+
+    /// Whether the budget of the elaboration is used up.
+    pub(crate) fn spent(&self) -> bool {
+        self.meter.as_ref().is_some_and(|m| m.over())
+    }
+
     /// Stop at a limit, with a warning at `at` or at the call under way.
     pub(super) fn limit<T>(&mut self, at: ExprId, what: String) -> R<T> {
         self.report(
@@ -724,7 +789,7 @@ impl Ev<'_> {
             return Ok(());
         }
         self.run.steps = self.run.steps.saturating_add(n);
-        if self.run.steps > STEPS {
+        if self.run.steps > self.run.most.0 {
             return self.limit(at, format!("more than {STEPS} steps"));
         }
         Ok(())
@@ -733,7 +798,8 @@ impl Ev<'_> {
     /// Count `n` array elements that `at` creates against the limit.
     pub(super) fn allocate(&mut self, at: ExprId, n: u128) -> R<()> {
         let total = u128::from(self.run.elements).saturating_add(n);
-        if total > u128::from(ELEMENTS) {
+        self.spend(u64::try_from(n).unwrap_or(u64::MAX));
+        if total > u128::from(ELEMENTS) || self.spent() {
             return self.limit(
                 at,
                 format!("more than {ELEMENTS} array elements would be created"),
@@ -783,9 +849,7 @@ impl Ev<'_> {
             None if self.intrinsic_of(key).is_some() => key.name.clone(),
             None => return false,
         };
-        self.run.site = Some(Site { expr: e, callee });
-        self.run.steps = 0;
-        self.run.elements = 0;
+        self.open_site(Site { expr: e, callee });
         true
     }
 
@@ -876,12 +940,10 @@ impl Ev<'_> {
         let top = self.run.site.is_none();
         if top {
             let name = self.ir(body).name.clone();
-            self.run.site = Some(Site {
+            self.open_site(Site {
                 expr: e,
                 callee: name,
             });
-            self.run.steps = 0;
-            self.run.elements = 0;
         }
         let base = self.run.frames.len();
         let saved_cx = self.cx.clone();
@@ -904,7 +966,7 @@ impl Ev<'_> {
         self.cx = saved_cx;
         self.inst.cur = saved_scope;
         if top {
-            self.run.site = None;
+            self.close_site();
         }
         match r? {
             Some(v) => Ok(v),
@@ -1192,7 +1254,7 @@ impl Ev<'_> {
             }
             let pc = self.run.frames[fi].pc;
             self.run.steps += 1;
-            if self.run.steps > STEPS {
+            if self.run.steps > self.run.most.0 {
                 return self.limit(self.run.frames[fi].call, format!("more than {STEPS} steps"));
             }
             if self.cx.arena != ir.arena {

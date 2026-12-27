@@ -447,3 +447,24 @@ fn a_failure_that_a_chain_only_names_is_reported_once() {
         }
     }
 }
+
+/// With one unit of work fewer than its elaboration takes, each shape ends
+/// with the error of the limit, and with few units too.
+#[test]
+fn each_shape_ends_at_the_limit_on_work() {
+    let names = UNITS.iter().chain(CHAINS).map(|c| c.0);
+    for name in names.chain(PACKAGES.iter().map(|p| p.name)) {
+        let mut s = session(source(name, 100));
+        let root = ElabRequest::new("work", "top");
+        let work = s.elab(&root).expect("a root").metrics.work;
+        for most in [0, work / 2, work - 1] {
+            s.set_max_work(Some(most));
+            let found = s.design(&root).expect("a root").diagnostics;
+            let errors = found.iter().filter(|(_, d)| d.severity == Severity::Error);
+            let errors: Vec<&str> = errors.map(|(_, d)| d.code).collect();
+            assert_eq!(errors, ["DT0471"], "{name}: {most} of {work}");
+        }
+        s.set_max_work(Some(work));
+        assert_eq!(s.elab(&root).expect("a root").metrics.work, work, "{name}");
+    }
+}

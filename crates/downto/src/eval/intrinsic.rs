@@ -32,7 +32,7 @@ mod real;
 pub(crate) mod table;
 
 use super::direct::Ev;
-use super::interp::{DEPTH, ELEMENTS, STEPS, Site};
+use super::interp::{DEPTH, ELEMENTS, Site};
 use super::subtype::Sub;
 use super::value::{ArrayData, Bounds, Value};
 use super::{Stop, Why};
@@ -214,16 +214,14 @@ impl Ev<'_> {
         let top = self.run.site.is_none();
         let saved = (self.run.steps, self.run.elements);
         if top {
-            self.run.site = Some(Site {
+            self.open_site(Site {
                 expr: e,
                 callee: key.name.clone(),
             });
-            self.run.steps = 0;
-            self.run.elements = 0;
         }
         let r = self.intrinsic_apply(e, key, op, actuals);
         if top {
-            self.run.site = None;
+            self.close_site();
         }
         // A call the body answers starts again from where this one did.
         if matches!(r, Ok(None)) {
@@ -283,7 +281,7 @@ impl Ev<'_> {
         // the limit, the body reports it.
         let before = self.run.steps;
         let charged = before.saturating_add(cost(op, &args));
-        if charged > STEPS {
+        if charged > self.run.most.0 {
             return Ok(None);
         }
         self.run.steps = charged;

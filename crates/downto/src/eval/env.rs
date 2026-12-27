@@ -616,9 +616,55 @@ pub(crate) struct Contexts {
     pub(crate) watch: Rc<std::cell::RefCell<crate::base::FastSet<DeclKey>>>,
     /// Whether the project has an external name, once asked.
     externals: Option<bool>,
+    /// The budget of the elaboration, where one is.
+    pub(crate) meter: Option<Rc<Meter>>,
+}
+
+/// The work one elaboration does and the most it may do. A unit is a step of a
+/// call, an array element created, or a declaration, statement or block
+/// elaborated: what is counted depends on what is elaborated alone, never on
+/// what the database holds already.
+#[derive(Debug)]
+pub(crate) struct Meter {
+    spent: std::cell::Cell<u64>,
+    most: u64,
+}
+
+impl Meter {
+    pub(crate) fn new(most: u64) -> Rc<Self> {
+        Rc::new(Self {
+            spent: std::cell::Cell::new(0),
+            most,
+        })
+    }
+
+    pub(crate) fn spend(&self, n: u64) {
+        self.spent.set(self.spent.get().saturating_add(n));
+    }
+
+    pub(crate) fn spent(&self) -> u64 {
+        self.spent.get()
+    }
+
+    pub(crate) fn left(&self) -> u64 {
+        self.most.saturating_sub(self.spent.get())
+    }
+
+    /// Whether more was done than may be.
+    pub(crate) fn over(&self) -> bool {
+        self.spent.get() > self.most
+    }
 }
 
 impl Contexts {
+    /// Contexts whose evaluators count their work in `meter`.
+    pub(crate) fn metered(meter: Rc<Meter>) -> Self {
+        Self {
+            meter: Some(meter),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn get(&mut self, db: &dyn Db, project: Project, arena: Arena) -> Rc<Cx> {
         self.cxs
             .entry(arena)
@@ -655,6 +701,7 @@ impl<'a> Ev<'a> {
             })
             .collect();
         let mut ev = Self::with_cx(db, project, cx, Own::Lazy(slots));
+        ev.meter = contexts.meter.clone();
         ev.shared = Some(values);
         if external {
             ev.watch = Some(contexts.watch.clone());
