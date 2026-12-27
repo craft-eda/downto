@@ -1,6 +1,6 @@
 # 0070 • Protected objects and access values of the design
 
-Status: proposed. Nothing here is approved for implementation until the owner accepts the record.
+Status: accepted by the owner.
 
 Context: [0066](0066-subprograms-of-the-design.md) gave the design its subprogram bodies and left two groups out: methods, because no table holds the private variables of a protected object, and access values. They are the two largest groups of unknowns that the format has no form for, or that the stage does not fill. Of the 896 unknowns in the 438 designs of the corpus 226 are methods, 208 are objects of an access type, and 60 are expressions that read or make an access value. This record decides their forms. DS-15 and DS-16 specify them.
 
@@ -95,45 +95,20 @@ The version of the format becomes 6. By the rule of DS-1 a member or variant tha
 
 ## What the text does not settle
 
-These are readings, applied as stated until the owner decides otherwise.
+These are readings, applied as stated unless a later record decides otherwise.
 
 - **A method called without a prefix** by another subprogram of the same body. LRM 14.6 speaks of the object that the prefix denotes, and there is none. The call works on the object of the caller, which already has it to itself.
 - **The name of a protected type as a prefix in its own body**, as in `counter.step(1)`. LRM 8.3 counts a protected type definition among the constructs whose name can stand there. LRM 12.3 leaves protected types out of the rule that makes what such a construct declares visible by selection, and its item s makes a method so only after the name of an object. The tool follows LRM 12.3 and reports DT0215.
 - **A call on an object that is in use by its own caller**, as in `x.add(x, y)` where the body of `add` calls a method of its first parameter. LRM 14.6 has the call wait for an object that is only free after it. Its note 2 speaks of deadlock between processes, not of this case. The design gives the calls as they are.
 - **The use of an object after its deallocation** through another access value. LRM 5.4.3 calls the storage invalid in a note and does not make the use an error ([0034](0034-access-protected-files-textio.md)).
 
-## Open questions for the owner
+## Decisions of the owner
 
-1. **How does a method name its private variables?**
-   - (a) As objects that belong to the state, with the object given by the call: `held := (held + by)`.
-   - (b) As members of a parameter that the tool adds: `self.held := (self.held + by)`.
-   - (b) saves a consumer that emits functions one rewriting step. It gives methods a parameter their signature lacks. Recommendation: (a), the rule consumers have for the variables of a process.
-2. **How often are the private variables listed?**
-   - (a) Once for each type and place, where a place can be the state of another type.
-   - (b) Once for each object, with methods of its own.
-   - (b) lets a consumer give each variable storage without looking at the type, and prints every method again for every object. It has no end for types that hold each other. Recommendation: (a).
-3. **One new version or two?**
-   - (a) Version 6 has all new forms with D4d. Allocators are unknown for one slice more.
-   - (b) Version 6 for protected objects, 7 for allocators.
-   - Consumers adapt once with (a), before they see an `allocate` filled. Recommendation: (a).
-4. **Is exclusive access visible in the output?**
-   - (a) No. The specification says that a call with an object has it to itself until it returns.
-   - (b) A mark on each such call.
-   - The mark would say what the member `object` says. No method can suspend, so a consumer that runs one process at a time has nothing to do. Recommendation: (a).
-5. **Where are index ranges of an allocator that are not static?**
-   - (a) On the allocator: `new type 5 (1 to n)`.
-   - (b) In objects that are assigned before the statement.
-   - (b) keeps every range in the table of subtypes, and evaluates it in another order, or where the source does not. Recommendation: (a).
-6. **A shared variable reached through a generic package whose instance the format does not name, and a method reached by an alias or a generic subprogram.**
-   - (a) Unknown, with a DT0600.
-   - (b) What the source names, as for signals now, without a word on which object it is.
-   - (c) The object in the call, and in the entry of the generic subprogram as part of what tells units apart.
-   - (b) shows more and lets a consumer take one object for two. (c) needs a form for objects of the design entity around the unit. Recommendation: (a), and (c) with that form in D4b.
-7. **Does the design say which processes no hardware follows from?**
-   - (a) No. A consumer looks for the forms it does not support.
-   - (b) A mark on each process that uses access values, files or shared variables.
-   - (b) saves each consumer a walk and puts a rule of synthesis in a stage that has none. Recommendation: (a). The word-level stage under discussion would refuse such processes itself.
-8. **What of a protected type is listed that nothing uses?**
-   - (a) All private objects, and the methods that are called.
-   - (b) All methods too.
-   - (b) shows a dead method. It needs a call shape that nothing gives, and other subprograms that nobody calls are not listed (DS-10). Recommendation: (a).
+1. **A method names its private variables as objects that belong to the state**, with the object given by the call: `held := (held + by)`. Members of an added parameter, as in `self.held`, would save a consumer that emits functions one rewriting step, but give methods a parameter their signature lacks.
+2. **The private variables are listed once for each type and place**, where a place can be the state of another type. A list for each object would let a consumer give each variable storage without looking at the type, but prints every method again for every object and has no end for types that hold each other.
+3. **There is one new version, 6**, which has all new forms with D4d. Consumers adapt once, and allocators are unknown for one slice more.
+4. **Exclusive access has no mark in the output.** The specification says that a call with an object has it to itself until it returns. A mark would say what the member `object` says, and as no method can suspend, a consumer that runs one process at a time has nothing to do.
+5. **Index ranges of an allocator that are not static stand on the allocator**: `new type 5 (1 to n)`. Objects assigned before the statement would keep every range in the table of subtypes, but evaluate it in another order, or where the source does not.
+6. **What does not show its object is unknown**, with a DT0600: a shared variable reached through a generic package whose instance the format does not name, and a method reached by an alias or a generic subprogram. The name alone would show more and let a consumer take one object for two. D4b adds a form for objects of the design entity around the unit, and with it the object in the call and in the entry of the generic subprogram, as part of what tells units apart.
+7. **The design does not say which processes no hardware follows from.** A consumer looks for the forms it does not support. A mark would save each consumer a walk, but put a rule of synthesis in a stage that has none.
+8. **All private objects of a protected type are listed, and the methods that are called.** A method nobody calls is not shown: it would need a call shape that nothing gives, and other subprograms that nobody calls are not listed either (DS-10).

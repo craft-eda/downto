@@ -643,7 +643,7 @@ The limits of elaboration on depth and instances apply. So does the one on work:
 
 ## DS-15 • Protected types and objects
 
-Status of DS-15 and DS-16: proposed in [0070](decisions/0070-protected-objects-and-access-values-of-the-design.md), planned as slices D4c to D4f, and not approved for implementation. They describe the finished forms. New ones among them are those of version 6 of the format; DS-1 and DS-12 state what the tool prints now.
+DS-15 and DS-16 follow [0070](decisions/0070-protected-objects-and-access-values-of-the-design.md) and are delivered in the slices D4c to D4f. They describe the finished forms. New ones among them are those of version 6 of the format; DS-1 and DS-12 state what the tool prints now.
 
 A protected type (LRM 5.6) has a *state*: what its body declares outside its subprograms. A unit lists the states of the protected types it uses in the table `states`, in the order of first use, one for each type and each place that elaborates its declaration: a block, a process, a callee, another state, or none for a type of a library package (DS-10). The place is a state for a type that a protected type body declares outside its subprograms, in a package there too (LRM 5.6.3). An entry names the declaration of the type, that place as `within`, and its `locals`: the variables, constants and files the body declares, those of its packages and package instances included, in the order of their elaboration. They are all there, whether or not anything names them. The entry of the type in `types` has the kind `protected` with its state.
 

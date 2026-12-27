@@ -33,7 +33,7 @@ Each slice delivers the requirements below for the constructs it names, and the 
 | D3d | DS-5 | The user-defined attributes of the declarations outside a unit that it names and of what subprogram bodies declare, and values that read signals, variables or other user-defined attributes |
 | D4 | DS-10 | Subprograms, one per call shape, but for methods and the instances of generic subprograms |
 | D4b | DS-10 | The callees D4 leaves unknown but for methods (D4d, D4f): instances of generic subprograms, also as methods, and what a generic denotes that a design entity around the unit declares, shared variables and methods of an object among it; methods called by an alias; the aliases that package instances declare; and what an instance within an instance in a subprogram makes of the constants and subtypes of that subprogram. Of the 896 unknowns in the 438 designs of the corpus 20 are instances of generic subprograms |
-| D4c to D4f | DS-15, DS-16 | Proposed, not approved ([0070](decisions/0070-protected-objects-and-access-values-of-the-design.md)): access types and values, protected objects and methods, in the slices below |
+| D4c to D4f | DS-15, DS-16 | Access types and values, protected objects and methods ([0070](decisions/0070-protected-objects-and-access-values-of-the-design.md)), in the slices below |
 | D5 | DS-11 | Identity of predefined operations and of the functions of the IEEE packages |
 | D6 | DS-14 | Limits of the stage and cancellation from another thread |
 | D7 | DS-7 | Formals associated by part or through a conversion (#119, #120, #121, #122) |
@@ -41,7 +41,7 @@ Each slice delivers the requirements below for the constructs it names, and the 
 
 ### Slices for protected objects and access values
 
-The slices of [0070](decisions/0070-protected-objects-and-access-values-of-the-design.md) are not approved for implementation until the owner accepts the record. Each is one pull request. They stand in the order of unknowns removed for the effort, but D4e comes before D4f because the bodies of five protected types that D4d adds have allocators. The counts are those of the 896 unknowns in the 438 designs of the corpus, by the reason in the DT0600; each slice records the count before and after it. A body that a slice adds can show unknowns of other reasons.
+These slices deliver [0070](decisions/0070-protected-objects-and-access-values-of-the-design.md). Each is one pull request. They stand in the order of unknowns removed for the effort, but D4e comes before D4f because the bodies of five protected types that D4d adds have allocators. The counts are those of the 896 unknowns in the 438 designs of the corpus, by the reason in the DT0600; each slice records the count before and after it. A body that a slice adds can show unknowns of other reasons.
 
 | Slice | Requirements | Deliverable | Removes | Acceptance examples |
 |---|---|---|---|---|
