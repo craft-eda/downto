@@ -10,10 +10,10 @@
 use super::expr::operands;
 use crate::base::{FastMap, FastSet};
 use crate::design::{
-    Binding, BlackBoxGenericKind, Body, Call, Callee, Connection, Conversion, Design, DesignUnit,
-    ExprId, ExprKind, GenericKind, GlobalId, GlobalOrigin, Init, Known, ObjectId, ObjectKind,
-    Operation, ParameterClass, Port, Reason, RegionKind, Segment, StmtKind, SubprogramKind, Unit,
-    UnknownId,
+    Attributed, Binding, BlackBoxGenericKind, Body, Call, Callee, Connection, Conversion, Design,
+    DesignUnit, ExprId, ExprKind, GenericKind, GlobalId, GlobalOrigin, Init, Known, ObjectId,
+    ObjectKind, Operation, ParameterClass, Port, Reason, RegionKind, Segment, StmtKind,
+    SubprogramKind, Unit, UnknownId,
 };
 
 /// How the design reads the activity of a signal.
@@ -23,7 +23,7 @@ pub(super) enum Reader {
     Known,
     /// By an attribute of a signal the design does not know.
     Attribute,
-    /// By something the design does not know.
+    /// By something the design does not know, or that is outside VHDL.
     Unknown,
 }
 
@@ -183,6 +183,18 @@ fn depends_on_evaluation(unit: &Unit, condition: ExprId, signals: &mut Vec<Root>
     found
 }
 
+/// Whether the architecture of the unit has the attribute FOREIGN of package
+/// STANDARD (LRM 16.3).
+pub(super) fn is_foreign(unit: &Unit) -> bool {
+    let is = |s: &Segment, n: &str| matches!(s, Segment::Name { name, .. } if name.as_str() == n);
+    unit.attributes.iter().any(|a| {
+        let d = &unit.declarations[a.declaration.index()];
+        matches!(a.of, Attributed::Architecture)
+            && d.library.as_str() == "std"
+            && matches!(d.path.as_slice(), [p, a] if is(p, "standard") && is(a, "foreign"))
+    })
+}
+
 /// Whether something in the unit that is not known can read a signal each time
 /// it runs. A subtype, value or generic that elaboration gives once is no such
 /// thing: no signal is active then (LRM 14.7.3.1).
@@ -290,7 +302,7 @@ fn is_blind(d: &DesignUnit) -> bool {
 struct Seeds {
     /// Those that attributes name.
     known: Vec<Vec<Root>>,
-    /// Those that something unknown can.
+    /// Those that something unknown or outside VHDL can.
     possible: Vec<Vec<Root>>,
     any: Option<Reader>,
     /// Whether some unit has something unknown.
@@ -324,19 +336,29 @@ fn seeds(design: &Design, external: bool) -> Seeds {
                 }
             }
         }
-        // A subprogram outside VHDL can do what it wants with a parameter.
-        for s in &unit.subprograms {
-            if let Body::Foreign(_) = s.body {
-                let signals = s.parameters.iter();
-                let signals = signals.filter(|p| p.class == ParameterClass::Signal);
-                found.extend(signals.map(|p| Root::Object(p.object)));
-            }
-        }
         parameters(unit, &mut found);
         if found.contains(&Root::Unknown) {
             s.any = Some(Reader::Attribute);
         }
         s.known.push(found);
+        // A subprogram outside VHDL can do what it wants with a signal it is
+        // given, and so can an architecture (LRM 14.5.1, 20.1).
+        let mut given = Vec::new();
+        for s in &unit.subprograms {
+            if let Body::Foreign(_) = s.body {
+                let signals = s.parameters.iter();
+                let signals = signals.filter(|p| p.class == ParameterClass::Signal);
+                given.extend(signals.map(|p| Root::Object(p.object)));
+            }
+        }
+        parameters(unit, &mut given);
+        if given.contains(&Root::Unknown) {
+            s.any = s.any.or(Some(Reader::Unknown));
+        }
+        if is_foreign(unit) {
+            given.extend(unit.ports.iter().map(|p| Root::Object(p.object)));
+        }
+        s.possible[i].append(&mut given);
         if is_blind(d) {
             s.blind = true;
             let objects = (0..).map(ObjectId).zip(&unit.objects);
@@ -546,7 +568,7 @@ impl Observed {
             packages: seeds.blind,
         };
         let some = |list: &[Vec<Root>]| list.iter().any(|l| !l.is_empty());
-        if seeds.any.is_some() || !(some(&seeds.known) || seeds.blind) {
+        if seeds.any.is_some() || !(some(&seeds.known) || some(&seeds.possible) || seeds.blind) {
             return observed;
         }
         let mut nets = Nets::new(design);

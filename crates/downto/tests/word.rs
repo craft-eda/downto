@@ -1363,6 +1363,15 @@ const SHAPES: &[(&str, Gives)] = {
         ("y <= a when r > 0.5 else c;", Refused(Type)),
         ("r <= 1.0 when c = '1' else 2.0;", Refused(Type)),
         ("r <= 1.0 when n > 0 else 2.0;", Items(1)),
+        ("k <= integer(r);", Refused(Type)),
+        ("k <= integer(rs(n)) + i;", Refused(Type)),
+        ("ks <= integers(rs);", Refused(Type)),
+        ("k <= integers(rs)(i);", Refused(Type)),
+        ("y <= v(integer(r));", Refused(Type)),
+        ("y <= a when integer(r) = i else c;", Refused(Type)),
+        ("with integer(rs(0)) select y <= a when 1, c when others;", Refused(Type)),
+        ("ks <= (0 => integer(r), others => i);", Refused(Type)),
+        ("k <= ks(i);", Items(1)),
         ("y <= m(i).f;", Refused(Sensitivity)),
         ("watched <= a;", Refused(Activity)),
     ]
@@ -1370,7 +1379,10 @@ const SHAPES: &[(&str, Gives)] = {
 
 /// The declarations of the block of each statement.
 const LOCALS: &str = "signal y, watched : std_logic; signal z : std_logic_vector(n - 1 downto 0); \
-     signal o : pair; signal m : pairs(0 to n); signal r : real;";
+     signal o : pair; signal m : pairs(0 to n); signal r : real; \
+     type reals is array (natural range <>) of real; signal rs : reals(0 to n); \
+     type integers is array (natural range <>) of integer; signal ks : integers(0 to n); \
+     signal k : integer;";
 
 /// Random concurrent statements in blocks and generate statements, at most
 /// `depth` in each other.
@@ -1454,7 +1466,7 @@ fn render(report: &WordReport) -> String {
 /// (WS-12, WS-14). `WORD_SEED` and `WORD_HIERARCHIES` run others.
 #[test]
 fn shapes_have_items_or_their_reason_in_every_place() {
-    let trees = number("WORD_HIERARCHIES", if cfg!(debug_assertions) { 16 } else { 120 });
+    let trees = number("WORD_HIERARCHIES", if cfg!(debug_assertions) { 24 } else { 120 });
     let seed = number("WORD_SEED", 0x5EED_0000_1076_0002);
     let inputs: Vec<u64> = (0..trees).collect();
     let results = pool::map(&inputs, |i| format!("tree {i}"), Reused::new, |r, k| {

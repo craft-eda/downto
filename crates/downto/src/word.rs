@@ -82,10 +82,44 @@ pub(crate) fn report(
 /// have an external name (LRM 8.7), which begins with `<<`.
 fn units(design: &Design, external: bool, limits: WordLimits) -> Vec<WordUnit> {
     let observed = Observed::new(design, external);
-    let units = design.units.iter().enumerate();
+    let outside = outside(design);
+    let units = design.units.iter().zip(outside).enumerate();
     units
-        .map(|(i, d)| lower::unit(d, i, &observed, limits.max_steps))
+        .map(|(i, (d, outside))| lower::unit(d, i, &observed, outside, limits.max_steps))
         .collect()
+}
+
+/// Why the statements of each unit are not elaborated, if they are not: its
+/// architecture is foreign, or every instance of it is below one that is (LRM
+/// 14.5.1).
+fn outside(design: &Design) -> Vec<Option<&'static str>> {
+    let mut out = vec![
+        Some(
+            "the unit is only below architectures with the attribute FOREIGN, whose statements \
+             are not elaborated (LRM 14.5.1)"
+        );
+        design.units.len()
+    ];
+    if let Some(top) = design.top {
+        out[top.index()] = None;
+    }
+    // A unit stands after those it instantiates.
+    for (i, d) in design.units.iter().enumerate().rev() {
+        if out[i].is_some() {
+            continue;
+        }
+        if activity::is_foreign(&d.unit) {
+            out[i] = Some(
+                "the architecture has the attribute FOREIGN, so its statements are not elaborated \
+                 (LRM 14.5.1)",
+            );
+            continue;
+        }
+        for c in &d.children {
+            out[c.index()] = None;
+        }
+    }
+    out
 }
 
 /// A warning for each refusal, once for those of several units that are the

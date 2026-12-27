@@ -79,8 +79,6 @@ impl Faults<'_> {
 enum Class {
     /// Discrete types, and arrays and records of such.
     Discrete,
-    /// With a physical or floating-point type.
-    Numeric,
     /// With an access, file or protected type.
     Access,
     /// With a range that has a value only when the design runs.
@@ -92,12 +90,27 @@ impl Class {
     fn rank(self) -> u32 {
         match self {
             Self::Discrete => 0,
-            Self::Numeric => 1,
             Self::Access => 2,
             Self::Dynamic => 3,
             Self::Unknown(_) => 4,
         }
     }
+}
+
+/// Whether each type is physical or floating-point or has an element that is.
+fn numeric(types: &[Type]) -> Vec<bool> {
+    let mut out: Vec<bool> = Vec::with_capacity(types.len());
+    for t in types {
+        let of = |t: TypeId| out.get(t.index()).copied().unwrap_or(false);
+        let numeric = match &t.kind {
+            TypeKind::Physical { .. } | TypeKind::Floating { .. } => true,
+            TypeKind::Array { element, .. } => of(*element),
+            TypeKind::Record { fields } => fields.iter().any(|f| of(f.ty)),
+            _ => false,
+        };
+        out.push(numeric);
+    }
+    out
 }
 
 fn classes(types: &[Type]) -> Vec<Class> {
@@ -109,7 +122,7 @@ fn classes(types: &[Type]) -> Vec<Class> {
                 Bounds::Static(_) => Class::Discrete,
                 Bounds::Dynamic(_) => Class::Dynamic,
             },
-            TypeKind::Physical { .. } | TypeKind::Floating { .. } => Class::Numeric,
+            TypeKind::Physical { .. } | TypeKind::Floating { .. } => Class::Discrete,
             TypeKind::Array { indexes, element } => {
                 let ranges = indexes.iter().map(|i| match i.range {
                     IndexRange::Static(_) | IndexRange::Open => Class::Discrete,
@@ -200,9 +213,12 @@ pub(super) struct Lower<'a> {
     unit: &'a Unit,
     number: usize,
     observed: &'a Observed,
+    /// Why the statements of the unit are not elaborated, if they are not.
+    outside: Option<&'static str>,
     max_steps: u64,
     types: Types<'a>,
     classes: Vec<Class>,
+    numeric: Vec<bool>,
     /// The declaration of STD_ULOGIC, if the unit names it.
     logic: Option<DeclarationId>,
     /// The mode of each port.
@@ -230,6 +246,7 @@ pub(super) fn unit(
     of: &DesignUnit,
     number: usize,
     observed: &Observed,
+    outside: Option<&'static str>,
     max_steps: u64,
 ) -> WordUnit {
     let unit = &*of.unit;
@@ -247,9 +264,11 @@ pub(super) fn unit(
         unit,
         number,
         observed,
+        outside,
         max_steps,
         types: Types::new(&unit.types),
         classes: classes(&unit.types),
+        numeric: numeric(&unit.types),
         logic: logic(unit),
         modes,
         guards,
@@ -330,7 +349,13 @@ impl<'a> Lower<'a> {
             of: self.of,
             first: None,
         };
-        let plan = self.plan(p, &mut faults);
+        let plan = match self.outside {
+            Some(why) => {
+                faults.add(Reason::Foreign, p.span, why);
+                None
+            }
+            None => self.plan(p, &mut faults),
+        };
         let outcome = match (faults.first, plan) {
             (None, Some(plan)) => match self.items(id, &plan) {
                 Ok(items) => Ok(items),
@@ -413,6 +438,7 @@ impl<'a> Lower<'a> {
         for l in &paths.leaves {
             self.check(l.value, &mut reads, faults);
         }
+        self.numeric(&paths, faults);
         self.kept(target, &pieces, &paths, faults);
         self.switched_off(&paths, faults);
         self.waits_for(p, reads, faults);
@@ -443,15 +469,7 @@ impl<'a> Lower<'a> {
             }
         };
         match self.classes[target.index()] {
-            // Of several values, which one it is depends on a signal (WS-3).
-            Class::Numeric if !matches!(paths.form, Form::Simple) => {
-                let place = paths
-                    .leaves
-                    .first()
-                    .map_or(stmt.span, |l| self.unit.exprs[l.value.index()].span);
-                faults.add(Reason::Type, place, NOT_STATIC);
-            }
-            Class::Discrete | Class::Numeric | Class::Access => {}
+            Class::Discrete | Class::Access => {}
             Class::Dynamic => later(faults, x.span, "a subtype with a range that is not static"),
             Class::Unknown(u) => faults.unknown(u, x.span),
         }
@@ -653,6 +671,7 @@ impl<'a> Lower<'a> {
         for e in more {
             if let Some(v) = e.value {
                 self.check(v, &mut Vec::new(), faults);
+                self.only_static(vec![v], faults);
             }
         }
         let time = |e: Option<ExprId>, what: &str, clause: &str, faults: &mut Faults<'_>| match e {
@@ -867,27 +886,101 @@ impl<'a> Lower<'a> {
         }
     }
 
+    /// Whether the expression is a value, a constant or a conversion of one: all
+    /// that a physical or floating-point value can be (WS-3).
+    fn is_fixed<'e>(
+        &self,
+        mut kind: &'e design::ExprKind,
+        of: &dyn Fn(ExprId) -> Option<&'e design::ExprKind>,
+    ) -> bool {
+        loop {
+            let declared = match kind {
+                design::ExprKind::Value(_) => return true,
+                design::ExprKind::Object(o) => &self.unit.objects[o.index()].kind,
+                design::ExprKind::Global(g) => &self.unit.globals[g.index()].kind,
+                design::ExprKind::Convert(x) => match of(*x) {
+                    Some(k) => {
+                        kind = k;
+                        continue;
+                    }
+                    None => return false,
+                },
+                _ => return false,
+            };
+            return matches!(declared, ObjectKind::Constant);
+        }
+    }
+
+    /// Look at what an assignment consists of for a physical or floating-point
+    /// value that is not static (WS-3).
+    fn numeric(&self, paths: &Paths<'_>, faults: &mut Faults<'_>) {
+        let mut all: Vec<ExprId> = paths.leaves.iter().map(|l| l.value).collect();
+        // Of several values, which one it is depends on a signal.
+        if !matches!(paths.form, Form::Simple) {
+            for x in all.iter().map(|v| &self.unit.exprs[v.index()]) {
+                if x.ty.known().is_some_and(|t| self.is_numeric(*t)) {
+                    faults.add(Reason::Type, x.span, NOT_STATIC);
+                }
+            }
+        }
+        match &paths.form {
+            Form::Simple => {}
+            Form::Select(conditions) => all.extend(conditions),
+            Form::Case { selector, .. } => all.push(*selector),
+        }
+        self.only_static(all, faults);
+    }
+
+    /// The same for the expressions `todo` and all they consist of, also where
+    /// a name goes through it.
+    fn only_static(&self, mut todo: Vec<ExprId>, faults: &mut Faults<'_>) {
+        let of = |x: ExprId| Some(&self.unit.exprs[x.index()].kind);
+        while let Some(e) = todo.pop() {
+            let x = &self.unit.exprs[e.index()];
+            let numeric = x.ty.known().is_some_and(|t| self.is_numeric(*t));
+            if numeric && !self.is_fixed(&x.kind, &of) {
+                faults.add(Reason::Type, x.span, NOT_STATIC);
+            }
+            operands(&x.kind, &mut todo);
+        }
+    }
+
+    /// The same for the entries of a process, from `first` on.
+    fn numeric_entry(&self, first: usize) -> Option<Fault> {
+        let exprs = &self.out.exprs;
+        let of = |x: ExprId| match &exprs[x.index()].kind {
+            ExprKind::Design(k) => Some(k),
+            _ => None,
+        };
+        let entries = (first..exprs.len()).map(|i| ExprId(i as u32));
+        let mut entries = entries.filter(|e| self.is_numeric(exprs[e.index()].ty));
+        let found = entries.find(|e| !of(*e).is_some_and(|k| self.is_fixed(k, &of)))?;
+        Some(Fault {
+            reason: Reason::Type,
+            span: exprs[found.index()].span,
+            message: NOT_STATIC.to_owned(),
+            unknown: None,
+        })
+    }
+
+    fn is_numeric(&self, t: TypeId) -> bool {
+        match self.numeric.get(t.index()) {
+            Some(n) => *n,
+            // One the stage adds is an array of a type of the design.
+            None => match &self.types.get(t).kind {
+                TypeKind::Array { element, .. } => self.is_numeric(*element),
+                _ => false,
+            },
+        }
+    }
+
     fn check_type(&self, x: &design::Expr, faults: &mut Faults<'_>) {
         let t = match x.ty {
             Known::Known(t) => t,
             Known::Unknown(u) => return faults.unknown(u, x.span),
         };
-        let fixed = match &x.kind {
-            design::ExprKind::Value(_) => true,
-            design::ExprKind::Object(o) => {
-                matches!(self.unit.objects[o.index()].kind, ObjectKind::Constant)
-            }
-            design::ExprKind::Global(g) => {
-                matches!(self.unit.globals[g.index()].kind, ObjectKind::Constant)
-            }
-            _ => false,
-        };
         match self.classes[t.index()] {
             Class::Discrete => {}
-            Class::Numeric if fixed => {}
-            Class::Numeric => {
-                faults.add(Reason::Type, x.span, NOT_STATIC);
-            }
             Class::Access => {
                 let message = "an access value, a file or a protected object is read";
                 faults.add(Reason::SideEffect, x.span, message);
@@ -1295,6 +1388,7 @@ impl<'a> Lower<'a> {
         let mut entries = Entries::default();
         let before = self.out.exprs.len();
         let built = self.build(&mut entries, id, plan);
+        let built = built.and_then(|items| self.numeric_entry(before).map_or(Ok(items), Err));
         if built.is_err() {
             self.out.exprs.truncate(before);
         }
