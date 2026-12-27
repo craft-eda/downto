@@ -302,7 +302,7 @@ impl Ev<'_> {
         // One named where this instance is declared, which may belong to
         // such a package in turn.
         let Overload::Decl(a) = o else { return None };
-        let outer = self.outer_scope(&sc.info);
+        let outer = self.outer_scope(&sc.info)?;
         let saved = std::mem::replace(&mut self.inst.cur, outer);
         let found = self.find_homed(a);
         self.inst.cur = saved;

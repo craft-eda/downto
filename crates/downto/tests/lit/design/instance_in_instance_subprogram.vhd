@@ -10,7 +10,7 @@
 -- CHECK-NEXT: o <= subprogram 1(i) : type 0
 -- CHECK-NEXT: subprogram 0: function work.top(rtl).pi(body).outer[std.standard.integer return std.standard.integer].l1.lf[std.standard.integer return std.standard.integer] return type 0 in subprogram 1 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
--- CHECK-NEXT: return value ((a + y) + w) : type 2
+-- CHECK-NEXT: return value ((a + 7) + 3) : type 2
 -- CHECK-NEXT: subprogram 1: function work.top(rtl).pi.outer[std.standard.integer return std.standard.integer] return type 0 in block 0 at
 -- CHECK-NEXT: parameter n : constant in type 0 at
 -- CHECK-NEXT: constant y of work.top(rtl).pi(body).outer[std.standard.integer return std.standard.integer].l1 : type 0 = 7 at

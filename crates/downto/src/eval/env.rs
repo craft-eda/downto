@@ -1192,7 +1192,8 @@ impl Ev<'_> {
     /// here, but those without a value.
     pub(crate) fn declared(&mut self) -> Vec<(DeclKey, DeclVal)> {
         let mut out = Vec::new();
-        // What a generic package declares has a value in its instances alone.
+        // The declarations of a generic package are elaborated with each of
+        // its instances alone (LRM 14.4.2.9).
         let nested = InNested::of(self.db, self.project, self.root_arena());
         for i in (0..self.decl_count()).filter(|&i| !nested.has(i)) {
             let Some(k) = self.root_cx.table_key(DeclId(i as u32)) else {

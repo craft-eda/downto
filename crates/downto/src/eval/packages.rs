@@ -675,6 +675,11 @@ impl Ev<'_> {
         if !subprogram_site(site) {
             return None;
         }
+        // An uninstantiated one is elaborated with the instances of the package
+        // around it, not with the subprogram (LRM 14.4.2.9).
+        if super::instances::in_nested_uninstantiated(self.db, self.project, k) {
+            return None;
+        }
         if !self.inst.called.contains_key(&k.arena) {
             let found = self.subprogram_instances(k.arena, env.clone());
             self.inst.called.insert(k.arena, found);
@@ -1339,8 +1344,8 @@ impl Ev<'_> {
         }
     }
 
-    /// [`Self::elaborate_inside`] for the instances around the root one: each
-    /// is elaborated in the same block or call, up to the one in it.
+    /// [`Self::elaborate_inside`] for the instances around the root one: the
+    /// block or call that elaborates it elaborates those too (LRM 14.4.2.9).
     fn elaborate_around(&mut self) {
         let mut at = self.inst.root;
         while let Some(s) = self.inst.get(at)
