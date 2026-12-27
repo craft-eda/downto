@@ -588,10 +588,13 @@ impl<'a> Walker<'a> {
         let spec_items = items(self.db, arena);
         let st = spec_items.tree();
         let spec_table = table(self.db, arena);
-        // The declarations of the body region by designator, in order.
+        // The declarations of the body region by designator, in order. An
+        // attribute specification has the name of its attribute and declares
+        // nothing (LRM 7.2).
         let mut by_name: FastMap<&Name, Vec<DeclId>> = FastMap::default();
         for e in &tree.region(body_region).entries {
             if let EntryKind::Decl(d) = e.kind
+                && !matches!(tree.decl(d).kind, DeclKind::AttributeSpec { .. })
                 && let Some(name) = &tree.decl(d).name
             {
                 by_name.entry(name).or_default().push(d);

@@ -147,6 +147,8 @@ impl Build<'_> {
                     parts
                 }
             };
+            let id = ProcessId(self.processes.len() as u32);
+            self.labels(st.label.as_ref(), Attributed::Process(id));
             self.processes.push(Process {
                 label: st.label.clone(),
                 region: self.region,

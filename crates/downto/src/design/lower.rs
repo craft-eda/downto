@@ -6,6 +6,7 @@
 //! together. The blocks of the unit are walked as elaboration walked them,
 //! with what it kept of each (`crate::elab::Typed`).
 mod actual;
+mod attribute;
 mod block;
 mod expr;
 mod process;
@@ -29,7 +30,9 @@ use crate::ty::{self, AliasTy, DeclTy, ResolutionInd, Subtype, Ty, Uninstantiate
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// What this version leaves out of every unit.
+/// What this version leaves out of every unit, or gives only in part: of the
+/// attributes those of declarations outside the unit and those that
+/// subprogram bodies declare.
 const PENDING: &[Part] = &[Part::Attributes];
 
 /// Where an entry of a unit is in the sources, free of byte offsets.
@@ -295,6 +298,7 @@ fn unit(
     b.statements(top, dead(&b, &generics))?;
     b.end()?;
     b.number_callees();
+    let attributes = b.attributes()?;
     let unit = Unit {
         library: id.library,
         entity: id.primary,
@@ -314,7 +318,7 @@ fn unit(
         subprograms: b.subprograms.list,
         exprs: b.exprs,
         stmts: b.stmts,
-        attributes: Vec::new(),
+        attributes,
         pending: PENDING.to_vec(),
     };
     Ok(Lowered {
@@ -582,6 +586,7 @@ struct Build<'a> {
     /// Why each subprogram is no callee.
     callees: FastMap<DeclKey, UnknownId>,
     subprograms: subprogram::Callees,
+    attributes: attribute::Attributes,
     /// The blocks around what is being lowered, then the process, then the
     /// callees.
     contexts: Vec<subprogram::Context<'a>>,
@@ -697,6 +702,7 @@ impl<'a> Build<'a> {
             differ: FastMap::default(),
             callees: FastMap::default(),
             subprograms: subprogram::Callees::default(),
+            attributes: attribute::Attributes::default(),
             contexts: Vec::new(),
             shaping: shaping::Shaping::default(),
             substs: std::cell::RefCell::default(),

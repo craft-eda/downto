@@ -2331,6 +2331,28 @@ fn design_blocks(n: usize) -> String {
     top("", &(0..n).map(block).collect::<String>())
 }
 
+/// `n` signals and `n` blocks, each with an attribute of its own, one that
+/// `others` gives and one that `all` gives.
+fn design_attributes(n: usize) -> String {
+    let list = |f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<String>();
+    let signals = list(&|i| {
+        format!(
+            "  signal s{i} : bit;\n  attribute a of s{i} : signal is {i};\n  \
+             attribute b of b{i} : label is {i};\n"
+        )
+    });
+    let blocks = list(&|i| {
+        format!(
+            "  b{i} : block is\n    signal s : bit;\n    attribute a of others : signal is {i};\n  \
+             begin\n  end block;\n"
+        )
+    });
+    let declared = "  attribute a : integer;\n  attribute b : integer;\n  attribute c : integer;\n";
+    let rest = "  attribute a of others : signal is 1;\n  attribute b of others : signal is 2;\n  \
+                attribute c of all : signal is 3;\n  attribute c of all : label is 4;\n";
+    top(&format!("{declared}{signals}{rest}"), &blocks)
+}
+
 /// `n` instances with a generic of their own that is not known, because of an
 /// error of its own or because it is not evaluated.
 fn design_unknown_generics(n: usize, error: bool) -> String {
@@ -2435,6 +2457,7 @@ fn designs_are_lowered_in_linear_work() {
         design_work(&design_iterations(n))
     });
     assert_linear("block statements", n, |n| design_work(&design_blocks(n)));
+    assert_linear("attributes", n, |n| design_work(&design_attributes(n)));
 }
 
 /// A deep hierarchy, a chain of nested blocks and a composite default of

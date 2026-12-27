@@ -177,6 +177,10 @@ impl<'a> Build<'a> {
                         stack.extend(parts);
                     }
                 }
+                // Those of a subprogram are elaborated at each call (LRM 14.6).
+                (DeclKind::AttributeSpec { .. }, _) if !self.is_inside() => {
+                    self.specified(&source, d, instance.as_ref())?;
+                }
                 (DeclKind::Subtype, _) if self.is_inside() && key.instance.is_none() => {
                     if let Some(DeclData::Subtype(x)) = source.data().get(d.0 as usize) {
                         self.local_subtype(&key, *x)?;
@@ -783,6 +787,8 @@ impl<'a> Build<'a> {
             (None, None) => return broken(format!("{what} is not known for no reason")),
         };
         if instance {
+            let id = InstanceId(self.instances.len() as u32);
+            self.labels(Some(label), Attributed::Instance(id));
             self.instances.push(model::Instance {
                 label: label.clone(),
                 region: around,
@@ -887,6 +893,7 @@ impl<'a> Build<'a> {
     /// Add a block of the statement `c` within the one being lowered.
     fn enter(&mut self, c: &Child, kind: RegionKind, span: SpanId) -> RegionId {
         let id = RegionId(self.regions.len() as u32);
+        self.labels(Some(&c.label), Attributed::Region(id));
         self.regions.push(Region {
             parent: Some(self.region),
             label: Some(c.label.clone()),

@@ -1,12 +1,13 @@
 //! The `design` dumps: the typed design as text for people and as JSON for
 //! programs. Both begin with the name and version of the format.
+use crate::base::Name;
 use crate::design::{
-    ArrayValue, BaseType, Binding, BlackBoxGenericKind, Bounds, Connection, Conversion,
+    ArrayValue, Attributed, BaseType, Binding, BlackBoxGenericKind, Bounds, Connection, Conversion,
     DeclarationId, Design, DesignReport, DesignUnit, Direction, Elements, FORMAT, FileOpen,
     Generic, GenericKind, GlobalOrigin, IndexRange, Init, Instance, Known, Mode, Object, ObjectId,
-    ObjectKind, Operation, PackageActual, Port, Range, Real, Region, RegionKind, Resolution,
-    Segment, Selector, SignalKind, SourceSpan, SubprogramActual, Type, TypeId, TypeKind, UnknownId,
-    VERSION, Value,
+    ObjectKind, Operation, PackageActual, Port, Range, Real, Region, RegionId, RegionKind,
+    Resolution, Segment, Selector, SignalKind, SourceSpan, SubprogramActual, Type, TypeId,
+    TypeKind, UnknownId, VERSION, Value,
 };
 use std::fmt::Write as _;
 
@@ -51,6 +52,7 @@ const LITERALS: usize = 32;
 ///   std.standard.integer] return type 0 at t.vhd:230..233
 ///     parameter a : constant in type 0 at t.vhd:234..235
 ///     return (a + 1) : type 0
+///   attribute work.top(rtl).keep of signal s : type 3 = true at t.vhd:250..254
 ///   not yet emitted: attributes (DS-5)
 /// ```
 pub fn design(report: &DesignReport) -> String {
@@ -191,8 +193,52 @@ impl Text<'_> {
         for (i, s) in u.subprograms.iter().enumerate() {
             self.callee(i, s, out);
         }
+        for a in &u.attributes {
+            let _ = writeln!(
+                out,
+                "  attribute {} of {} : {} = {} at {}",
+                self.name(a.declaration),
+                self.decorated(a.of),
+                type_ref(&a.ty),
+                self.known(&a.value, &a.ty),
+                place(a.span)
+            );
+        }
         for p in &u.pending {
             let _ = writeln!(out, "  not yet emitted: {} ({})", p.word(), p.requirement());
+        }
+    }
+
+    /// What an attribute belongs to, with its block where that is not the one
+    /// of the design entity.
+    fn decorated(&self, of: Attributed) -> String {
+        let u = &self.unit.unit;
+        let label = |l: &Option<Name>| l.as_ref().map_or("?", |l| l.as_str()).to_owned();
+        let (text, region) = match of {
+            Attributed::Entity => ("entity".to_owned(), RegionId(0)),
+            Attributed::Architecture => ("architecture".to_owned(), RegionId(0)),
+            Attributed::Object(o) => {
+                let o = &u.objects[o.index()];
+                (self.object_name(o), o.region)
+            }
+            Attributed::Instance(i) => {
+                let i = &u.instances[i.index()];
+                (format!("instance {}", i.label), i.region)
+            }
+            Attributed::Process(p) => {
+                let p = &u.processes[p.index()];
+                (format!("process {}", label(&p.label)), p.region)
+            }
+            Attributed::Region(r) => return format!("block {}", r.0),
+            Attributed::Statement(s) => {
+                let s = &u.stmts[s.index()];
+                return format!("statement {}", label(&s.label));
+            }
+            Attributed::Declaration(d) => return self.name(d),
+        };
+        match region {
+            RegionId(0) => text,
+            RegionId(r) => format!("{text} in block {r}"),
         }
     }
 
@@ -231,6 +277,18 @@ impl Text<'_> {
     }
 
     fn object(&self, o: &Object, indent: &str, out: &mut String) {
+        let _ = writeln!(
+            out,
+            "{indent}{} : {} at {}",
+            self.object_name(o),
+            self.object_text(&o.kind, &o.ty, &o.init),
+            self.place(self.unit.span(o.span))
+        );
+    }
+
+    /// The class and the name of an object, with the package that declares
+    /// it.
+    fn object_name(&self, o: &Object) -> String {
         let word = match &o.kind {
             ObjectKind::Port { .. } => "port",
             ObjectKind::Signal { .. } => "signal",
@@ -242,16 +300,10 @@ impl Text<'_> {
             ObjectKind::Bound => "bound",
             ObjectKind::Parameter => "parameter",
         };
-        let name = match o.package {
-            Some(p) => format!("{} of {}", o.name, self.name(p)),
-            None => o.name.to_string(),
-        };
-        let _ = writeln!(
-            out,
-            "{indent}{word} {name} : {} at {}",
-            self.object_text(&o.kind, &o.ty, &o.init),
-            self.place(self.unit.span(o.span))
-        );
+        match o.package {
+            Some(p) => format!("{word} {} of {}", o.name, self.name(p)),
+            None => format!("{word} {}", o.name),
+        }
     }
 
     /// The subtype, resolution and initial value of an object.

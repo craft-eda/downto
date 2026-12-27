@@ -2,6 +2,9 @@
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: type 0: integer = std.standard.integer range -2147483648 to 2147483647
 -- CHECK-NEXT: type 1: std.standard.integer range -2147483648 to 2147483647
+-- CHECK-NEXT: type 2: positive = std.standard.integer range 1 to 2147483647
+-- CHECK-NEXT: type 3: character = std.standard.character enumeration (256 literals)
+-- CHECK-NEXT: type 4: std.standard.string array (type 2 range 1 to 5) of type 3
 -- CHECK-NEXT: port i : in type 0, unresolved at
 -- CHECK-NEXT: port o : out type 0, unresolved at
 -- CHECK-NEXT: process in block 0: process on list i at

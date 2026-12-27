@@ -21,7 +21,7 @@ Stages land in order. Later stages may start on the subset earlier stages alread
 
 ### Slices of the design stage
 
-Each slice delivers the requirements below for the constructs it names, and removes the matching pending marker (DS-12) from every unit. A requirement with a slice still to come has no indexed example for that part. DS-1, DS-3, DS-12 and DS-13 hold for whatever is emitted, so every later slice extends their fixtures.
+Each slice delivers the requirements below for the constructs it names, and the last one for a part removes the matching pending marker (DS-12) from every unit. A requirement with a slice still to come has no indexed example for that part. DS-1, DS-3, DS-12 and DS-13 hold for whatever is emitted, so every later slice extends their fixtures.
 
 | Slice | Requirements | Deliverable |
 |---|---|---|
@@ -29,7 +29,8 @@ Each slice delivers the requirements below for the constructs it names, and remo
 | D2 | DS-2, DS-4, DS-5, DS-6, DS-7 | One unit per specialisation, port defaults, declared objects with their values, blocks, instances with bindings and connections, black boxes for components bound to no design entity |
 | D3a | DS-8, DS-9 | Expressions as typed trees, in port maps and guard conditions too, and concurrent signal assignments as their equivalent processes |
 | D3b | DS-5, DS-8, DS-9 | Process statements with their objects, concurrent procedure calls and assertions as their equivalent processes, and sequential statements |
-| D3c | DS-5 | The user-defined attributes of what the design lists, whose values can be any expression |
+| D3c | DS-5 | The user-defined attributes that the declarative parts and package instances of a unit give, with their values |
+| D3d | DS-5 | The user-defined attributes of the declarations outside a unit that it names and of what subprogram bodies declare, and values that read signals, variables or other user-defined attributes |
 | D4 | DS-10 | Subprograms, one per call shape, but for methods and the instances of generic subprograms |
 | D4b | DS-10 | The callees D4 leaves unknown: methods of protected types with their private variables, instances of generic subprograms, what a generic denotes that a design entity around the unit declares, the values that an instance in a subprogram makes of the generics of a package instance around it, and its subtypes of the types of that one in a generate statement |
 | D5 | DS-11 | Identity of predefined operations and of the functions of the IEEE packages |
