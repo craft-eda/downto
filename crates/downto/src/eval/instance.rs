@@ -41,7 +41,9 @@ use super::order::{self, Step};
 use super::{ArenaValues, Const, DeclVal, Issue, Loc, Stop, Why, arena_values, needs_instance};
 use crate::base::{FastMap, FastSet};
 use crate::db::{Db, Project};
-use crate::hir::{self, Actual as HirActual, DeclData, DeclId, DeclKind, ExprId, SubprogramForm};
+use crate::hir::{
+    self, Actual as HirActual, DeclData, DeclId, DeclKind, ExprId, RegionId, SubprogramForm,
+};
 use crate::resolve::{Arena, Container, DeclKey, Def, Instance, RegionSeg, Res, table_query};
 use crate::ty::{
     self, Overload, Shape, Ty, Uninstantiated, association, decl_kind, generic_map, shape,
@@ -799,19 +801,17 @@ pub(crate) fn generic_depths_query(
         return Arc::from([]);
     }
     let table = table_query(db, file, ast, key);
-    let key = |i: usize| table.key(DeclId(i as u32));
-    let paths: crate::base::FastSet<Vec<RegionSeg>> = (0..tree.decls.len())
+    // By their regions, as a package that lost its name to a syntax error has
+    // no key, and its declarations are elaborated no more than those of others.
+    let path = |r: RegionId| Some(&table.region_paths.get(r.0 as usize)?[..]);
+    let paths: crate::base::FastSet<&[RegionSeg]> = (0..tree.decls.len())
         .filter(|&i| generic(i))
-        .filter_map(key)
-        .map(|k| {
-            let mut path = k.region.to_vec();
-            path.push(RegionSeg::Decl(k.name.clone(), k.which.clone()));
-            path
-        })
+        .filter_map(|i| path(tree.decls[i].region?))
         .collect();
     (0..tree.decls.len())
         .map(|i| {
-            let region = key(i).map_or(&[][..], |k| &k.region[..]);
+            let region = table.at.get(i).and_then(|(r, _)| path(*r));
+            let region = region.unwrap_or_default();
             (1..=region.len())
                 .rev()
                 .find(|&n| paths.contains(&region[..n]))
@@ -1052,7 +1052,10 @@ fn values_with(
             {
                 continue;
             }
-            if let Some(k) = ev.root_cx.table_key(d) {
+            if let Some(k) = ev.root_cx.table_key(d)
+                // Its own instance is declared in the arena too, and is not in it.
+                && shape.inside(&k)
+            {
                 let site = ev.map_container(&Container::Decl(k.clone()));
                 let _ = ev.nested_values(&site);
             }
