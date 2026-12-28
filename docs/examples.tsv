@@ -433,8 +433,12 @@ WS-3	lit::word
 WS-4	lit::word
 WS-4	words_have_a_json_form
 WS-5	lit::word
+WS-5	registers_change_when_their_source_does
 WS-6	lit::word
 WS-6	items_have_the_values_of_the_source
+WS-7	lit::word
+WS-7	registers_change_when_their_source_does
+WS-7	shapes_have_items_or_their_reason_in_every_place
 WS-12	lit::word
 WS-12	shapes_have_items_or_their_reason_in_every_place
 WS-12	mutated_fixtures_have_words
@@ -444,4 +448,6 @@ WS-13	words_have_a_json_form
 WS-14	shapes_have_items_or_their_reason_in_every_place
 WS-14	moving_text_keeps_the_words
 WS-15	a_process_has_a_budget_of_steps
+WS-15	edges_have_a_limit
+WS-15	registers_are_linear_and_need_no_stack
 WS-15	words_are_linear_and_need_no_stack

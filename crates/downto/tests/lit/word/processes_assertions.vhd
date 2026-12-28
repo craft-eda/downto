@@ -15,9 +15,9 @@
 -- CHECK-NEXT: data: ieee.std_logic_1164."and"[ieee.std_logic_1164.std_ulogic, ieee.std_logic_1164.std_ulogic return ieee.std_logic_1164.std_ulogic](a, b)
 -- CHECK-NEXT: left out: assertion at t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: left out: assertion at t.vhd:{{[0-9.]+}}
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process without a sensitivity list is not lowered by this version of the stage
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: no items
+-- CHECK-NEXT: left out: assertion at t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the process has no items: a process without a sensitivity list is not lowered by this version of the stage (in work.top(rtl))
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

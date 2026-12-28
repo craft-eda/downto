@@ -1,4 +1,5 @@
-//! The signals whose activity a design observes (WS-2).
+//! The signals whose activity a design observes (WS-2), and the clocks that
+//! an item drives (WS-7): both go by the nets of the design.
 //!
 //! A signal is active in a simulation cycle without an event on it when a
 //! driver takes the value that it has (LRM 14.7.3.1). An item does not make
@@ -9,6 +10,7 @@
 //! name. So is what can stand below a part of the hierarchy that is missing
 //! ([`is_incomplete`]).
 use super::expr::operands;
+use super::model::{Driven, ItemKind, WordUnit};
 use super::sources::Sources;
 use crate::base::{FastMap, FastSet};
 use crate::design::{
@@ -64,6 +66,15 @@ struct Reached {
 impl Reached {
     fn object(&self, unit: usize, o: ObjectId) -> bool {
         self.objects.get(unit).is_some_and(|s| s.contains(&o))
+    }
+
+    fn global(&self, unit: &Unit, g: GlobalId) -> bool {
+        match unit.globals[g.index()].origin {
+            GlobalOrigin::Package(d) => {
+                !self.globals.is_empty() && self.globals.contains(&unit.expanded_name(d))
+            }
+            GlobalOrigin::External(_) => false,
+        }
     }
 }
 
@@ -693,11 +704,10 @@ impl Observed {
     }
 
     pub fn global(&self, unit: &Unit, g: GlobalId) -> Option<Reader> {
-        let GlobalOrigin::Package(d) = unit.globals[g.index()].origin else {
+        if let GlobalOrigin::External(_) = unit.globals[g.index()].origin {
             return Some(Reader::Attribute);
-        };
-        let of = |r: &Reached| !r.globals.is_empty() && r.globals.contains(&unit.expanded_name(d));
-        self.reader(of, self.packages)
+        }
+        self.reader(|r| r.global(unit, g), self.packages)
     }
 }
 
@@ -762,5 +772,55 @@ impl Nets {
             }
         }
         out
+    }
+}
+
+/// Mark each clock of a register that an item of `units`, the words of
+/// `design`, drives: one that is of a net with the target of an item. A part of
+/// a signal counts as the whole of it.
+pub(super) fn mark_driven(design: &Design, units: &mut [WordUnit]) {
+    let is_register =
+        |w: &WordUnit| (w.items.iter()).any(|i| matches!(i.kind, ItemKind::Register { .. }));
+    if !units.iter().any(is_register) {
+        return;
+    }
+    let root = |of: Driven| match of {
+        Driven::Object(o) => Some(Root::Object(o)),
+        Driven::Global(g) => Some(Root::Global(g)),
+        Driven::State(_) => None,
+    };
+    let seeds = units.iter().map(|w| {
+        let mut list: Vec<Root> = w.items.iter().filter_map(|i| root(i.target.of)).collect();
+        // The items of the parts of a signal follow each other.
+        list.dedup();
+        list
+    });
+    let seeds: Vec<Vec<Root>> = seeds.collect();
+    let driven = Nets::new(design).reached(design, &seeds, false);
+    for (i, (d, w)) in design.units.iter().zip(units).enumerate() {
+        let WordUnit { items, exprs, .. } = w;
+        for item in items {
+            let ItemKind::Register { clocks, .. } = &mut item.kind else {
+                continue;
+            };
+            for c in clocks {
+                // The name has static indexes alone.
+                let mut at = c.edge.clock;
+                c.driven = loop {
+                    let super::ExprKind::Design(k) = &exprs[at.index()].kind else {
+                        break false;
+                    };
+                    at = match k {
+                        ExprKind::Object(o) => break driven.object(i, *o),
+                        ExprKind::Global(g) => break driven.global(&d.unit, *g),
+                        ExprKind::Index { prefix, .. }
+                        | ExprKind::Slice { prefix, .. }
+                        | ExprKind::Field { prefix, .. }
+                        | ExprKind::Convert(prefix) => *prefix,
+                        _ => break false,
+                    };
+                };
+            }
+        }
     }
 }

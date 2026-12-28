@@ -1,13 +1,16 @@
 //! The words of a unit: the items of its processes, and the refusals of those
 //! that have none.
 //!
-//! [`process`] lowers process statements and assertions. A concurrent signal
-//! assignment is looked at first and lowered after. [`Lower::plan`] executes
+//! [`process`] lowers process statements, assertions and conditional signal
+//! assignments with an edge. Any other concurrent signal assignment is looked
+//! at first and lowered after. [`Lower::plan`] executes
 //! its statement and finds the reasons against items for it. Only where there
 //! is none are its expressions copied and its items made, so nothing is left
 //! of a process that is refused.
+mod edges;
 mod parts;
 mod process;
+mod register;
 
 use super::activity::{Observed, Reader, is_edge};
 use super::expr::{operands, renamed};
@@ -229,6 +232,8 @@ pub(super) struct Lower<'a> {
     numeric: Vec<bool>,
     /// The declaration of STD_ULOGIC, if the unit names it.
     logic: Option<DeclarationId>,
+    /// Whether each expression has an edge in it; empty where none has.
+    edges: Vec<bool>,
     /// The mode of each port.
     modes: FastMap<ObjectId, Mode>,
     /// The implicit signals GUARD.
@@ -239,6 +244,29 @@ pub(super) struct Lower<'a> {
     declared: FastMap<ProcessId, Vec<u32>>,
     spare: process::Spare,
     out: WordUnit,
+}
+
+/// When a process with one place to wait runs its other statements.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum When {
+    /// At the start, and then for each event on a signal it waits for.
+    Each,
+    /// For each event after which the condition holds.
+    First,
+    /// So too, and at the start without the condition.
+    Last,
+}
+
+/// How a process waits.
+struct Waits<'a> {
+    /// The names of the signals.
+    on: &'a [ExprId],
+    condition: Option<ExprId>,
+    when: When,
+    /// The other statements.
+    body: &'a [StmtId],
+    /// The place of the wait statement, or of the process without one.
+    span: SpanId,
 }
 
 /// The expressions of one process.
@@ -297,6 +325,7 @@ pub(super) fn unit(
         classes: classes(&unit.types),
         numeric: numeric(&unit.types),
         logic: logic(unit),
+        edges: edges::with_edges(unit),
         modes,
         guards,
         off: FastMap::default(),
@@ -390,7 +419,9 @@ impl<'a> Lower<'a> {
                                 signal or a call of a procedure";
                     later(&mut faults, p.span, what);
                 }
-                done = self.run(id, &mut faults);
+                if let Some(waits) = self.waits(p, &mut faults) {
+                    done = self.run(id, &waits, &mut faults);
+                }
                 None
             }
             None => self.plan(p, &mut faults),
@@ -432,16 +463,153 @@ impl<'a> Lower<'a> {
     }
 
     /// Whether [`Lower::run`] looks at the process: it has statements of its
-    /// own or is an assertion, and waits at the end alone.
+    /// own, is an assertion, or is a conditional assignment with an edge.
     fn is_run(&self, p: &design::Process) -> bool {
-        let is_unknown =
-            |s: &StmtId| matches!(self.unit.stmts[s.index()].kind, StmtKind::Unknown(_));
+        let kind = |s: &StmtId| &self.unit.stmts[s.index()].kind;
         let origin = match p.origin {
             ProcessOrigin::Process => true,
-            ProcessOrigin::Assertion => !p.body.iter().any(is_unknown),
+            ProcessOrigin::Assertion => {
+                p.sensitivity != Sensitivity::None
+                    && !p
+                        .body
+                        .iter()
+                        .any(|s| matches!(kind(s), StmtKind::Unknown(_)))
+            }
+            ProcessOrigin::Assignment => p.body.iter().any(|s| match kind(s) {
+                StmtKind::If { branches, .. } => {
+                    branches.iter().any(|b| self.has_edge(b.condition))
+                }
+                _ => false,
+            }),
             _ => false,
         };
-        origin && !p.postponed && p.sensitivity != Sensitivity::None
+        origin && !p.postponed
+    }
+
+    /// How the process waits, if it does in one place that is the first or
+    /// last of its statements (LRM 10.2, 11.3, RTL 6.1.3.2).
+    fn waits(&self, p: &'a design::Process, faults: &mut Faults<'_>) -> Option<Waits<'a>> {
+        if let Sensitivity::List(on) | Sensitivity::Inferred(on) = &p.sensitivity {
+            return Some(Waits {
+                on,
+                condition: None,
+                when: When::Each,
+                body: &p.body,
+                span: p.span,
+            });
+        }
+        let mut waits = Vec::new();
+        let mut calls = false;
+        let mut todo: Vec<StmtId> = p.body.iter().rev().copied().collect();
+        while let Some(s) = todo.pop() {
+            let stmt = &self.unit.stmts[s.index()];
+            match &stmt.kind {
+                StmtKind::Wait { .. } => waits.push(s),
+                StmtKind::Call(_) => calls = true,
+                // It can be one that waits.
+                StmtKind::Unknown(u) => faults.unknown(*u, stmt.span),
+                StmtKind::If {
+                    branches,
+                    otherwise,
+                } => {
+                    todo.extend(otherwise.iter().rev());
+                    todo.extend(branches.iter().rev().flat_map(|b| b.body.iter().rev()));
+                }
+                StmtKind::Case { alternatives, .. } => {
+                    todo.extend(alternatives.iter().rev().flat_map(|a| a.body.iter().rev()));
+                }
+                StmtKind::Loop { body, .. } => todo.extend(body.iter().rev()),
+                _ => {}
+            }
+        }
+        let mut refuse = |span: SpanId, message: &str| {
+            faults.add(Reason::Wait, span, message);
+            None
+        };
+        let [wait] = waits.as_slice() else {
+            return match waits.get(1) {
+                Some(second) => {
+                    let span = self.unit.stmts[second.index()].span;
+                    refuse(span, "the process waits in more than one place")
+                }
+                None if calls => {
+                    later(
+                        faults,
+                        p.span,
+                        "a process that can wait in a procedure alone",
+                    );
+                    None
+                }
+                None => refuse(p.span, "the process does not wait"),
+            };
+        };
+        let stmt = &self.unit.stmts[wait.index()];
+        let StmtKind::Wait { on, until, timeout } = &stmt.kind else {
+            return None;
+        };
+        if timeout.is_some() {
+            return refuse(stmt.span, "the process waits for a time");
+        }
+        let (when, body) = match p.body.as_slice() {
+            [first, body @ ..] if first == wait => (When::First, body),
+            [body @ .., last] if last == wait => match until {
+                None => (When::Each, body),
+                Some(_) => (When::Last, body),
+            },
+            _ => return refuse(stmt.span, "the process waits between other statements"),
+        };
+        if on.is_empty() && (when != When::Each || until.is_some()) {
+            return refuse(
+                stmt.span,
+                "the process waits for no signal, so it never goes on",
+            );
+        }
+        for e in on {
+            self.check_waited(*e, on, faults);
+        }
+        Some(Waits {
+            on,
+            condition: *until,
+            when,
+            body,
+            span: stmt.span,
+        })
+    }
+
+    /// Look at the element `e` of the names `on` that a wait statement waits
+    /// for. An attribute that is a signal is one (LRM 10.2): `c'stable` has an
+    /// event with `c` and one after it, in a run in which no edge occurs. That
+    /// adds nothing where `c` is waited for too.
+    fn check_waited(&self, e: ExprId, on: &[ExprId], faults: &mut Faults<'_>) {
+        let x = &self.unit.exprs[e.index()];
+        let named = |e: ExprId| name(self.unit, &self.types, e).map(|n| (n.of, n.part));
+        match &x.kind {
+            design::ExprKind::Unknown(u) => faults.unknown(*u, x.span),
+            design::ExprKind::Attribute {
+                prefix,
+                attribute,
+                argument,
+            } => {
+                let with = named(*prefix);
+                let is_edge = attribute.as_str() == "stable" && self.is_zero(*argument);
+                if !(is_edge && with.is_some() && on.iter().any(|o| named(*o) == with)) {
+                    let message = format!("the process waits for the attribute {attribute}");
+                    faults.add(Reason::Attribute, x.span, message);
+                }
+            }
+            _ if named(e).is_none() => later(faults, x.span, "a wait for this expression"),
+            _ => {}
+        }
+    }
+
+    /// Whether the argument of an attribute is absent or zero.
+    fn is_zero(&self, argument: Option<ExprId>) -> bool {
+        argument.is_none_or(|a| {
+            matches!(
+                self.unit.exprs[a.index()].kind,
+                design::ExprKind::Value(Value::Integer(0))
+            )
+        })
     }
 
     /// Add items to those of the unit.
@@ -461,7 +629,7 @@ impl<'a> Lower<'a> {
         }
         let kind = match p.origin {
             ProcessOrigin::Assignment => None,
-            ProcessOrigin::Process => Some("a process without a sensitivity list"),
+            ProcessOrigin::Process => Some("a process"),
             ProcessOrigin::Call => Some("a concurrent procedure call"),
             ProcessOrigin::Assertion => Some("a concurrent assertion"),
             ProcessOrigin::Psl => Some("a PSL directive"),
@@ -496,17 +664,19 @@ impl<'a> Lower<'a> {
             Form::Select(conditions) => {
                 conditions
                     .iter()
-                    .for_each(|c| self.check(*c, Some(&mut reads), faults));
+                    .for_each(|c| self.check(*c, Some(&mut reads), false, faults));
             }
-            Form::Case { selector, .. } => self.check(*selector, Some(&mut reads), faults),
+            Form::Case { selector, .. } => self.check(*selector, Some(&mut reads), false, faults),
         }
         for l in &paths.leaves {
-            self.check(l.value, Some(&mut reads), faults);
+            self.check(l.value, Some(&mut reads), false, faults);
         }
         self.numeric(&paths, faults);
         self.kept(target, &pieces, &paths, faults);
         self.switched_off(&paths, faults);
-        self.waits_for(p, reads, faults);
+        if let Sensitivity::List(on) | Sensitivity::Inferred(on) = &p.sensitivity {
+            self.waits_for(on, reads, faults);
+        }
         let x = &self.unit.exprs[target.index()];
         for p in &pieces {
             self.driven(&p.name, x.span, false, faults);
@@ -727,7 +897,7 @@ impl<'a> Lower<'a> {
         }
         for e in more {
             if let Some(v) = e.value {
-                self.check(v, None, faults);
+                self.check(v, None, false, faults);
                 self.only_static(vec![v], faults);
             }
         }
@@ -892,11 +1062,13 @@ impl<'a> Lower<'a> {
     }
 
     /// Look at the expression `e` for what keeps the process from having
-    /// items, and add the signals it reads to `reads`, if there is one.
+    /// items, and add the signals it reads to `reads`, if there is one. With
+    /// `edges` an edge is no such thing.
     fn check(
         &self,
         e: ExprId,
         mut reads: Option<&mut Vec<(Name, SpanId)>>,
+        edges: bool,
         faults: &mut Faults<'_>,
     ) {
         // With each expression goes whether it can be the outermost of a name.
@@ -937,17 +1109,18 @@ impl<'a> Lower<'a> {
                     argument,
                     ..
                 } => {
-                    let zero = argument.is_none_or(|a| {
-                        matches!(
-                            self.unit.exprs[a.index()].kind,
-                            design::ExprKind::Value(Value::Integer(0))
-                        )
-                    });
-                    self.check_attribute(attribute.as_str(), zero, x.span, faults);
+                    let zero = self.is_zero(*argument);
+                    let edge = match attribute.as_str() {
+                        "event" | "last_value" => true,
+                        name => name == "stable" && zero,
+                    };
+                    if !(edge && edges) {
+                        self.check_attribute(attribute.as_str(), zero, x.span, faults);
+                    }
                     // The prefix is not read.
                     continue;
                 }
-                design::ExprKind::Call(c) => self.check_call(c, x.span, faults),
+                design::ExprKind::Call(c) => self.check_call(c, x.span, edges, faults),
                 _ => {}
             }
             // The last operand is looked at first, so that the first one is
@@ -1063,8 +1236,12 @@ impl<'a> Lower<'a> {
 
     fn check_attribute(&self, name: &str, zero: bool, span: SpanId, faults: &mut Faults<'_>) {
         match name {
-            "event" | "last_value" => later(faults, span, "an edge of a signal"),
-            "stable" if zero => later(faults, span, "an edge of a signal"),
+            "event" => faults.add(Reason::Clock, span, edges::MISUSED),
+            "stable" if zero => faults.add(Reason::Clock, span, edges::MISUSED),
+            "last_value" => {
+                let message = "the attribute last_value reads an earlier value outside an edge";
+                faults.add(Reason::Attribute, span, message);
+            }
             "stable" | "active" | "quiet" | "transaction" | "last_active" | "last_event"
             | "delayed" | "driving" | "driving_value" => {
                 let message =
@@ -1078,7 +1255,7 @@ impl<'a> Lower<'a> {
         }
     }
 
-    fn check_call(&self, c: &Call, span: SpanId, faults: &mut Faults<'_>) {
+    fn check_call(&self, c: &Call, span: SpanId, edges: bool, faults: &mut Faults<'_>) {
         if c.object.is_some() {
             faults.add(Reason::SideEffect, span, "a protected object is read");
         }
@@ -1088,7 +1265,9 @@ impl<'a> Lower<'a> {
                 faults.add(Reason::Attribute, span, "the function now reads the time");
             }
             Callee::Operation(o) if is_edge(self.unit, o) => {
-                later(faults, span, "an edge of a signal");
+                if !edges {
+                    faults.add(Reason::Clock, span, edges::MISUSED);
+                }
             }
             Callee::Operation(_) => {}
             Callee::Subprogram(s) => match &self.unit.subprograms[s.index()].body {
@@ -1448,16 +1627,9 @@ impl<'a> Lower<'a> {
         out
     }
 
-    /// Look for a signal that the process reads and does not wait for (WS-5).
-    fn waits_for(
-        &mut self,
-        p: &design::Process,
-        reads: Vec<(Name, SpanId)>,
-        faults: &mut Faults<'_>,
-    ) {
-        let (Sensitivity::List(list) | Sensitivity::Inferred(list)) = &p.sensitivity else {
-            return;
-        };
+    /// Look for a signal among `reads` that a process which waits for the
+    /// signals `list` does not wait for (WS-5).
+    fn waits_for(&mut self, list: &[ExprId], reads: Vec<(Name, SpanId)>, faults: &mut Faults<'_>) {
         if reads.is_empty() {
             return;
         }

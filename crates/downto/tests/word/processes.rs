@@ -797,7 +797,7 @@ impl Machine<'_> {
             d: &self.report.design.units[0],
             w: &self.report.units[0],
             signals: &self.signals,
-            known: RefCell::default(),
+            known: RefCell::default(), hold: None,
         };
         of.expr(self.exprs[e]?)
     }
@@ -1102,7 +1102,7 @@ fn processes_leave_what_their_statements_do() {
                     d,
                     w,
                     signals,
-                    known: RefCell::default(),
+                    known: RefCell::default(), hold: None,
                 };
                 let mut result = HashMap::new();
                 for i in list {
