@@ -410,7 +410,10 @@ impl<'a> Lower<'a> {
             Ok(items) => Outcome::Items(items),
             Err(fault) => {
                 let refusal = RefusalId(self.out.refusals.len() as u32);
-                let drivers = self.drivers(id);
+                let drivers = match self.spare.driven.take() {
+                    Some(list) => distinct(list),
+                    None => self.drivers(id),
+                };
                 self.out.refusals.push(Refusal {
                     of: Refused::Process(id),
                     reason: fault.reason,
@@ -1904,7 +1907,6 @@ impl<'a> Lower<'a> {
     /// statement drives that the design does not know is not among them.
     fn drivers(&self, id: ProcessId) -> Vec<Target> {
         let mut out = Vec::new();
-        let mut seen: FastSet<(Driven, Vec<Selector>)> = FastSet::default();
         let mut targets: FastSet<ExprId> = FastSet::default();
         let mut names = Vec::new();
         for target in self.targets(id) {
@@ -1921,7 +1923,7 @@ impl<'a> Lower<'a> {
                 let Some(n) = name(self.unit, &self.types, e) else {
                     continue;
                 };
-                if self.is_signal(n.of) && seen.insert((n.of, n.part.clone())) {
+                if self.is_signal(n.of) {
                     out.push(Target {
                         of: n.of,
                         part: n.part,
@@ -1929,8 +1931,17 @@ impl<'a> Lower<'a> {
                 }
             }
         }
-        out
+        distinct(out)
     }
+}
+
+/// The first of those of `list` that are the same.
+fn distinct(mut list: Vec<Target>) -> Vec<Target> {
+    if list.len() > 1 {
+        let mut seen = FastSet::default();
+        list.retain(|t| seen.insert((t.of, t.part.clone())));
+    }
+    list
 }
 
 /// The array that a name of some of its elements is of, as a part of the

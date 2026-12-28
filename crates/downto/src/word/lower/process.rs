@@ -144,6 +144,9 @@ pub(super) struct Spare {
     values: Values,
     todo: Vec<Eval>,
     below: Vec<ExprId>,
+    /// What the targets of a process that is refused name, in the order of the
+    /// source.
+    pub driven: Option<Vec<Target>>,
 }
 
 impl Run<'_> {
@@ -218,14 +221,15 @@ impl<'a> Lower<'a> {
     /// no other one.
     pub(super) fn run(&mut self, id: ProcessId, faults: &mut Faults<'_>) -> Option<Done> {
         let (first, types) = (self.out.exprs.len(), self.types.added.len());
-        let atoms = self.atoms(id, faults);
+        let mut spare = std::mem::take(&mut self.spare);
+        let mut driven = Vec::new();
+        let atoms = self.atoms(id, &mut spare.values, &mut driven, faults);
         let before = Slot {
             held: Held::Before,
             delay: None,
             origin: None,
         };
         let count = atoms.list.len();
-        let spare = std::mem::take(&mut self.spare);
         let mut run = Run {
             atoms,
             slots: vec![before; count],
@@ -251,10 +255,12 @@ impl<'a> Lower<'a> {
             values: run.values,
             todo: run.todo,
             below: run.below,
+            driven: None,
         };
         if faults.first.is_some() {
             self.out.exprs.truncate(first);
             self.types.keep(types, &[]);
+            self.spare.driven = Some(driven);
             return None;
         }
         Some(Done {
@@ -264,18 +270,26 @@ impl<'a> Lower<'a> {
     }
 
     /// The parts that the statements of the process assign, those that are not
-    /// executed included: each of them has a driver (LRM 14.7.2).
-    fn atoms(&self, id: ProcessId, faults: &mut Faults<'_>) -> Atoms {
+    /// executed included: each of them has a driver (LRM 14.7.2). The signals
+    /// among them are added to `driven`.
+    fn atoms(
+        &self,
+        id: ProcessId,
+        seen: &mut Values,
+        driven: &mut Vec<Target>,
+        faults: &mut Faults<'_>,
+    ) -> Atoms {
+        seen.forget(self.unit.exprs.len());
         let mut names: Vec<(Driven, Shape, Vec<Assigned>)> = Vec::new();
         let mut at: FastMap<Driven, usize> = FastMap::default();
-        let mut seen: FastSet<ExprId> = FastSet::default();
         let mut todo: Vec<ExprId> = Vec::new();
         for target in self.targets(id) {
             todo.push(target);
             while let Some(e) = todo.pop() {
-                if !seen.insert(e) {
+                if seen.has(e) {
                     continue;
                 }
+                seen.put(e, None);
                 let x = &self.unit.exprs[e.index()];
                 if let design::ExprKind::Aggregate(list) = &x.kind {
                     todo.extend(list.iter().rev().map(|a| a.value));
@@ -290,8 +304,14 @@ impl<'a> Lower<'a> {
                     Driven::Object(o) if self.unit.objects[o.index()].kind
                         == ObjectKind::Variable { shared: false }
                 );
-                if !is_variable && !self.is_signal(n.of) {
-                    continue;
+                if !is_variable {
+                    if !self.is_signal(n.of) {
+                        continue;
+                    }
+                    driven.push(Target {
+                        of: n.of,
+                        part: n.part.clone(),
+                    });
                 }
                 let whole = match (n.of, n.end) {
                     (_, Some(End::Unknown(u))) => {
