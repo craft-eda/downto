@@ -1896,17 +1896,15 @@ impl<'a> Build<'a> {
         Ok((library, path))
     }
 
-    /// The first declaration of the subprogram `k`, which its body
-    /// completes (LRM 4.3).
+    /// The declaration of the subprogram `k` that its body completes where
+    /// both are in one region, or `k` itself (LRM 4.3).
     fn declared_first(&self, k: &DeclKey) -> DeclKey {
-        let profile = self.profile(k);
-        let table = table(self.db, k.arena);
-        let mut same = table
-            .keys
-            .iter()
-            .flatten()
-            .filter(|o| o.name == k.name && o.region == k.region && self.profile(o) == profile);
-        same.next().unwrap_or(k).clone()
+        let resolved = resolve::resolved(self.db, self.project, k.arena);
+        let spec = resolved.specs.iter().find(|(body, _)| body == k);
+        match spec {
+            Some((_, s)) if s.arena == k.arena && s.region == k.region => s.clone(),
+            _ => k.clone(),
+        }
     }
 
     /// Whether `k`, seen through an instance, is declared in the body of the
@@ -2052,11 +2050,14 @@ impl<'a> Build<'a> {
         let homograph = if table.homograph_count(&k.region, &k.name) < 2 {
             0
         } else {
+            // A body that completes a declaration is not another one.
+            let resolved = resolve::resolved(self.db, self.project, k.arena);
+            let completes = |o: &DeclKey| resolved.specs.iter().any(|(body, _)| body == o);
             let of = table.keys.iter().flatten();
             of.filter(|o| o.name == k.name && o.region == k.region)
                 .take_while(|o| *o != k)
                 .filter(|o| !is_body(ty::decl_kind(self.db, o)))
-                .filter(|o| self.profile(o) == profile)
+                .filter(|o| self.profile(o) == profile && !completes(o))
                 .count() as u32
         };
         let signature = match profile {

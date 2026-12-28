@@ -185,14 +185,18 @@ impl<'a> Ev<'a> {
         k: &DeclKey,
         actuals: &[Actual],
     ) -> R<Option<Value>> {
-        let (body, link, ir, formals) = self.lend(ev, |ev| {
-            let (body, link) = ev.callee_body(e, k)?;
-            let ir = ev.ir(body);
+        let (callee, link, formals) = self.lend(ev, |ev| {
+            let (callee, link) = match ev.callee_body(e, k) {
+                Ok((b, link)) => (ev.body(b), link),
+                Err(Stop::NotStatic(Why::Call)) => ev.bodyless(k)?,
+                Err(s) => return Err(s),
+            };
             ev.inst.cur = link.bscope;
-            let formals = ev.formals(&ir);
+            let formals = ev.formals(&callee.0);
             ev.inst.cur = 0;
-            Ok((body, link, ir, formals?))
+            Ok((callee, link, formals?))
         })?;
+        let ir = callee.0.clone();
         let mut given: Given = Vec::with_capacity(ir.params.len());
         let mut outs: Vec<(u32, Place, ExprId)> = Vec::new();
         let mut shared: Vec<Place> = Vec::new();
@@ -244,7 +248,7 @@ impl<'a> Ev<'a> {
         let (result, slots) = self.lend(ev, |ev| {
             let caller = ev.outermost(ir, slots, None);
             ev.run.frames.push(caller);
-            let mut frame = ev.enter_with(e, k, body, &[], Dest::Hole, &link, Some(given))?;
+            let mut frame = ev.enter_with(e, k, callee, &[], Dest::Hole, &link, Some(given))?;
             frame.outs = copies;
             ev.run.frames.push(frame);
             let v = ev.exec(1)?;

@@ -827,7 +827,8 @@ pub fn interface_map_mismatch(
 /// Rewrite the type of a declaration of an uninstantiated package as seen
 /// through the instance `seen` carries.
 pub(super) fn seen_through(db: &dyn Db, project: Project, t: &mut DeclTy, seen: &DeclKey) {
-    if let Some(s) = Subst::through(db, project, seen) {
+    let declared = crate::resolve::declared_generic(db, project, seen);
+    if let Some(s) = Subst::through(db, project, declared.as_ref().unwrap_or(seen)) {
         s.decl_ty(t);
     }
 }
@@ -836,7 +837,8 @@ pub(super) fn seen_through(db: &dyn Db, project: Project, t: &mut DeclTy, seen: 
 /// package, as the declaration `through` of an instance of the package sees
 /// it. It asks for the types of whole arenas, so typing does not use it.
 pub(crate) fn seen_overload(db: &dyn Db, project: Project, through: &DeclKey, o: &mut Overload) {
-    if let Some(s) = Subst::through(db, project, through) {
+    let declared = crate::resolve::declared_generic(db, project, through);
+    if let Some(s) = Subst::through(db, project, declared.as_ref().unwrap_or(through)) {
         s.operation(o);
     }
 }

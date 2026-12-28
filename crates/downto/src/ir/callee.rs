@@ -76,90 +76,11 @@ pub(crate) fn in_protected(db: &dyn Db, key: &DeclKey) -> bool {
 
 #[salsa::tracked(returns(clone), cycle_result = body_cycle)]
 pub fn subprogram_body_query(db: &dyn Db, project: Project, key: DeclKey) -> Option<BodyId> {
-    let _ = project;
-    let mut arenas = vec![key.arena];
-    if let Arena::Unit(u) = key.arena
-        && let Some(id) = crate::resolve::unit_id(db, u)
-        && id.kind == UnitKind::Package
-        && let UnitLookup::Found(_, body) = crate::index::lookup_unit(
-            db,
-            project,
-            id.library.clone(),
-            Expect::PackageBody,
-            id.primary.clone(),
-            None,
-        )
-    {
-        arenas.push(Arena::Unit(body));
-    }
-    let find = |region: Arc<[RegionSeg]>| {
-        let wanted = (region, key.name.clone(), key.which.profile.clone());
-        arenas.iter().find_map(|&arena| {
-            let (file, ast, k) = split(arena);
-            subprogram_bodies_query(db, file, ast, k)
-                .get(&wanted)
-                .copied()
-        })
-    };
-    if let Some(b) = find(key.region.clone()) {
-        return Some(b);
-    }
-    // One declared in a package body of a declarative part alone is listed
-    // where the package declares its others.
-    let (file, ast, k) = split(key.arena);
-    let table = crate::resolve::table_query(db, file, ast, k);
-    let d = table.find(&key)?;
-    let region = spec_region(&arena_tree(db, key.arena), &table, d, &key.region);
-    (region != key.region).then(|| find(region)).flatten()
+    crate::resolve::subprogram_body(db, project, &key).map(|(_, body)| body)
 }
 
 fn body_cycle(_db: &dyn Db, _id: salsa::Id, _project: Project, _key: DeclKey) -> Option<BodyId> {
     None
-}
-
-type BodyAt = (Arc<[RegionSeg]>, Name, Arc<str>);
-
-/// The subprogram bodies declared in an arena, by region, designator and
-/// profile; a body that completes a specification shares all three.
-#[salsa::tracked(returns(clone))]
-pub fn subprogram_bodies_query(
-    db: &dyn Db,
-    file: SourceFile,
-    unit_ast: FileAstId,
-    key: Option<BodyKey>,
-) -> Arc<HashMap<BodyAt, BodyId>> {
-    let arena = join(file, unit_ast, key);
-    let tree = arena_tree(db, arena);
-    let table = crate::resolve::table_query(db, file, unit_ast, key);
-    let mut out = HashMap::new();
-    for (i, decl) in tree.decls.iter().enumerate() {
-        let d = hir::DeclId(i as u32);
-        let (
-            DeclKind::Subprogram {
-                form: SubprogramForm::Body,
-                ..
-            },
-            hir::Src::Ast(ast),
-        ) = (&decl.kind, &decl.src)
-        else {
-            continue;
-        };
-        let Some(found) = table.key(d) else {
-            continue;
-        };
-        let id = BodyId::Subprogram(arena.unit(), *ast);
-        let scope = hir::body_scope(db, id);
-        let parent = scope.parent.map_or(Arena::Unit(id.unit()), Arena::Body);
-        if parent == arena && scope.decl == Some(d) {
-            out.entry((
-                spec_region(&tree, &table, d, &found.region),
-                found.name.clone(),
-                found.which.profile.clone(),
-            ))
-            .or_insert(id);
-        }
-    }
-    Arc::new(out)
 }
 
 /// Full constant declarations by the region and name of the constant each
@@ -201,39 +122,12 @@ pub fn full_constants_query(
 
 /// The generics a subprogram body that completes the declaration `key`
 /// declares again (LRM 4.10), each with the generic of the declaration in
-/// the same position. Empty when the body is the declaration, or when the
-/// two lists differ in length.
+/// the same position. Empty when the body is the declaration.
 pub fn body_generics(db: &dyn Db, project: Project, key: &DeclKey) -> Vec<(DeclKey, DeclKey)> {
-    let Some(body) = subprogram_body_query(db, project, key.clone()) else {
-        return Vec::new();
-    };
-    let scope = hir::body_scope(db, body);
-    let arena = scope.parent.map_or(Arena::Unit(body.unit()), Arena::Body);
-    let Some(bd) = scope.decl else {
-        return Vec::new();
-    };
-    let generics = |arena: Arena, d: hir::DeclId| {
-        let (file, ast, k) = split(arena);
-        let table = crate::resolve::table_query(db, file, ast, k);
-        arena_tree(db, arena)
-            .interface_decls(d, hir::ListKind::Generic)
-            .into_iter()
-            .map(|g| table.key(g).cloned())
-            .collect::<Option<Vec<_>>>()
-            .unwrap_or_default()
-    };
-    let (file, ast, k) = split(key.arena);
-    let Some(sd) = crate::resolve::table_query(db, file, ast, k).find(key) else {
-        return Vec::new();
-    };
-    if arena == key.arena && sd == bd {
-        return Vec::new();
+    match crate::resolve::subprogram_body(db, project, key) {
+        Some((body, _)) if body != *key => crate::resolve::generic_pairs(db, &body, key),
+        _ => Vec::new(),
     }
-    let (own, spec) = (generics(arena, bd), generics(key.arena, sd));
-    if own.len() != spec.len() {
-        return Vec::new();
-    }
-    own.into_iter().zip(spec).collect()
 }
 
 pub(super) use crate::resolve::arena_tree;

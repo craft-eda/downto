@@ -43,7 +43,8 @@ pub fn implicit_type(db: &dyn Db, project: Project, k: &crate::resolve::DeclKey)
     {
         return s.base;
     }
-    Ty::Decl(k.clone())
+    let declared = crate::resolve::declared_generic(db, project, k);
+    Ty::Decl(declared.unwrap_or_else(|| k.clone()))
 }
 
 /// Whether a name that denotes the predefined operations `d` denotes those of

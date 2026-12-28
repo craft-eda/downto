@@ -1,2 +1,3 @@
 # Chosen overloads that differ from the baseline, each with the reason.
 # Format: <design> <path> <start>..<end> <expression> => <fact> -- <reason>
+bit_alu bit_alu/alu_pkg.vhd 2193..2203 got = want => std.standard.boolean via implicit "=" [work.alu_pkg.check_eq.t, work.alu_pkg.check_eq.t] of work.alu_pkg.check_eq.t -- the same operation: the generic t that the body lists is that of the declaration, and is named by it (LRM 4.10)

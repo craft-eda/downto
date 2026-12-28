@@ -17,6 +17,7 @@
 //! Each is deterministic; reaching one is a warning (DT0408) and leaves the
 //! declaration unevaluated.
 use super::direct::{Cx, Ev};
+use super::env::LibMap;
 use super::ops::{Fault, code};
 use super::subtype::{Scalar, Sub};
 use super::value::{ArrayData, ArrayVal, Bounds, Dir, Value};
@@ -51,6 +52,17 @@ pub(super) struct Link {
     /// Whether the subprogram is foreign, so that its body does not run.
     pub foreign: bool,
 }
+
+/// The [`Link`] of a call of `key`, which runs the subprogram `t`.
+fn link(t: &super::instance::Target, key: &DeclKey, foreign: bool) -> Link {
+    Link {
+        foreign,
+        bscope: t.bscope,
+        fscope: t.fscope,
+        formal: (t.formal != *key).then(|| Rc::new(t.formal.clone())),
+    }
+}
+
 /// The actuals of a call evaluated by its caller, by parameter, each with
 /// its expression; none for a parameter that takes its default.
 type Given = Vec<Option<(Value, ExprId)>>;
@@ -220,11 +232,15 @@ pub(crate) struct Run {
     scoped_callees: FastMap<(u32, DeclKey), Result<Callee, Stop>>,
     /// Whether a declaration of an arena can be of a foreign subprogram.
     may_be_foreign: FastMap<Arena, bool>,
-    /// The subtypes of the parameters and results
-    /// of bodies declared in a design unit, in the block whose environment
-    /// holds, by the instance evaluated: they cannot depend on the frame
+    /// The subtypes of the parameters and results of subprograms declared in
+    /// a design unit, in the block whose environment holds, by the arena and
+    /// the declaration of the specification and the instance evaluated: they cannot depend on the frame
     /// of an enclosing call, but each block elaborates its own (LRM 14.5.3).
-    formals: FastMap<(Arena, u32), Rc<Formals>>,
+    formals: FastMap<(Arena, Option<DeclId>, u32), Rc<Formals>>,
+    /// Those of `formals` that no block changes: of the subprograms declared
+    /// in library packages outside any instance, with the values of the
+    /// library packages that hold.
+    library_formals: Option<LibraryFormals>,
     pub(super) intrinsics: super::intrinsic::Cache,
     /// The objects allocators created, the file objects and the effects
     /// of the declaration being evaluated.
@@ -243,6 +259,19 @@ pub(crate) struct Run {
     pub(super) bodies: FastMap<DeclKey, Option<Arc<IrBody>>>,
     /// The native subprogram of each called declaration, if it has one.
     pub(super) natives: FastMap<DeclKey, Option<super::native::Native>>,
+}
+
+type LibraryFormals = (
+    Option<LibMap>,
+    FastMap<(Arena, Option<DeclId>), Rc<Formals>>,
+);
+
+/// Whether `a` and `b` are the same values of the library packages.
+fn same_library(a: &Option<LibMap>, b: &Option<LibMap>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (a, b) => a.is_none() && b.is_none(),
+    }
 }
 
 /// A limit on the steps of a call.
@@ -639,6 +668,24 @@ impl Ev<'_> {
             && crate::infer::is_foreign(db, self.project, key)
     }
 
+    /// The foreign subprogram that a call of `key`, which has no body, calls:
+    /// its parameters take their actuals as those of any other do (LRM 4.3,
+    /// 9.3.4, 14.6). A subprogram that is not foreign needs its body.
+    fn bodyless(&mut self, key: &DeclKey) -> R<(Lowered, Link)> {
+        let t = self.target(key)?;
+        if !self.is_foreign(key) && !self.is_foreign(&t.body) {
+            return Err(Stop::NotStatic(Why::Call));
+        }
+        let declared = self.specification(&t.body)?;
+        Ok((declared, link(&t, key, true)))
+    }
+
+    /// The subprogram that `key` declares, without its body.
+    fn specification(&mut self, key: &DeclKey) -> R<Lowered> {
+        let ir = ir::declared(self.db, key).ok_or(Stop::NotStatic(Why::Call))?;
+        Ok((Arc::new(ir), Rc::from([]), self.cx_of(key.arena)))
+    }
+
     /// The body of the subprogram `key` declares, the declaration of the
     /// root arena that encloses that body, if one does, and whether the
     /// body is in the package body of the root package.
@@ -647,12 +694,7 @@ impl Ev<'_> {
         let b = super::instance::body_of(self.db, self.project, &t)
             .map_err(|g| Stop::NotStatic(why(g)))?;
         let foreign = self.is_foreign(key) || self.is_foreign(&t.body);
-        let link = Link {
-            foreign,
-            bscope: t.bscope,
-            fscope: t.fscope,
-            formal: (t.formal != *key).then(|| Rc::new(t.formal)),
-        };
+        let link = link(&t, key, foreign);
         let root = self.root_arena();
         let scope = hir::body_scope(self.db, b);
         let parent = scope.parent.map_or(Arena::Unit(b.unit()), Arena::Body);
@@ -876,8 +918,8 @@ impl Ev<'_> {
     /// operators finds before it evaluates its actuals, as
     /// [`Self::call_decl`] finds it: the limit of nested calls, or the body
     /// that runs, with what asking library elaboration for that body
-    /// gives. `None` when an intrinsic, the operation of a generic type or
-    /// a native subprogram answers the call, which happens after its
+    /// gives. `None` when an intrinsic, the operation of a generic type, a
+    /// native or a foreign subprogram answers the call, which happens after its
     /// actuals are evaluated. Asked once per call, outermost call first, so
     /// that a chain asks for the bodies of its operators in the order and
     /// number that calls evaluating their left operands themselves do.
@@ -976,8 +1018,8 @@ impl Ev<'_> {
             _ => ir::actuals(self.db, self.project, key, &[], &|_| None),
         };
         let actuals = actuals.map_err(|g| Stop::NotStatic(why(g)))?;
-        let (body, link) = match found {
-            Some(b) => b,
+        let (callee, link) = match found {
+            Some((b, link)) => (self.body(b), link),
             None => {
                 if let Some(v) = self.intrinsic_call(e, key, &actuals)? {
                     return Ok(v);
@@ -989,29 +1031,27 @@ impl Ev<'_> {
                     return Ok(v);
                 }
                 match self.callee_body(e, key) {
-                    Ok(b) => b,
-                    Err(Stop::NotStatic(Why::Call)) => {
-                        return match self.native_site(e, key, &actuals)? {
-                            Some(Some(v)) => Ok(v),
-                            _ => Err(Stop::NotStatic(Why::Call)),
-                        };
-                    }
+                    Ok((b, link)) => (self.body(b), link),
+                    Err(Stop::NotStatic(Why::Call)) => match self.native_site(e, key, &actuals)? {
+                        Some(Some(v)) => return Ok(v),
+                        Some(None) => return Err(Stop::NotStatic(Why::Call)),
+                        None => self.bodyless(key)?,
+                    },
                     Err(s) => return Err(s),
                 }
             }
         };
         let top = self.run.site.is_none();
         if top {
-            let name = self.ir(body).name.clone();
             self.open_site(Site {
                 expr: e,
-                callee: name,
+                callee: callee.0.name.clone(),
             });
         }
         let base = self.run.frames.len();
         let saved_cx = self.cx.clone();
         let saved_scope = self.inst.cur;
-        let r = match self.enter(e, key, body, &actuals, Dest::Hole, &link) {
+        let r = match self.enter(e, key, callee, &actuals, Dest::Hole, &link) {
             Ok(frame) => {
                 let actuals_global = self.global;
                 self.run.frames.push(frame);
@@ -1079,7 +1119,7 @@ impl Ev<'_> {
         }
     }
 
-    /// The frame of a call of `body`, with its parameters bound: actuals
+    /// The frame of a call of `callee`, with its parameters bound: actuals
     /// are evaluated in the caller's arena, converted to the subtypes of
     /// the formals (LRM 4.2.2.1, 14.6), and defaults are evaluated where
     /// the subprogram is declared.
@@ -1087,12 +1127,12 @@ impl Ev<'_> {
         &mut self,
         e: ExprId,
         key: &DeclKey,
-        body: BodyId,
+        callee: Lowered,
         actuals: &[Actual],
         dest: Dest,
         via: &Link,
     ) -> R<Frame> {
-        self.enter_with(e, key, body, actuals, dest, via, None)
+        self.enter_with(e, key, callee, actuals, dest, via, None)
     }
 
     /// [`Self::enter`], with the values `given` of the actuals another
@@ -1102,7 +1142,7 @@ impl Ev<'_> {
         &mut self,
         e: ExprId,
         key: &DeclKey,
-        body: BodyId,
+        callee: Lowered,
         actuals: &[Actual],
         dest: Dest,
         via: &Link,
@@ -1111,7 +1151,7 @@ impl Ev<'_> {
         if self.run.frames.len() >= DEPTH {
             return self.limit(e, format!("more than {DEPTH} nested calls"));
         }
-        let (ir, names, cx) = self.body(body);
+        let (ir, names, cx) = callee;
         // The subtypes of the formals are those of the body's instance;
         // defaults are those of the declaration called, in its instance
         // (LRM 6.5.6.2).
@@ -1252,9 +1292,21 @@ impl Ev<'_> {
     /// The subtypes of the parameters and the result of `ir`, evaluated
     /// where the body is declared.
     fn formals(&mut self, ir: &IrBody) -> R<Rc<Formals>> {
-        if let Some(f) = self.run.formals.get(&(ir.arena, self.inst.cur)) {
+        let key = (ir.parent, ir.spec, self.inst.cur);
+        if let Some(f) = self.run.formals.get(&key) {
             return Ok(f.clone());
         }
+        let lib = self.library_of_formals(ir);
+        if let (Some(lib), Some((of, kept))) = (&lib, &self.run.library_formals)
+            && same_library(lib, of)
+            && let Some(f) = kept.get(&(ir.parent, ir.spec))
+        {
+            let f = f.clone();
+            self.run.formals.insert(key, f.clone());
+            return Ok(f);
+        }
+        self.db.note_steps("parameter subtypes", 1);
+        let found = self.issues.len();
         let mut params = Vec::with_capacity(ir.params.len());
         for p in &ir.params {
             params.push(self.within(ir.parent, |ev| match ev.decl_data(p.decl) {
@@ -1273,11 +1325,34 @@ impl Ev<'_> {
         };
         let f = Rc::new(Formals { params, result });
         if matches!(ir.parent, Arena::Unit(_)) {
-            self.run
-                .formals
-                .insert((ir.arena, self.inst.cur), f.clone());
+            self.run.formals.insert(key, f.clone());
+        }
+        // What evaluating them reports is reported in each block.
+        if let Some(lib) = lib
+            && self.issues.len() == found
+        {
+            let kept = &mut self.run.library_formals;
+            if !matches!(kept, Some((of, _)) if same_library(of, &lib)) {
+                *kept = None;
+            }
+            let (_, kept) = kept.get_or_insert_with(|| (lib, FastMap::default()));
+            kept.insert((ir.parent, ir.spec), f.clone());
         }
         Ok(f)
+    }
+
+    /// The values of the library packages where the subtypes of the
+    /// parameters and the result of `ir` are the same in every block that has
+    /// them: it is declared in a library package that is elaborated, outside
+    /// any instance. None where they can differ.
+    fn library_of_formals(&self, ir: &IrBody) -> Option<Option<LibMap>> {
+        let library = self.inst.cur == 0
+            && self.library.is_none()
+            && matches!(ir.parent, Arena::Unit(_))
+            && ir.parent != self.root_arena()
+            && super::packages::library_arena(self.db, ir.parent);
+        let env = self.env.as_ref().filter(|_| library)?;
+        Some(env.lib_values())
     }
 
     /// The default expression of parameter `i` of the subprogram `key`
@@ -1555,8 +1630,8 @@ impl Ev<'_> {
                     }
                     return Ok(None);
                 }
-                let (body, link) = match self.site_body(ir.arena, c.e, &c.callee) {
-                    Ok(b) => b,
+                let (callee, link) = match self.site_body(ir.arena, c.e, &c.callee) {
+                    Ok((b, link)) => (self.body(b), link),
                     // A subprogram of STD may have a native body.
                     Err(Stop::NotStatic(Why::Call)) => {
                         match self.native_site(c.e, &c.callee, actuals)? {
@@ -1571,7 +1646,7 @@ impl Ev<'_> {
                                 }
                                 return Ok(None);
                             }
-                            None => return Err(Stop::NotStatic(Why::Call)),
+                            None => self.bodyless(&c.callee)?,
                         }
                     }
                     Err(Stop::NotStatic(Why::Protected)) => {
@@ -1580,7 +1655,7 @@ impl Ev<'_> {
                     }
                     Err(s) => return Err(s),
                 };
-                let frame = self.enter(c.e, &c.callee, body, actuals, c.dest, &link)?;
+                let frame = self.enter(c.e, &c.callee, callee, actuals, c.dest, &link)?;
                 self.run.frames.push(frame);
             }
             Op::Implicit(c) => self.implicit_call(c)?,
@@ -2607,9 +2682,12 @@ impl Ev<'_> {
     /// same object. The object of a shared variable is elaborated with the
     /// design, so a method call on one is left unevaluated.
     fn method_call(&mut self, fi: usize, c: &ir::Call, actuals: &[Actual]) -> R<()> {
-        let body =
-            ir::method(self.db, self.project, &c.callee).ok_or(Stop::NotStatic(Why::Protected))?;
         let foreign = self.is_foreign(&c.callee);
+        let callee = match ir::method(self.db, self.project, &c.callee) {
+            Some(b) => self.body(b),
+            None if foreign => self.specification(&c.callee)?,
+            None => return Err(Stop::NotStatic(Why::Protected)),
+        };
         let name = match self.expr(c.e) {
             Expr::Apply { prefix, .. } => prefix,
             _ => c.e,
@@ -2630,7 +2708,7 @@ impl Ev<'_> {
                     fscope: self.inst.cur,
                     formal: None,
                 };
-                let mut frame = self.enter(c.e, &c.callee, body, actuals, c.dest, &link)?;
+                let mut frame = self.enter(c.e, &c.callee, callee, actuals, c.dest, &link)?;
                 // A method of an object whose method is running, such as
                 // one the object passed itself to, is not evaluated.
                 let state = self
@@ -2661,7 +2739,7 @@ impl Ev<'_> {
                     fscope: self.inst.cur,
                     formal: None,
                 };
-                let mut frame = self.enter(c.e, &c.callee, body, actuals, c.dest, &link)?;
+                let mut frame = self.enter(c.e, &c.callee, callee, actuals, c.dest, &link)?;
                 frame.link = Some(state);
                 self.run.frames.push(frame);
             }

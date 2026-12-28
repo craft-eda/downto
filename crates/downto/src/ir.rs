@@ -19,10 +19,9 @@ mod lower;
 
 pub(crate) use callee::in_protected;
 pub use callee::{
-    body_generics, callee, full_constants_query, method, protected_body, subprogram_bodies_query,
-    subprogram_body_query,
+    body_generics, callee, full_constants_query, method, protected_body, subprogram_body_query,
 };
-pub use lower::{actuals, ir_body, ir_body_query, protected_object, thunk};
+pub use lower::{actuals, declared, ir_body, ir_body_query, protected_object, thunk};
 
 pub use crate::base::FastMap;
 use crate::base::Name;
