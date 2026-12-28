@@ -187,6 +187,8 @@ pub struct Alternative {
 pub enum Step {
     /// An index per dimension.
     Index(Vec<ExprId>),
+    /// The step after it, if any, selects from the slice, so an index outside
+    /// the slice is an error also where the object has it.
     Slice(Bounds),
     /// A record element by position.
     Field(u32),

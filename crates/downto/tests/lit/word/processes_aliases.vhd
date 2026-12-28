@@ -6,37 +6,37 @@
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
--- CHECK: expr 2 : type 3 = x as type 4 as type 3
--- CHECK-NEXT: expr 13 : type 3 = x as type 4 as type 3
--- CHECK-NEXT: expr 27 : type 8 = x(1 downto 0) as type 9 as type 8
--- CHECK-NEXT: expr 44 : type 4 = type 3'(x) as type 4
--- CHECK-NEXT: expr 46 : type 11 = expr 44(0 to 2) as type 11
+-- CHECK: expr 2 : type 3 = x as type 5 as type 3
+-- CHECK-NEXT: expr 13 : type 3 = x as type 5 as type 3
+-- CHECK-NEXT: expr 27 : type 9 = x(1 downto 0) as type 10 as type 9
+-- CHECK-NEXT: expr 44 : type 5 = type 3'(x) as type 5
+-- CHECK-NEXT: expr 46 : type 12 = expr 44(0 to 2) as type 12
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 0, 1
 -- CHECK-NEXT: item 0: assign y(3) : type 2, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: select (a = '1'): '0', else expr 2(3)
--- CHECK-NEXT: item 1: assign y(2 downto 0) : type 12, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 1: assign y(2 downto 0) : type 13, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: expr 2(2 downto 0)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 2
 -- CHECK-NEXT: item 2: assign z : type 3, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: (3 => (select (a = '1'): a, else expr 13(3)), 2 downto 0 => expr 13(2 downto 0))
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 3, 4, 5, 6
--- CHECK-NEXT: item 3: assign s(3 downto 3) : type 13, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 3: assign s(3 downto 3) : type 14, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: "0" (3 downto 3)
 -- CHECK-NEXT: item 4: assign s(2) : type 2, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: select (a = '1'): '1', else expr 27(2)
--- CHECK-NEXT: item 5: assign s(1 downto 1) : type 14, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 5: assign s(1 downto 1) : type 15, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: expr 27(1 downto 1)
--- CHECK-NEXT: item 6: assign s(0 downto 0) : type 15, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 6: assign s(0 downto 0) : type 16, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: "0" (0 downto 0)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 7, 8
 -- CHECK-NEXT: item 7: assign k(3) : type 2, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: select (a = '1'): '0', else '1'
--- CHECK-NEXT: item 8: assign k(2 downto 0) : type 12, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 8: assign k(2 downto 0) : type 13, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: "0UX" (2 downto 0)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 9, 10, 11, 12
 -- CHECK-NEXT: item 9: assign m(3) : type 2, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: select (a = '1'): '0', else expr 46(3)
--- CHECK-NEXT: item 10: assign m(2 downto 1) : type 8, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 10: assign m(2 downto 1) : type 9, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: expr 46(2 downto 1)
 -- CHECK-NEXT: item 11: assign m(0) : type 2, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: a
@@ -45,18 +45,23 @@
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 13
 -- CHECK-NEXT: item 13: assign p : type 3, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: x
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 14
+-- CHECK-NEXT: item 14: assign q : type 3, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: x with (i) => '0' with (2 downto 1)(i) => a
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;
 entity top is
   port (a : in std_logic; x : in std_logic_vector(3 downto 0); p, y, z, s, k : out std_logic_vector(3 downto 0);
-        m : out std_logic_vector(3 downto 0); n : out std_logic);
+        m : out std_logic_vector(3 downto 0); n : out std_logic;
+        i : in natural range 0 to 3; q : out std_logic_vector(3 downto 0));
 end entity;
 architecture rtl of top is
   alias yy : std_logic_vector(0 to 3) is y;
   alias mid : std_logic_vector(7 to 8) is s(2 downto 1);
   alias back : std_logic_vector(5 downto 4) is mid;
+  alias low : std_logic_vector(2 downto 1) is q(2 downto 1);
   alias kk : std_logic_vector(0 to 3) is k;
 begin
   -- y(3) is the leftmost element, and gets x(3).
@@ -100,4 +105,11 @@ begin
     end if;
   end process;
   p <= x;
+  -- An index that is known at run time selects from the slice, here of a
+  -- signal that is one item because of the other assignment.
+  process (all) begin
+    q <= x;
+    q(i) <= '0';
+    low(i) <= a;
+  end process;
 end architecture;

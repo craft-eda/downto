@@ -469,7 +469,7 @@ impl Eval<'_> {
             ExprKind::Update { base, part, value } => {
                 let v = self.expr(*value)?;
                 let whole = self.expr(*base)?;
-                self.updated(self.w.exprs[base.index()].ty, whole, part, v)?
+                self.updated(self.w.exprs[base.index()].ty, None, whole, part, v)?
             }
             k => panic!("{k:?}"),
         };
@@ -479,15 +479,23 @@ impl Eval<'_> {
         Some(v)
     }
 
-    /// The value `of` of the subtype `t` with `v` where `part` leads to.
-    fn updated(&self, t: TypeId, of: V, part: &[Step], v: V) -> Option<V> {
+    /// The value `of` of the subtype `t` with `v` where `part` leads to. A
+    /// slice of such a value has the index values `slice`.
+    fn updated(
+        &self,
+        t: TypeId,
+        slice: Option<Range>,
+        of: V,
+        part: &[Step],
+        v: V,
+    ) -> Option<V> {
         let Some((step, rest)) = part.split_first() else {
             return Some(v);
         };
         let V::List(mut list) = of else {
             panic!("a part of {of:?}");
         };
-        let range = || static_range(self.d, self.w, t).unwrap();
+        let range = || slice.unwrap_or_else(|| static_range(self.d, self.w, t).unwrap());
         let place = |i: i64| values(&range()).iter().position(|a| *a == i);
         let (at, t) = match (step, &self.w.ty(self.d, t).kind) {
             (Step::Index(i), TypeKind::Array { element, .. }) => {
@@ -497,15 +505,18 @@ impl Eval<'_> {
                 (*f as usize, fields[*f as usize].ty)
             }
             (Step::Slice(Bounds::Static(r)), _) => {
-                assert!(rest.is_empty(), "a slice is the last step");
-                for (i, v) in values(r).into_iter().zip(v.list()) {
-                    list[place(i)?] = v.clone();
+                let at: Option<Vec<usize>> = values(r).into_iter().map(place).collect();
+                let at = at?;
+                let of = V::List(at.iter().map(|i| list[*i].clone()).collect());
+                let v = self.updated(t, Some(*r), of, rest, v)?;
+                for (i, v) in at.into_iter().zip(v.list()) {
+                    list[i] = v.clone();
                 }
                 return Some(V::List(list));
             }
             x => panic!("{x:?}"),
         };
-        list[at] = self.updated(t, list[at].clone(), rest, v)?;
+        list[at] = self.updated(t, None, list[at].clone(), rest, v)?;
         Some(V::List(list))
     }
 
