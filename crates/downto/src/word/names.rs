@@ -3,8 +3,8 @@
 use super::model::Driven;
 use crate::base::FastMap;
 use crate::design::{
-    Bounds, Direction, ExprId, ExprKind, Index, IndexRange, Known, Range, Selector, Type, TypeId,
-    TypeKind, Unit, UnknownId, Value,
+    Bounds, Direction, Expr, ExprId, ExprKind, Index, IndexRange, Known, Range, Selector, Type,
+    TypeId, TypeKind, Unit, UnknownId, Value,
 };
 use std::fmt::Write as _;
 
@@ -116,6 +116,33 @@ impl<'a> Types<'a> {
         self.intern(t)
     }
 
+    /// How many subtypes the design has.
+    pub fn design_len(&self) -> usize {
+        self.design.len()
+    }
+
+    /// Of the subtypes added from the one with the number `from` on, leave
+    /// those that are `used`. Gives the new place of each.
+    pub fn keep(&mut self, from: usize, used: &[bool]) -> Vec<TypeId> {
+        if self.added.len() == from {
+            return Vec::new();
+        }
+        let mut place = Vec::with_capacity(used.len());
+        let mut used = used.iter();
+        for t in self.added.split_off(from) {
+            let id = TypeId((self.design.len() + self.added.len()) as u32);
+            place.push(id);
+            let known = self.known.get_or_insert_with(FastMap::default);
+            if used.next() == Some(&true) {
+                known.insert(t.clone(), id);
+                self.added.push(t);
+            } else {
+                known.remove(&t);
+            }
+        }
+        place
+    }
+
     /// The static index range of an array with one dimension.
     pub fn range(&self, s: Shape) -> Option<Range> {
         match &self.get(s.ty).kind {
@@ -167,10 +194,11 @@ impl<'a> Types<'a> {
     /// subtype `a` of the same type, which has a static one there.
     pub fn difference(&self, a: TypeId, b: TypeId) -> Difference {
         let mut found = Difference::None;
-        let mut todo = vec![(a, b, true)];
+        let mut next = Some((a, b, true));
+        let mut todo = Vec::new();
         let mut seen = crate::base::FastSet::default();
-        while let Some((a, b, outer)) = todo.pop() {
-            if a == b || !seen.insert((a, b)) {
+        while let Some((a, b, outer)) = next.take().or_else(|| todo.pop()) {
+            if a == b {
                 continue;
             }
             match (&self.get(a).kind, &self.get(b).kind) {
@@ -193,9 +221,11 @@ impl<'a> Types<'a> {
                         }
                         found = Difference::Outer;
                     }
-                    todo.push((*x, *y, false));
+                    next = Some((*x, *y, false));
                 }
-                (TypeKind::Record { fields: x }, TypeKind::Record { fields: y }) => {
+                (TypeKind::Record { fields: x }, TypeKind::Record { fields: y })
+                    if seen.insert((a, b)) =>
+                {
                     todo.extend(x.iter().zip(y).map(|(x, y)| (x.ty, y.ty, false)));
                 }
                 _ => {}
@@ -250,6 +280,11 @@ pub(super) struct Name {
     pub dynamic: Vec<ExprId>,
     /// The static part.
     pub shape: Option<Shape>,
+    /// The shape in which the name sees that part: another one than its own
+    /// behind an alias with index values of its own.
+    pub view: Shape,
+    /// The names from the one at which the static part ends to the whole one.
+    pub rest: Vec<ExprId>,
 }
 
 impl Name {
@@ -259,11 +294,42 @@ impl Name {
     }
 }
 
-/// The value of a static index.
-fn index(unit: &Unit, e: ExprId) -> Option<i64> {
-    match unit.exprs[e.index()].kind {
-        ExprKind::Value(Value::Integer(i)) => Some(i),
-        _ => None,
+/// Expressions in which names are looked at.
+pub(super) trait Exprs {
+    /// The form of an expression; none for one that the design has not.
+    fn kind(&self, e: ExprId) -> Option<&ExprKind>;
+
+    fn ty(&self, e: ExprId) -> Known<TypeId>;
+
+    /// The value of a static index.
+    fn index(&self, e: ExprId) -> Option<i64> {
+        match self.kind(e) {
+            Some(ExprKind::Value(Value::Integer(i))) => Some(*i),
+            _ => None,
+        }
+    }
+}
+
+impl Exprs for [Expr] {
+    fn kind(&self, e: ExprId) -> Option<&ExprKind> {
+        Some(&self[e.index()].kind)
+    }
+
+    fn ty(&self, e: ExprId) -> Known<TypeId> {
+        self[e.index()].ty
+    }
+}
+
+impl Exprs for [super::Expr] {
+    fn kind(&self, e: ExprId) -> Option<&ExprKind> {
+        match &self[e.index()].kind {
+            super::ExprKind::Design(k) => Some(k),
+            _ => None,
+        }
+    }
+
+    fn ty(&self, e: ExprId) -> Known<TypeId> {
+        Known::Known(self[e.index()].ty)
     }
 }
 
@@ -273,11 +339,20 @@ fn index(unit: &Unit, e: ExprId) -> Option<i64> {
 /// A conversion within or around a name is the view an alias gives (LRM
 /// 6.6.2). Its elements are those of the object from left to right.
 pub(super) fn name(unit: &Unit, types: &Types<'_>, e: ExprId) -> Option<Name> {
+    name_in(unit, types, &*unit.exprs, e)
+}
+
+/// The same for an expression of `exprs`.
+pub(super) fn name_in(
+    unit: &Unit,
+    types: &Types<'_>,
+    exprs: &(impl Exprs + ?Sized),
+    e: ExprId,
+) -> Option<Name> {
     let mut chain = Vec::new();
     let mut at_ = e;
     let of = loop {
-        let x = &unit.exprs[at_.index()];
-        let prefix = match &x.kind {
+        let prefix = match exprs.kind(at_)? {
             ExprKind::Object(o) => break Driven::Object(*o),
             ExprKind::Global(g) => break Driven::Global(*g),
             ExprKind::Index { prefix, .. }
@@ -296,6 +371,8 @@ pub(super) fn name(unit: &Unit, types: &Types<'_>, e: ExprId) -> Option<Name> {
         end: None,
         dynamic: Vec::new(),
         shape: None,
+        view: TypeId(0).into(),
+        rest: Vec::new(),
     };
     let own = match of {
         Driven::Object(o) => unit.objects[o.index()].ty,
@@ -312,18 +389,24 @@ pub(super) fn name(unit: &Unit, types: &Types<'_>, e: ExprId) -> Option<Name> {
     };
     let mut view = own;
     for &link in chain.iter().rev() {
-        let kind = &unit.exprs[link.index()].kind;
-        let step = match kind {
+        let ended = n.end.is_some();
+        if ended {
+            n.rest.push(link);
+        }
+        let step = match exprs.kind(link)? {
             ExprKind::Convert(_) => {
-                match unit.exprs[link.index()].ty {
+                match exprs.ty(link) {
+                    _ if ended => {}
                     Known::Known(t) => view = t.into(),
-                    Known::Unknown(u) if n.end.is_none() => n.end = Some(End::Unknown(u)),
-                    Known::Unknown(_) => {}
+                    Known::Unknown(u) => {
+                        n.end = Some(End::Unknown(u));
+                        n.rest.push(link);
+                    }
                 }
                 continue;
             }
             ExprKind::Index { indexes, .. } => {
-                let list: Option<Vec<i64>> = indexes.iter().map(|i| index(unit, *i)).collect();
+                let list: Option<Vec<i64>> = indexes.iter().map(|i| exprs.index(*i)).collect();
                 if list.is_none() {
                     n.dynamic.extend(indexes);
                 }
@@ -339,18 +422,19 @@ pub(super) fn name(unit: &Unit, types: &Types<'_>, e: ExprId) -> Option<Name> {
             ExprKind::Field { field, .. } => Some(Selector::Field(*field)),
             _ => return None,
         };
-        if n.end.is_some() {
+        if ended {
             continue;
         }
-        let Some(step) = step else {
-            n.end = Some(End::Dynamic);
-            continue;
-        };
-        match enter(types, &mut n, own, view, step) {
+        let entered = step.ok_or(End::Dynamic);
+        match entered.and_then(|s| enter(types, &mut n, own, view, s)) {
             Ok((o, v)) => (own, view) = (o, v),
-            Err(end) => n.end = Some(end),
+            Err(end) => {
+                n.end = Some(end);
+                n.rest.push(link);
+            }
         }
     }
+    n.view = view;
     n.shape = (!matches!(n.end, Some(End::Unknown(_)))).then_some(own);
     Some(n)
 }
@@ -366,22 +450,22 @@ fn enter(
     step: Selector,
 ) -> Result<(Shape, Shape), End> {
     // A slice keeps the index values of the view there.
-    let seen = step.clone();
-    let (step, order) = match &step {
-        Selector::Field(f) => (step.clone(), vec![i128::from(*f)]),
+    let view_of = types.part(view, &step);
+    let (step, order) = match step {
+        Selector::Field(f) => (Selector::Field(f), vec![i128::from(f)]),
         Selector::Index(list) => {
-            let (values, order) = types.element(own, view, list)?;
+            let (values, order) = types.element(own, view, &list)?;
             (Selector::Index(values), order)
         }
         Selector::Slice(r) => {
             let (Some(o), Some(v)) = (types.range(own), types.range(view)) else {
                 return Err(End::Unclear);
             };
-            if length(r) == 0 {
+            if length(&r) == 0 {
                 if o != v {
                     return Err(End::Unclear);
                 }
-                (step.clone(), vec![0])
+                (Selector::Slice(r), vec![0])
             } else {
                 let (Some(left), Some(right)) = (position(&v, r.left), position(&v, r.right))
                 else {
@@ -400,7 +484,7 @@ fn enter(
             }
         }
     };
-    let view = types.part(view, &seen).ok_or(End::Unclear)?;
+    let view = view_of.ok_or(End::Unclear)?;
     let own = types.part(own, &step).ok_or(End::Unclear)?;
     // A part of a slice is a part of the array.
     if let (Selector::Index(_) | Selector::Slice(_), Some(Selector::Slice(_))) =

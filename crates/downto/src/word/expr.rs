@@ -135,6 +135,52 @@ pub(super) fn renamed(kind: &ExprKind, to: &impl Fn(ExprId) -> ExprId) -> ExprKi
 }
 
 impl super::ExprKind {
+    /// The expression with the operand `to(x)` in place of each operand `x`.
+    pub(super) fn renamed(&self, to: &impl Fn(ExprId) -> ExprId) -> Self {
+        match self {
+            Self::Design(k) => Self::Design(renamed(k, to)),
+            Self::State(_) | Self::Hold => self.clone(),
+            Self::Select { arms, otherwise } => Self::Select {
+                arms: (arms.iter())
+                    .map(|a| super::Arm {
+                        condition: to(a.condition),
+                        value: to(a.value),
+                    })
+                    .collect(),
+                otherwise: to(*otherwise),
+            },
+            Self::Case {
+                matching,
+                selector,
+                alternatives,
+            } => Self::Case {
+                matching: *matching,
+                selector: to(*selector),
+                alternatives: (alternatives.iter())
+                    .map(|a| super::Alternative {
+                        choices: a.choices.clone(),
+                        value: to(a.value),
+                    })
+                    .collect(),
+            },
+            Self::Update { base, part, value } => Self::Update {
+                base: to(*base),
+                part: (part.iter())
+                    .map(|s| match s {
+                        super::Step::Index(list) => {
+                            super::Step::Index(list.iter().map(|i| to(*i)).collect())
+                        }
+                        super::Step::Slice(Bounds::Dynamic(r)) => {
+                            super::Step::Slice(Bounds::Dynamic(dynamic(r, to)))
+                        }
+                        s => s.clone(),
+                    })
+                    .collect(),
+                value: to(*value),
+            },
+        }
+    }
+
     /// Add the expressions this one uses to `out`, in the order in which a
     /// dump gives them.
     pub fn operands(&self, out: &mut Vec<ExprId>) {

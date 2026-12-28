@@ -10,11 +10,12 @@
 -- CHECK-NEXT: without item: s
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK: unit 1: work.top(rtl)
--- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process statement is not lowered by this version of the stage
+-- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the design does not know the value assigned
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of s has no item: the design has something it does not know, which can read the activity of s (in work.below(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the process has no items: a process statement is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the value assigned is an aggregate of several dimensions, which is not lowered (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the process has no items: the design does not know the value assigned (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: the value assigned is an aggregate of several dimensions, which is not lowered (in work.top(rtl))
 -- FILE: t.vhd
 entity below is
   port (a : in bit);
