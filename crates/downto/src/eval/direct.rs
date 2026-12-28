@@ -3140,7 +3140,7 @@ impl<'a> Ev<'a> {
 
     /// Report index `v` of dimension `i`, outside the index range `b` of
     /// the array `prefix` denotes (LRM 8.4).
-    pub(super) fn index_fault<T>(
+    pub(crate) fn index_fault<T>(
         &mut self,
         prefix: ExprId,
         x: ExprId,
@@ -3204,7 +3204,7 @@ impl<'a> Ev<'a> {
 
     /// The offset and length of slice `s` of a prefix with the index range
     /// `b`, checked as [`Ev::slice_of`] checks it.
-    pub(super) fn slice_in(&mut self, r: ExprId, b: Bounds, s: Bounds) -> R<(usize, usize)> {
+    pub(crate) fn slice_in(&mut self, r: ExprId, b: Bounds, s: Bounds) -> R<(usize, usize)> {
         if s.dir != b.dir {
             let msg = format!(
                 "slice {} {} {} is {}, but its prefix has the index range {} {} {}",

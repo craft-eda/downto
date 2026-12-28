@@ -2,6 +2,7 @@
 //! conversions, attributes and aggregates it is made of, each after its
 //! operands. A stack of its own holds what is left to do, so the native
 //! stack does not grow with the expression.
+use super::actual::Converted;
 use super::actual::Named;
 use super::stmt::Repeated;
 use super::subprogram::ELSEWHERE;
@@ -624,6 +625,12 @@ impl<'a> Build<'a> {
             expr = ev.expr_of(x);
         }
         let (ty, via) = (ev.seen_type(x), ev.seen_via(x));
+        if let Some(v) = &self.port_value
+            && v.at == (arena, x)
+        {
+            t.done.push(v.named);
+            return Ok(());
+        }
         let before = self.frame(t, t.near, root.is_some());
         let span = match root {
             Some(s) => s,
@@ -1844,7 +1851,15 @@ impl<'a> Build<'a> {
             (None, Some(r)) => Some(self.result(&c, r, &operands, t.what, f.span)?),
             (None, None) => None,
         };
-        let callee = self.callee(&c, &operands, f.span)?;
+        let callee = self.callee((&c.callee, c.outside), &c.given, &operands, f.span)?;
+        if let Some(v) = &mut self.port_value {
+            v.converted = Some(Converted::Call {
+                callee: c.callee,
+                outside: c.outside,
+                made: callee.clone(),
+                shaped: v.shaped.take(),
+            });
+        }
         let call = Call {
             callee,
             object,
@@ -1918,9 +1933,16 @@ impl<'a> Build<'a> {
         }
     }
 
-    /// What a call of `s` calls (DS-11).
-    fn callee(&mut self, c: &Called, operands: &[Named], span: SpanId) -> R<Callee> {
-        let k = match &c.callee {
+    /// What a call of `s`, which is `outside` if it is that of another
+    /// elaboration of the design entity, calls (DS-11).
+    pub(super) fn callee(
+        &mut self,
+        (s, outside): (&SubActual, bool),
+        given: &[bool],
+        operands: &[Named],
+        span: SpanId,
+    ) -> R<Callee> {
+        let k = match s {
             SubActual::Predefined { name, params, .. } => {
                 return Ok(Callee::Operation(operation(name, *params)));
             }
@@ -1937,10 +1959,10 @@ impl<'a> Build<'a> {
             }
             None => {}
         }
-        if c.outside {
+        if outside {
             return Ok(self.not_lowered(k, ELSEWHERE, span));
         }
-        self.declared_callee(k, &c.given, operands, span)
+        self.declared_callee(k, given, operands, span)
     }
 
     /// `ieee` for a declaration of a bundled package of that library, also
@@ -2006,23 +2028,62 @@ impl<'a> Build<'a> {
         span: SpanId,
     ) -> R<Known<TypeId>> {
         let before = self.mark();
-        let ty = match closed(s) {
-            true => return self.shown(s, d, what, span),
-            false => self.shown(s, &Subtype::of(d.base.clone()), what, span)?,
+        let ty = self.ranged_type(s, d, None, what, span)?;
+        let range = match (ty, from) {
+            (Known::Known(to), Known::Known(from)) if !closed(s) => {
+                self.conversion_range(d, from, to, what)?
+            }
+            _ => None,
         };
-        let (Known::Known(to), Some(IndexRange::Open)) = (ty, self.array_type(&ty)) else {
-            return Ok(ty);
-        };
-        let Known::Known(from) = from else {
-            return Ok(ty);
-        };
+        if let Some(v) = &mut self.port_value {
+            v.converted = Some(Converted::Type(s.clone(), d.clone(), range));
+        }
+        Ok(match (ty, range) {
+            (Known::Known(to), Some(r)) => Known::Known(self.replaced(&before, to, r)),
+            _ => ty,
+        })
+    }
+
+    /// The subtype `s` that `d` denotes, or where it leaves an index range open
+    /// that of its type with the index range `range`.
+    pub(super) fn ranged_type(
+        &mut self,
+        s: &Sub,
+        d: &Subtype,
+        range: Option<IndexRange>,
+        what: &str,
+        span: SpanId,
+    ) -> R<Known<TypeId>> {
+        if closed(s) {
+            return self.shown(s, d, what, span);
+        }
+        let before = self.mark();
+        let ty = self.shown(s, &Subtype::of(d.base.clone()), what, span)?;
+        Ok(match (ty, range) {
+            (Known::Known(t), Some(r)) => Known::Known(self.replaced(&before, t, r)),
+            _ => ty,
+        })
+    }
+
+    /// The index range that a conversion to the type `d`, whose entry `to`
+    /// leaves it open, takes from its operand of the subtype `from`.
+    fn conversion_range(
+        &mut self,
+        d: &Subtype,
+        from: TypeId,
+        to: TypeId,
+        what: &str,
+    ) -> R<Option<IndexRange>> {
+        if self.array_type(&Known::Known(to)) != Some(IndexRange::Open) {
+            return Ok(None);
+        }
         let (a, b) = (&self.types[from.index()].kind, &self.types[to.index()].kind);
         let (TypeKind::Array { indexes: a, .. }, TypeKind::Array { indexes: b, .. }) = (a, b)
         else {
             return broken(format!("{what} converts what is no array"));
         };
         let ([a], [b]) = (a.as_slice(), b.as_slice()) else {
-            return Ok(ty);
+            return Ok(None);
         };
         let of = |i: &Index| &self.types[i.ty.index()];
         let integers = |i: &Index| matches!(of(i).kind, TypeKind::Integer { .. });
@@ -2032,7 +2093,7 @@ impl<'a> Build<'a> {
             IndexRange::Dynamic(_) => IndexRange::Open,
             r => r,
         };
-        Ok(Known::Known(self.replaced(&before, to, range)))
+        Ok(Some(range))
     }
 
     /// The attribute `name` of the type `ty`, written as `x` with an

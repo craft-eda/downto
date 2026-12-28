@@ -3,6 +3,7 @@
 //! its statement part (14.4, 14.5), and within it every block statement
 //! (11.2, 14.5.2) and every block a generate statement represents (14.5.3).
 use super::header::{self, Actuals};
+use super::parts;
 use super::show::{Show, UNKNOWN};
 use super::typed::{Component, SubActual, TypeScope, Typed, Typing};
 use super::{ArchDefault, ElabIssue, code};
@@ -444,12 +445,30 @@ impl Maps {
         out
     }
 
-    /// The formal part of the first association of a port map with `formal`
-    /// or a part or conversion of it.
-    pub(crate) fn formal_part(&self, formal: &DeclKey, map: &[hir::Assoc]) -> Option<hir::ExprId> {
-        map.iter().filter_map(|a| a.formal).find(|f| {
-            header::formal_of(&self.body.exprs, &self.res, *f).is_some_and(|k| k == *formal)
-        })
+    /// The positions of the named associations of a port map by their
+    /// formals.
+    pub(crate) fn named(&self, map: &[hir::Assoc]) -> parts::ByFormal {
+        parts::by_formal(&self.body.exprs, &self.res, map)
+    }
+
+    /// The associations at `list` of a port map with the parts or a conversion
+    /// of the port `formal` at `position`, which has the subtype `sub`, and
+    /// the part of it that each one is for.
+    pub(crate) fn pieces(
+        &self,
+        ev: &mut Ev<'_>,
+        map: &[hir::Assoc],
+        (position, list): (usize, &[usize]),
+        (formal, sub): (&DeclKey, &Sub),
+    ) -> Result<Vec<(parts::Piece, parts::Placed)>, parts::Fault> {
+        let pieces = parts::pieces(ev, &self.body.exprs, &self.res, map, (position, list))?;
+        let show = Show::new(ev.db(), ev.project());
+        let mut leaf = |_: &mut Ev<'_>, _: usize, _: &parts::Piece, part: &Sub, _: &str| {
+            Ok::<_, crate::eval::Stop>(part.clone())
+        };
+        let what = ("port", &formal.name);
+        let found = parts::cover(ev, &show, &pieces, sub, what, &mut leaf)?;
+        Ok(pieces.into_iter().zip(found.placed).collect())
     }
 }
 

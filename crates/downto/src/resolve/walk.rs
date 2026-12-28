@@ -168,6 +168,9 @@ enum Formals {
     Deferred,
     /// The interface elements of the instantiated unit.
     Known(Vec<(Name, Def)>, String),
+    /// The parameters of each subprogram a call can be of, where they are
+    /// known; the callee is left to overload resolution too.
+    Call(Vec<Vec<(Name, Def)>>),
     /// The target did not resolve: no diagnostics.
     Unknown,
 }
@@ -185,6 +188,12 @@ struct Walker<'a> {
     /// The local ports and generics of a component, searched first for the
     /// actuals of a binding indication.
     overlay: Option<Frame>,
+    /// The formals visible where an index or slice of a formal part is
+    /// written, which hide every other declaration of the name (LRM 12.3).
+    formals: Vec<(Name, Def)>,
+    /// The generics and ports of the block statement whose maps are being
+    /// resolved: a formal part of either map sees both (LRM 12.3 o).
+    header: Vec<(Name, Def)>,
     /// The loop statements enclosing the statement being walked.
     loops: Vec<StmtId>,
     /// Declarations reported as duplicates, which need no completion.
@@ -215,6 +224,8 @@ impl<'a> Walker<'a> {
             table,
             body: None,
             overlay: None,
+            formals: Vec::new(),
+            header: Vec::new(),
             loops: Vec::new(),
             duplicated: Default::default(),
             quiet: false,
@@ -2429,7 +2440,15 @@ impl<'a> Walker<'a> {
                             interface_of(self.db, unit, *region, list),
                             "the block".to_owned(),
                         );
+                        if map.iter().any(|a| self.is_part(a.formal)) {
+                            let other = match list {
+                                ListKind::Generic => ListKind::Port,
+                                _ => ListKind::Generic,
+                            };
+                            self.header = interface_of(self.db, unit, *region, other);
+                        }
                         self.assocs(map, f, &formals);
+                        self.header.clear();
                     }
                 }
                 self.statements(body, inner);
@@ -2826,6 +2845,9 @@ impl<'a> Walker<'a> {
                 let p = prefix_den.take().unwrap_or(Den::Silent);
                 let formals = match &p {
                     Den::Silent => Formals::Unknown,
+                    Den::Defs(defs) if args.iter().any(|a| self.is_part(a.formal)) => {
+                        self.parameters_of(defs)
+                    }
                     _ => Formals::Deferred,
                 };
                 self.assocs(&args, f, &formals);
@@ -2852,6 +2874,16 @@ impl<'a> Walker<'a> {
     }
 
     fn visible(&self, f: Frame, n: &Name) -> Arc<Visible> {
+        if !self.formals.is_empty() {
+            let own = self.formals.iter().filter(|(x, _)| x == n);
+            let direct: Vec<Def> = own.map(|(_, d)| d.clone()).collect();
+            if !direct.is_empty() {
+                return Arc::new(Visible {
+                    direct,
+                    ..Visible::default()
+                });
+            }
+        }
         if let Some(o) = self.overlay {
             let t = table(self.db, o.scope.arena);
             let lookup = t
@@ -3521,7 +3553,7 @@ impl<'a> Walker<'a> {
     fn formal_name(&mut self, e: ExprId, n: &Name, formals: &Formals) {
         let site = self.expr_site(e);
         match formals {
-            Formals::Deferred => self.record(site, n, Res::Formal(None)),
+            Formals::Deferred | Formals::Call(_) => self.record(site, n, Res::Formal(None)),
             Formals::Unknown => self.record(site, n, Res::Unresolved),
             Formals::Known(list, owner) => {
                 let found: Vec<&Def> = list
@@ -3552,10 +3584,12 @@ impl<'a> Walker<'a> {
         // Whether an indexed name or slice of a part of the name at the
         // root of `e` is one of a formal: the same for each.
         let mut member = None;
+        let mut root = None;
         loop {
             match self.exprs.expr(x).clone() {
                 Expr::Name(n) => {
                     self.formal_name(x, &n, formals);
+                    root = Some(n);
                     break;
                 }
                 Expr::Selected { prefix, .. } => {
@@ -3602,7 +3636,16 @@ impl<'a> Walker<'a> {
                         self.record(self.expr_site(x), &s, Res::Deferred(Defer::Field));
                     }
                 }
-                Expr::Apply { args, .. } => self.assocs(&args, f, &Formals::Deferred),
+                Expr::Apply { args, .. } => {
+                    let inner = self.hiding(root.as_ref(), formals);
+                    let outer = std::mem::replace(&mut self.formals, inner);
+                    // Locals are visible in the actual part alone (LRM 12.3 k,
+                    // l).
+                    let overlay = self.overlay.take();
+                    self.assocs(&args, f, &Formals::Deferred);
+                    self.formals = outer;
+                    self.overlay = overlay;
+                }
                 _ => {}
             }
         }
@@ -3631,11 +3674,14 @@ impl<'a> Walker<'a> {
         };
         prefix_name.as_ref().is_some_and(|n| match formals {
             Formals::Known(list, _) => list.iter().any(|(x, _)| x == n),
+            // The parameter is visible by selection in the formal part and
+            // hides every other declaration of the name (LRM 12.3 j).
+            Formals::Call(all) if all.iter().flatten().any(|(x, _)| x == n) => true,
             // A member of a formal, as `o.v(1)`, unless its root
             // names what an expanded name of a conversion function
             // is written through: a library, a design unit, a
             // package, a package instance or a label (LRM 8.3).
-            Formals::Deferred | Formals::Unknown if !simple => {
+            Formals::Deferred | Formals::Call(_) | Formals::Unknown if !simple => {
                 let v = self.resolve_name(f, n);
                 !v.candidates().iter().any(|d| {
                     matches!(d, Def::Library(_) | Def::Unit(_))
@@ -3650,7 +3696,7 @@ impl<'a> Walker<'a> {
                         )
                 })
             }
-            Formals::Deferred | Formals::Unknown => {
+            Formals::Deferred | Formals::Call(_) | Formals::Unknown => {
                 // A conversion names a visible function or type;
                 // anything else is an indexed or sliced formal.
                 let v = self.resolve_name(f, n);
@@ -3668,6 +3714,45 @@ impl<'a> Walker<'a> {
                 })
             }
         })
+    }
+
+    /// Whether the formal part `f` is more than the name of a formal.
+    fn is_part(&self, f: Option<ExprId>) -> bool {
+        f.is_some_and(|f| !matches!(self.exprs.expr(f), Expr::Name(_)))
+    }
+
+    /// The parameters of each of the subprograms `defs` that a call names.
+    fn parameters_of(&self, defs: &[Def]) -> Formals {
+        let mut all = Vec::new();
+        for d in defs {
+            let d = std::slice::from_ref(d);
+            if let Formals::Known(list, _) = self.formals_of(d, ListKind::Parameter) {
+                all.push(list);
+            }
+        }
+        Formals::Call(all)
+    }
+
+    /// The formals visible by selection in a formal part whose formal is
+    /// `root` (LRM 12.3 j to q): those of the interface list, or, in a call
+    /// that can be of several subprograms, those that every one with a
+    /// parameter `root` has a parameter of the name of.
+    fn hiding(&self, root: Option<&Name>, formals: &Formals) -> Vec<(Name, Def)> {
+        let has = |l: &[(Name, Def)], n: &Name| l.iter().any(|(x, _)| x == n);
+        let mut out = match formals {
+            Formals::Known(list, _) => [list.as_slice(), &self.header].concat(),
+            Formals::Deferred | Formals::Unknown => Vec::new(),
+            Formals::Call(all) => {
+                let lists = || all.iter().filter(|l| root.is_some_and(|r| has(l, r)));
+                let shared = |(n, _): &&(Name, Def)| lists().all(|l| has(l, n));
+                lists().flatten().filter(shared).cloned().collect()
+            }
+        };
+        // Within an index of a formal part of another list.
+        let outer = self.formals.iter().filter(|(n, _)| !has(&out, n));
+        let outer: Vec<_> = outer.cloned().collect();
+        out.extend(outer);
+        out
     }
 
     /// The generic or port list of an instantiated unit, component,

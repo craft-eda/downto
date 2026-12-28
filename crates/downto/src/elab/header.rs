@@ -32,11 +32,17 @@
 //! A generic package denotes the instance its actual names (6.5.5,
 //! 14.3.3.5), elaborated where it is declared.
 //!
-//! Not elaborated: generic subprograms,
-//! individual associations of a formal by its parts (5.3.2.2 e 2), and
-//! conversions in a formal part. Whatever depends on them is unknown and is
-//! never diagnosed.
+//! The associations of a formal by its parts are checked together and give
+//! one value or subtype ([`super::parts`], 5.3.2.2 e 2, 6.5.7.1). A port that
+//! a conversion function or type conversion stands between and its actual
+//! takes the index ranges it leaves open from the parameter or result of the
+//! function or from the type mark (5.3.2.2 e 3).
+//!
+//! Not elaborated: a formal by its parts where its type is that of a generic,
+//! and by parts or through a conversion in a binding indication. Whatever
+//! depends on them is unknown and is never diagnosed.
 use super::block::{Generic, mode_word};
+use super::parts::{self, Piece};
 use super::show::Show;
 use super::typed::{Names, Scope, SubActual, TypeActual, TypeScope};
 use super::{ElabIssue, code};
@@ -167,38 +173,54 @@ fn whole_formal(exprs: &[Expr], res: &FastMap<ExprId, Res>, f: ExprId) -> Option
     }
 }
 
-/// The formal at the root of a formal part that names a part of a formal
-/// or converts it.
-fn root_formal(exprs: &[Expr], res: &FastMap<ExprId, Res>, f: ExprId) -> Option<DeclKey> {
-    let mut e = f;
-    loop {
+/// The formal designator of the formal part `f` and the simple name at its
+/// root, which `formal` knows as that of a formal. A formal part converts its
+/// designator where the root of its prefixes is no formal but that of its
+/// only argument is (LRM 6.5.7.1).
+fn designator_of(
+    exprs: &[Expr],
+    f: ExprId,
+    formal: &dyn Fn(ExprId) -> bool,
+) -> Option<(ExprId, ExprId)> {
+    let root = |mut e: ExprId| loop {
         match exprs.get(e.0 as usize)? {
-            Expr::Name(_) => {
-                return match res.get(&e)? {
-                    Res::Formal(Some(Def::Decl(k))) => Some(k.uninstantiated()),
-                    _ => None,
-                };
-            }
-            Expr::Selected { prefix, .. } => e = *prefix,
-            Expr::Apply { prefix, args } => {
-                // `f(formal)`: a conversion of the formal.
-                if let [a] = args.as_slice()
-                    && a.formal.is_none()
-                    && let Actual::Expr(x) = a.actual
-                    && let Some(k) = whole_formal(exprs, res, x)
-                {
-                    return Some(k);
-                }
-                e = *prefix;
-            }
+            Expr::Name(_) => return formal(e).then_some(e),
+            Expr::Selected { prefix, .. } | Expr::Apply { prefix, .. } => e = *prefix,
             _ => return None,
         }
+    };
+    if let Some(r) = root(f) {
+        return Some((f, r));
+    }
+    let Expr::Apply { args, .. } = exprs.get(f.0 as usize)? else {
+        return None;
+    };
+    let [a] = args.as_slice() else {
+        return None;
+    };
+    match (&a.formal, &a.actual) {
+        (None, Actual::Expr(x)) => Some((*x, root(*x)?)),
+        _ => None,
+    }
+}
+
+/// The formal designator of the formal part `f`, and its formal.
+pub(super) fn designated(
+    exprs: &[Expr],
+    res: &FastMap<ExprId, Res>,
+    f: ExprId,
+) -> Option<(ExprId, DeclKey)> {
+    let formal = |e: ExprId| matches!(res.get(&e), Some(Res::Formal(Some(Def::Decl(_)))));
+    let (x, root) = designator_of(exprs, f, &formal)?;
+    match res.get(&root)? {
+        Res::Formal(Some(Def::Decl(k))) => Some((x, k.uninstantiated())),
+        _ => None,
     }
 }
 
 /// The formal a formal part names, as a whole or not.
 pub(super) fn formal_of(exprs: &[Expr], res: &FastMap<ExprId, Res>, f: ExprId) -> Option<DeclKey> {
-    whole_formal(exprs, res, f).or_else(|| root_formal(exprs, res, f))
+    designated(exprs, res, f).map(|(_, k)| k)
 }
 
 /// The formal of `formals` whose simple name a formal part left to
@@ -210,32 +232,13 @@ fn deferred_formal(
     formals: &[(DeclId, DeclKey)],
     f: ExprId,
 ) -> Option<(usize, bool)> {
-    let mut e = f;
-    loop {
-        match exprs.get(e.0 as usize)? {
-            Expr::Name(n) => {
-                if !matches!(res.get(&e), Some(Res::Formal(None))) {
-                    return None;
-                }
-                let j = formals.iter().position(|(_, k)| &k.name == n)?;
-                return Some((j, e == f));
-            }
-            Expr::Apply { prefix, args } => {
-                // `f(formal)`: a conversion of the formal.
-                if let [a] = args.as_slice()
-                    && a.formal.is_none()
-                    && let Actual::Expr(x) = a.actual
-                    && matches!(res.get(&x), Some(Res::Formal(None)))
-                {
-                    e = x;
-                    continue;
-                }
-                e = *prefix;
-            }
-            Expr::Selected { prefix, .. } => e = *prefix,
-            _ => return None,
-        }
-    }
+    let formal = |e: ExprId| matches!(res.get(&e), Some(Res::Formal(None)));
+    let (_, root) = designator_of(exprs, f, &formal)?;
+    let Expr::Name(n) = exprs.get(root.0 as usize)? else {
+        return None;
+    };
+    let j = formals.iter().position(|(_, k)| &k.name == n)?;
+    Some((j, root == f))
 }
 
 /// Whether a named association of the map of a binding indication names
@@ -252,11 +255,7 @@ pub(super) fn names_no_formal(
         let Some(f) = a.formal else {
             return false;
         };
-        let key = whole_formal(exprs, res, f).or_else(|| root_formal(exprs, res, f));
-        match key {
-            Some(_) => false,
-            None => deferred_formal(exprs, res, formals, f).is_none(),
-        }
+        formal_of(exprs, res, f).is_none() && deferred_formal(exprs, res, formals, f).is_none()
     })
 }
 
@@ -333,14 +332,15 @@ pub(super) fn associate(
             None => (i < formals.len()).then_some((i, true)),
             Some(f) => match whole_formal(exprs, res, f) {
                 Some(k) => index.get(&k).map(|&j| (j, true)),
-                // The formals of an incremental binding indication are
-                // those of the primary binding, which name resolution
-                // leaves to elaboration (LRM 7.3.2.1): a simple name
-                // names the formal of that name.
-                None if locals.is_some() => deferred_formal(exprs, res, formals, f),
-                None => root_formal(exprs, res, f)
-                    .and_then(|k| index.get(&k).copied())
-                    .map(|j| (j, false)),
+                None => match formal_of(exprs, res, f) {
+                    Some(k) => index.get(&k).map(|&j| (j, false)),
+                    // The formals of an incremental binding indication are
+                    // those of the primary binding, which name resolution
+                    // leaves to elaboration (LRM 7.3.2.1): a simple name
+                    // names the formal of that name.
+                    None if locals.is_some() => deferred_formal(exprs, res, formals, f),
+                    None => None,
+                },
             },
         };
         let Some((j, whole)) = at else {
@@ -594,6 +594,8 @@ pub(super) fn elaborate(
     let show = Show::new(db, project);
     let mut out_generics = Vec::with_capacity(generics.len());
     let mut out_types = Names::default();
+    // The associations of each formal, where one is associated by parts.
+    let (mut by_generic, mut by_port) = (None, None);
     for (i, ((d, k), slot)) in generics.iter().zip(&gslots).enumerate() {
         // Each generic has a place of its own in the order of elaboration
         // (LRM 14.3.2), as each port after them.
@@ -756,6 +758,25 @@ pub(super) fn elaborate(
                             _ => Err(Stop::NotStatic(Why::Unsupported)),
                         }
                     }
+                    (
+                        Slot::Parts,
+                        None,
+                        Actuals::Map {
+                            ev: pev,
+                            arena,
+                            exprs,
+                            res,
+                            generic_map: Some(map),
+                            ..
+                        },
+                    ) => {
+                        let by =
+                            by_generic.get_or_insert_with(|| parts::by_formal(exprs, res, map));
+                        let list = by.get(k).map_or(&[][..], Vec::as_slice);
+                        let found = parts::pieces(pev, exprs, res, map, (i, list))
+                            .and_then(|p| generic_parts(pev, &show, &p, &sub, &k.name));
+                        found.map_err(|f| faulted(f, *arena, issues))
+                    }
                     (Slot::Parts | Slot::Inertial(_) | Slot::Local(_), ..) => {
                         Err(Stop::NotStatic(Why::Unsupported))
                     }
@@ -814,7 +835,7 @@ pub(super) fn elaborate(
     let mut out_ports = Vec::with_capacity(ports.len());
     let mut out_open = Vec::new();
     set_place(ev, &mut actuals, generics.len() + 2);
-    for ((d, k), slot) in ports.iter().zip(&pslots) {
+    for (i, ((d, k), slot)) in ports.iter().zip(&pslots).enumerate() {
         let decl = tree.decl(*d);
         let mode = match decl.kind {
             DeclKind::InterfaceObject { mode, .. } => mode,
@@ -834,7 +855,7 @@ pub(super) fn elaborate(
         let mut unconstrained = false;
         // The actuals of a port associated by its parts name the signals
         // they associate, and the external names among them are read here
-        // (LRM 14.2); the associations themselves are not checked.
+        // (LRM 14.2), also where a fault ends the check of the associations.
         if let (
             Slot::Parts,
             Actuals::Map {
@@ -847,13 +868,13 @@ pub(super) fn elaborate(
         ) = (slot, &mut actuals)
             && *crate::eval::project_externals_query(db, project)
         {
-            for a in map.iter() {
-                let (Some(f), Actual::Expr(x) | Actual::Inertial(x)) = (a.formal, &a.actual) else {
-                    continue;
-                };
-                if root_formal(exprs, res, f).as_ref() == Some(k) && pev.is_typed(*x) {
+            let by = by_port.get_or_insert_with(|| parts::by_formal(exprs, res, map));
+            for &i in by.get(k).into_iter().flatten() {
+                if let Actual::Expr(x) | Actual::Inertial(x) = map[i].actual
+                    && pev.is_typed(x)
+                {
                     let before = pev.issues.len();
-                    let _ = pev.actual_sub(*x);
+                    let _ = pev.actual_sub(x);
                     pev.issues.truncate(before);
                 }
             }
@@ -861,37 +882,38 @@ pub(super) fn elaborate(
         let sub = match (formal, slot, &mut actuals) {
             (Err(s), ..) => Err(s),
             (Ok(f), Slot::Whole(x), Actuals::Map { ev: pev, arena, .. }) => {
-                port_actual(pev, &show, *arena, &f, mode, *x, &k.name, issues)
+                port_actual(pev, &show, *arena, &f, mode, *x, k.name.as_str(), issues)
+            }
+            (
+                Ok(f),
+                Slot::Parts,
+                Actuals::Map {
+                    ev: pev,
+                    arena,
+                    exprs,
+                    res,
+                    port_map: Some(map),
+                    ..
+                },
+            ) => {
+                let by = by_port.get_or_insert_with(|| parts::by_formal(exprs, res, map));
+                let list = by.get(k).map_or(&[][..], Vec::as_slice);
+                let found = parts::pieces(pev, exprs, res, map, (i, list))
+                    .and_then(|p| port_parts(pev, &show, *arena, &p, &f, (mode, &k.name), issues));
+                match found {
+                    Ok(s) => Ok(s),
+                    Err(fault) => {
+                        let stop = faulted(fault, *arena, issues);
+                        if open(&f) { Err(stop) } else { Ok(f) }
+                    }
+                }
             }
             // The port is associated with an anonymous signal of its own
             // subtype (LRM 6.5.6.3, 14.3.5), so the association checks
             // nothing; the actual gives only the index ranges the port
             // leaves open (5.3.2.2 e 3).
             (Ok(f), Slot::Inertial(x), Actuals::Map { ev: pev, .. }) => {
-                if !open(&f) {
-                    Ok(f)
-                } else if !pev.is_typed(*x) {
-                    Err(Stop::NotStatic(Why::Typing))
-                } else {
-                    let actual = match pev.actual_sub(*x) {
-                        Ok(Some(a)) => Ok(a),
-                        Ok(None) => {
-                            pev.global = false;
-                            pev.expr_in(*x, Some(&f))
-                                .and_then(|v| pev.convert_to(*x, v, &f))
-                                .map(|(_, s)| s)
-                        }
-                        Err(e) => Err(e),
-                    };
-                    actual.and_then(|a| {
-                        let s = fill(db, &f, &a);
-                        if open(&s) {
-                            Err(Stop::NotStatic(Why::Unsupported))
-                        } else {
-                            Ok(s)
-                        }
-                    })
-                }
+                inertial_actual(pev, &f, *x)
             }
             // A local port is the signal actual of the formal (LRM 11.7.2):
             // the association is checked as one of a signal (14.3.5), and a
@@ -911,7 +933,7 @@ pub(super) fn elaborate(
                                 more: Vec::new(),
                             });
                         };
-                        signal_actual(&show, &f, actual, mode, &k.name, &mut report)
+                        signal_actual(&show, &f, actual, mode, k.name.as_str(), &mut report)
                     }
                     Some(Err(s)) if open(&f) => Err(*s),
                     _ if open(&f) => Err(Stop::NotStatic(Why::Unsupported)),
@@ -1022,8 +1044,260 @@ fn compatible(a: &crate::eval::subtype::Scalar, b: &crate::eval::subtype::Scalar
         || (b.range.contains(&a.range.left.value()) && b.range.contains(&a.range.right.value()))
 }
 
-/// The subtype of a port associated in whole with the actual `x`, and the
-/// checks of LRM 14.3.5 on the association.
+/// Report the fault `f` of the parts of a formal, if it is one that no other
+/// stage reports, and how evaluation stopped there.
+fn faulted(f: parts::Fault, arena: Arena, issues: &mut Vec<ElabIssue>) -> Stop {
+    if let Some(message) = f.message {
+        issues.push(ElabIssue {
+            arena,
+            at: crate::eval::Loc::Expr(f.at),
+            code: code::PARTS,
+            severity: Severity::Error,
+            message,
+            related: None,
+            more: Vec::new(),
+        });
+    }
+    f.stop
+}
+
+/// The value of the generic `name` of the subtype `sub`, of which `pieces`
+/// give the parts: each actual is converted to the subtype of its part (LRM
+/// 14.3.3.2).
+fn generic_parts(
+    pev: &mut Ev<'_>,
+    show: &Show<'_>,
+    pieces: &[Piece],
+    sub: &Sub,
+    name: &crate::base::Name,
+) -> Result<Const, parts::Fault> {
+    let mut values = vec![None; pieces.len()];
+    pev.global = false;
+    let mut leaf = |pev: &mut Ev<'_>, i: usize, p: &Piece, part: &Sub, _: &str| {
+        // Typing reports a conversion of a generic and `inertial` in a
+        // generic map (LRM 6.5.7.1).
+        if p.converted || p.inertial {
+            return Err(Stop::Failed);
+        }
+        if !pev.is_typed(p.actual) {
+            return Err(Stop::NotStatic(Why::Typing));
+        }
+        let v = pev.expr_in(p.actual, Some(part))?;
+        let (v, s) = pev.convert_to(p.actual, v, part)?;
+        values[i] = Some(v);
+        Ok(s)
+    };
+    let found = parts::cover(pev, show, pieces, sub, ("generic", name), &mut leaf)?;
+    let global = pev.global;
+    let whole = parts::assemble(found.cover, &found.sub, &mut values)
+        .ok_or(Stop::NotStatic(Why::Unsupported))
+        .and_then(|v| const_of(v, found.sub, global));
+    whole.map_err(|stop| parts::Fault {
+        at: pieces[0].at,
+        stop,
+        message: None,
+    })
+}
+
+/// The subtype of the port `name` declared with `sub`, of which `pieces`
+/// associate the parts, and the checks of LRM 14.3.5 on each of them.
+fn port_parts(
+    pev: &mut Ev<'_>,
+    show: &Show<'_>,
+    arena: Arena,
+    pieces: &[Piece],
+    sub: &Sub,
+    (mode, name): (Mode, &crate::base::Name),
+    issues: &mut Vec<ElabIssue>,
+) -> Result<Sub, parts::Fault> {
+    let mut leaf = |pev: &mut Ev<'_>, _: usize, p: &Piece, part: &Sub, name: &str| {
+        if p.converted {
+            converted_formal(pev, show, arena, part, mode, p, name, issues)
+        } else if p.inertial {
+            inertial_actual(pev, part, p.actual)
+        } else {
+            port_actual(pev, show, arena, part, mode, p.actual, name, issues)
+        }
+    };
+    parts::cover(pev, show, pieces, sub, ("port", name), &mut leaf).map(|c| c.sub)
+}
+
+/// The subtype of a port, or a part of one, of the subtype `formal` that goes
+/// through an anonymous signal of that subtype (LRM 6.5.6.3): the actual `x`
+/// gives only the index ranges it leaves open (5.3.2.2 e 3).
+fn inertial_actual(pev: &mut Ev<'_>, formal: &Sub, x: ExprId) -> R<Sub> {
+    if !open(formal) {
+        return Ok(formal.clone());
+    }
+    if !pev.is_typed(x) {
+        return Err(Stop::NotStatic(Why::Typing));
+    }
+    let actual = match pev.actual_sub(x)? {
+        Some(a) => a,
+        None => {
+            pev.global = false;
+            let v = pev.expr_in(x, Some(formal))?;
+            pev.convert_to(x, v, formal)?.1
+        }
+    };
+    ranged(pev, formal, &actual)
+}
+
+/// The subtype `formal` with each index range it leaves open taken from
+/// `from`, which gives them all.
+fn ranged(ev: &Ev<'_>, formal: &Sub, from: &Sub) -> R<Sub> {
+    let s = fill(ev.db(), formal, from);
+    if open(&s) {
+        return Err(Stop::NotStatic(Why::Unsupported));
+    }
+    Ok(s)
+}
+
+/// The subtype that the conversion `x` of an association gives the index
+/// ranges of the formal it is for: that of the type mark, or for a
+/// conversion function that of its parameter, in a formal part, or of its
+/// result, in an actual part (LRM 5.3.2.2 e 3). None where `x` is no
+/// conversion.
+fn conversion_sub(ev: &mut Ev<'_>, x: ExprId, formal_part: bool) -> R<Option<Sub>> {
+    use crate::infer::Via;
+    let Expr::Apply { prefix, .. } = ev.expr_of(x) else {
+        return Ok(None);
+    };
+    let k = match ev.seen_via(x) {
+        Some(Via::Conversion) => return ev.indication(prefix).map(Some),
+        Some(Via::Overload(ty::Overload::Decl(k))) => k,
+        _ => return Ok(None),
+    };
+    let unknown = Err(Stop::NotStatic(Why::Unsupported));
+    if k.instance.is_some() {
+        return unknown;
+    }
+    if formal_part {
+        let formals = ev.spec_formals(&k);
+        return match formals.as_deref() {
+            Some([s]) => Ok(Some(s.clone())),
+            _ => unknown,
+        };
+    }
+    let ty::DeclTy::Subprogram(p) = ty::decl_type(ev.db(), ev.project(), &k) else {
+        return unknown;
+    };
+    match p.result.and_then(|r| r.mark).map(|m| ev.decl_value(&m)) {
+        Some(DeclVal::Subtype(s)) => s.map(Some),
+        _ => unknown,
+    }
+}
+
+/// Whether the index ranges of `from` can be those of `to`, which it is
+/// converted to or from: at every level both have the same index types, or
+/// integer ones (LRM 9.3.6).
+fn ranges_carry(to: &Sub, from: &Sub) -> bool {
+    match (to, from) {
+        (Sub::Array(a), Sub::Array(b)) => {
+            a.index.len() == b.index.len()
+                && a.index.iter().zip(&b.index).all(|(x, y)| {
+                    let integer =
+                        |s: &crate::eval::subtype::Scalar| matches!(s.kind, crate::eval::Kind::Int);
+                    x.ty == y.ty || (integer(x) && integer(y))
+                })
+                && ranges_carry(&a.element, &b.element)
+        }
+        (Sub::Array(_), _) | (_, Sub::Array(_)) => false,
+        (Sub::Record(a), Sub::Record(b)) => a.ty == b.ty,
+        _ => true,
+    }
+}
+
+/// The subtype of a port, or a part of one, of the subtype `formal` that the
+/// formal part of `p` converts: the index ranges it leaves open are those of
+/// the parameter of the conversion function or of the type mark (LRM 5.3.2.2
+/// e 3), and for one that also reads its actual those that this gives must be
+/// the same.
+#[allow(clippy::too_many_arguments)]
+fn converted_formal(
+    pev: &mut Ev<'_>,
+    show: &Show<'_>,
+    arena: Arena,
+    formal: &Sub,
+    mode: Mode,
+    p: &Piece,
+    name: &str,
+    issues: &mut Vec<ElabIssue>,
+) -> R<Sub> {
+    if !open(formal) {
+        return Ok(formal.clone());
+    }
+    let unknown = Err(Stop::NotStatic(Why::Unsupported));
+    let Some(from) = conversion_sub(pev, p.at, true)? else {
+        return unknown;
+    };
+    if !ranges_carry(formal, &from) {
+        return unknown;
+    }
+    let out = ranged(pev, formal, &from)?;
+    if matches!(mode, Mode::Inout | Mode::Linkage) {
+        let actual = match pev.actual_sub(p.actual)? {
+            Some(a) => a,
+            None => match conversion_sub(pev, p.actual, false)? {
+                Some(a) => a,
+                None => return unknown,
+            },
+        };
+        let back = ranged(pev, formal, &actual)?;
+        if !parts::same_ranges(&back, &out) {
+            issues.push(ElabIssue {
+                arena,
+                at: crate::eval::Loc::Expr(p.at),
+                code: code::PARTS,
+                severity: Severity::Error,
+                message: format!(
+                    "the formal part gives {} port {name} the subtype {} and the actual part the subtype {}, but their index ranges must be the same (LRM 5.3.2.2)",
+                    mode_word(mode),
+                    show.sub(&out),
+                    show.sub(&back)
+                ),
+                related: None,
+                more: Vec::new(),
+            });
+            return Err(Stop::Failed);
+        }
+    }
+    Ok(out)
+}
+
+/// The index ranges that the conversion in the actual part `x` gives the
+/// port of the subtype `formal` where the value of its signal is not known
+/// (LRM 5.3.2.2 e 3); `stop` where there is none.
+fn converted_actual(pev: &mut Ev<'_>, formal: &Sub, mode: Mode, x: ExprId, stop: Stop) -> R<Sub> {
+    if stop == Stop::Failed || !matches!(mode, Mode::In | Mode::Inout | Mode::Linkage) {
+        return Err(stop);
+    }
+    let operand = match pev.expr_of(x) {
+        Expr::Apply { args, .. } => match args.as_slice() {
+            [
+                Assoc {
+                    formal: None,
+                    actual: Actual::Expr(y),
+                },
+            ] => *y,
+            _ => return Err(stop),
+        },
+        _ => return Err(stop),
+    };
+    // One of an expression is an expression, whose value has the ranges.
+    if !matches!(pev.actual_sub(operand), Ok(Some(_))) {
+        return Err(stop);
+    }
+    match conversion_sub(pev, x, false) {
+        Ok(Some(from)) if ranges_carry(formal, &from) => {
+            ranged(pev, formal, &from).map_err(|_| stop)
+        }
+        _ => Err(stop),
+    }
+}
+
+/// The subtype of a port, or the part `name` of one, associated with the
+/// actual `x`, and the checks of LRM 14.3.5 on the association.
 #[allow(clippy::too_many_arguments)]
 fn port_actual(
     pev: &mut Ev<'_>,
@@ -1032,7 +1306,7 @@ fn port_actual(
     formal: &Sub,
     mode: Mode,
     x: ExprId,
-    name: &crate::base::Name,
+    name: &str,
     issues: &mut Vec<ElabIssue>,
 ) -> R<Sub> {
     if !pev.is_typed(x) {
@@ -1067,7 +1341,7 @@ fn port_actual(
                 Ok((_, s)) => Ok(s),
                 Err(e) => {
                     if open(formal) {
-                        Err(e)
+                        converted_actual(pev, formal, mode, x, e)
                     } else {
                         Ok(formal.clone())
                     }
@@ -1092,7 +1366,7 @@ fn signal_actual(
     formal: &Sub,
     actual: &Sub,
     mode: Mode,
-    name: &crate::base::Name,
+    name: &str,
     report: &mut dyn FnMut(String, &'static str, Severity),
 ) -> R<Sub> {
     // Each index range the port leaves open is that of the object the

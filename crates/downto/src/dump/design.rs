@@ -482,7 +482,7 @@ impl Text<'_> {
             for c in &c.conversions {
                 formal = match c {
                     Conversion::Type(t) => format!("type {}({formal})", t.0),
-                    Conversion::Function(f) => format!("{f:?}({formal})"),
+                    Conversion::Function(f) => format!("{}({formal})", self.callee_name(f)),
                 };
             }
             let actual = c

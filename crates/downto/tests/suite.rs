@@ -55,6 +55,7 @@ modules!(
     overload_guard = "overload_guard.rs",
     overloads = "overloads.rs",
     parser = "parser.rs",
+    port_maps = "port_maps.rs",
     reject = "reject.rs",
     resolve = "resolve.rs",
     rings = "rings.rs",

@@ -230,20 +230,25 @@ impl Text<'_> {
                 parts.extend([argument(y), text(")")]);
                 return;
             }
-            (Callee::Operation(Operation::Unary(o)), _) => unary(*o).to_owned(),
-            (Callee::Operation(Operation::Binary(o)), _) => binary(*o).to_owned(),
-            (Callee::Operation(Operation::Predefined(n)), _) => n.to_string(),
-            (Callee::Operation(Operation::Attribute { of, attribute }), _) => {
-                format!("type {}'{attribute}", of.0)
-            }
-            (Callee::Operation(Operation::Package { declaration, .. }), _) => {
-                self.name(*declaration)
-            }
-            (Callee::Subprogram(s), _) => format!("subprogram {}", s.0),
-            (Callee::Unknown(u), _) => unknown(*u),
+            (c, _) => self.callee_name(c),
         };
         parts.push(Piece::Text(callee));
         list(c.arguments.iter().map(|a| vec![argument(a)]), parts);
+    }
+
+    /// What is called, before its arguments.
+    pub(super) fn callee_name(&self, c: &Callee) -> String {
+        match c {
+            Callee::Operation(Operation::Unary(o)) => unary(*o).to_owned(),
+            Callee::Operation(Operation::Binary(o)) => binary(*o).to_owned(),
+            Callee::Operation(Operation::Predefined(n)) => n.to_string(),
+            Callee::Operation(Operation::Attribute { of, attribute }) => {
+                format!("type {}'{attribute}", of.0)
+            }
+            Callee::Operation(Operation::Package { declaration, .. }) => self.name(*declaration),
+            Callee::Subprogram(s) => format!("subprogram {}", s.0),
+            Callee::Unknown(u) => unknown(*u),
+        }
     }
 
     /// An expression with its subtype where it is no name and no value.

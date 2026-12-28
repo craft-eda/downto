@@ -10,7 +10,9 @@
 //!   an if generate statement are static, and the expression and choices
 //!   of a case generate statement globally static (LRM 11.8);
 //! - the time expression of a disconnection specification is static (LRM
-//!   7.4).
+//!   7.4);
+//! - an index or slice of a formal associated individually is locally
+//!   static (LRM 6.5.7.1).
 //!
 //! An expression whose class is unknown here, because typing deferred it
 //! or its class depends on what this stage does not follow, is never
@@ -27,8 +29,8 @@ use super::strict::StaticNeed;
 use crate::base::strict;
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{
-    BodyKey, Choice, Decl, DeclData, DeclId, DeclKind, Entities, EntityClass, Expr, ExprId,
-    ListKind, Mode, ObjectClass, StmtKind, TypeDef as HirTypeDef, Values, Waveforms,
+    Actual, Assoc, BodyKey, Choice, Decl, DeclData, DeclId, DeclKind, Entities, EntityClass, Expr,
+    ExprId, ListKind, Mode, ObjectClass, StmtKind, TypeDef as HirTypeDef, Values, Waveforms,
 };
 use crate::index::FileAstId;
 use crate::resolve::{Arena, Def, Res, Table};
@@ -376,6 +378,9 @@ impl Rules<'_> {
                         ..
                     } = self.stat.src.expr(*prefix)
                     else {
+                        if self.stat_of_formal(*prefix) {
+                            stat_part(args, needs);
+                        }
                         continue;
                     };
                     if !matches!(self.stat.res(*prefix), Some(Res::PredefinedAttribute)) {
@@ -396,7 +401,7 @@ impl Rules<'_> {
                         _ => continue,
                     };
                     for a in args.iter() {
-                        if let crate::hir::Actual::Expr(x) = a.actual {
+                        if let Actual::Expr(x) = a.actual {
                             needs.push(Need {
                                 e: x,
                                 want,
@@ -421,6 +426,17 @@ impl Rules<'_> {
                 _ => {}
             }
         }
+    }
+
+    /// Whether `e`, the prefix of an indexed name or slice, is a formal of an
+    /// association or a part of one.
+    fn stat_of_formal(&self, mut e: ExprId) -> bool {
+        while let Expr::Selected { prefix, .. } | Expr::Apply { prefix, .. } = self.stat.src.expr(e)
+        {
+            e = *prefix;
+        }
+        matches!(self.stat.src.expr(e), Expr::Name(_))
+            && matches!(self.stat.res(e), Some(Res::Formal(_)))
     }
 
     /// Whether choice `x` is a discrete range rather than an expression: a
@@ -485,6 +501,22 @@ fn choices(
                 range: false,
                 what,
                 clause,
+            });
+        }
+    }
+}
+
+/// The indexes or the range `args` of a formal part: the name of a slice or
+/// subelement of a formal is locally static (LRM 6.5.7.1, 8.1).
+fn stat_part(args: &[Assoc], needs: &mut Vec<Need>) {
+    for a in args {
+        if let Actual::Expr(e) = a.actual {
+            needs.push(Need {
+                e,
+                want: Static::Local,
+                range: false,
+                what: "this index or range of a formal part",
+                clause: "6.5.7.1, 8.1, 9.4.2",
             });
         }
     }

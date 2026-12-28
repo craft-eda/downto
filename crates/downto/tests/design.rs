@@ -4,7 +4,7 @@
 //! that only move text.
 use downto::api::{ArchDefault, DesignReport, ElabRequest, Session, WordLimits};
 use downto::design::{Attributed, Body, Call, Callee, ParameterClass, Scope, Subprogram, SubprogramKind, 
-    BaseType, Binding, BlackBoxGenericKind, Bounds, Choice, Delay, Design, DesignUnit,
+    BaseType, Binding, BlackBoxGenericKind, Bounds, Choice, Connection, Delay, Design, DesignUnit,
     DynamicRange, ExprId, ExprKind, Generic, GenericKind, GlobalOrigin, IndexRange, Init, Known,
     ObjectId, Object, ObjectKind, PackageActual, Segment, Part, ProcessOrigin, Reason, RegionKind, Scheme, Resolution,
     Sensitivity, SpanId, StmtId, StmtKind, SubprogramActual, TypeId, TypeKind, Unit, UnitId,
@@ -564,6 +564,12 @@ pub(crate) fn check_tables(design: &Design) {
             assert!(c.index() < i, "unit {i} instantiates {c:?}");
             named[c.index()] = true;
         }
+        for i in &d.unit.instances {
+            if let Binding::Unit { unit, .. } = i.binding {
+                let of = &design.units[d.children[unit.index()].index()];
+                check_connections(&i.connections, of.unit.ports.len());
+            }
+        }
         check_unit(d);
     }
     assert!(named.iter().all(|n| *n), "a unit has no instance");
@@ -582,6 +588,24 @@ fn unused(text: &str, id: &str, len: usize) -> Vec<usize> {
         }
     }
     (0..len).filter(|i| !named[*i]).collect()
+}
+
+/// The connections of `ports` ports: each port has one, or one for each of its
+/// parts, in the order of the ports, and no part is that of another (DS-7).
+fn check_connections(connections: &[Connection], ports: usize) {
+    let of: Vec<usize> = connections.iter().map(|c| c.port as usize).collect();
+    assert!(of.is_sorted());
+    let mut once = of.clone();
+    once.dedup();
+    assert_eq!(once, (0..ports).collect::<Vec<_>>(), "every port has a connection");
+    for (a, b) in connections.iter().zip(connections.iter().skip(1)) {
+        let parts = !a.part.is_empty() && !b.part.is_empty() && a.part != b.part;
+        assert!(a.port != b.port || parts, "{a:?} and {b:?}");
+    }
+    for c in connections {
+        // What is open is so as a whole and without a conversion (LRM 6.5.7.1).
+        assert!(c.actual.is_some() || (c.part.is_empty() && c.conversions.is_empty()));
+    }
 }
 
 /// The expressions of a range that is not static.
@@ -655,7 +679,7 @@ fn check_unit(d: &DesignUnit) {
             RegionKind::Block { guard, generics, ports: list, connections } => {
                 lists.push(generics);
                 ports.push((list, i));
-                assert_eq!(connections.len(), list.len());
+                check_connections(connections, list.len());
                 connections.iter().filter_map(|c| c.actual).for_each(|x| used[x.index()] += 1);
                 if let Some(g) = guard {
                     used[g.condition.index()] += 1;
@@ -740,7 +764,7 @@ fn check_unit(d: &DesignUnit) {
                     at(p.span);
                     known(&p.ty);
                 }
-                assert_eq!(i.connections.len(), ports.len());
+                check_connections(&i.connections, ports.len());
             }
             Binding::Unknown(_) => assert!(i.connections.is_empty()),
         }

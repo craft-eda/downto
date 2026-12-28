@@ -29,7 +29,7 @@
 //!
 //! Configuration instances are left to the configuration slice
 //! (`association`). Which index values an individual association covers
-//! needs evaluation and is not judged here.
+//! needs evaluation, and elaboration checks it.
 use super::code;
 use super::engine::{Engine, Want};
 use super::generic::{Untold, settle, subprogram_default};
@@ -929,6 +929,45 @@ impl Engine<'_> {
         }
     }
 
+    /// An aggregate associated with the part `fx` of the generic or port `f`,
+    /// which is typed: with others it needs a member of a fully constrained
+    /// array subtype in the instance, or a slice (LRM 9.3.3.3 a).
+    fn conc_member_aggregate(&mut self, f: &Iface, actuals: &Actuals, fx: ExprId, x: ExprId) {
+        if !self.is_aggregate(x) {
+            return;
+        }
+        let Some(mut s) = self.conc_instance_subtype(f, actuals) else {
+            return;
+        };
+        let mut links = Vec::new();
+        let mut e = fx;
+        while let Expr::Selected { prefix, .. } | Expr::Apply { prefix, .. } = self.src.expr(e) {
+            links.push(e);
+            e = *prefix;
+        }
+        let mut slice = false;
+        for l in links.into_iter().rev() {
+            let Fact::Typed(t) = self.fact(l) else {
+                return;
+            };
+            let of_key = &mut |k: &DeclKey| ty::decl_type(self.db, self.project, k);
+            let part = match &t.via {
+                Via::Element(n) => ty::field_subtype(&s, n, of_key),
+                Via::Index => ty::element_subtype(&s, of_key),
+                Via::Slice => Some(s),
+                _ => None,
+            };
+            slice = matches!(t.via, Via::Slice);
+            let Some(part) = part else {
+                return;
+            };
+            s = part;
+        }
+        if !slice {
+            self.map_aggregate(&s, x);
+        }
+    }
+
     // Generic maps.
 
     fn conc_generic_map(
@@ -1015,6 +1054,7 @@ impl Engine<'_> {
                     match self.conc_formal_part(root, fx, f, actuals, &Want::Unknown) {
                         Some(t) => {
                             self.check(x, &Want::Ty(t));
+                            self.conc_member_aggregate(f, actuals, fx, x);
                         }
                         None => self.defer_tree(x, Deferral::Generic),
                     }
@@ -1470,6 +1510,7 @@ impl Engine<'_> {
                 match self.conc_formal_part(root, fx, f, actuals, &Want::Unknown) {
                     Some(t) => {
                         self.check(x, &Want::Ty(t));
+                        self.conc_member_aggregate(f, actuals, fx, x);
                     }
                     None => {
                         self.defer_tree(x, Deferral::Context);
@@ -1483,12 +1524,29 @@ impl Engine<'_> {
             (true, _, Some(root), Some(fx)) => match self.check(x, &Want::Unknown) {
                 Some(t) if !self.unknown(&t) => {
                     let d = self.conc_designator(x, mode);
+                    // What the actual part converts to is of the type of the
+                    // part of the port that the formal part names.
+                    let of = match (&s.part, self.src.expr(fx)) {
+                        (Part::Member { .. }, Expr::Apply { args, .. }) if d != x => {
+                            match args.first().and_then(actual_of) {
+                                Some(p) => {
+                                    self.conc_formal_part(root, p, f, actuals, &Want::Unknown)
+                                }
+                                None => None,
+                            }
+                        }
+                        _ => Some(subtype.base.clone()),
+                    };
+                    let Some(of) = of else {
+                        self.defer_tree(fx, Deferral::Context);
+                        return;
+                    };
                     let want = if d == x {
                         Some(t)
-                    } else if t != subtype.base {
-                        let (found, wanted) = (self.ty_name(&t), self.ty_name(&subtype.base));
+                    } else if t != of {
+                        let (found, wanted) = (self.ty_name(&t), self.ty_name(&of));
                         let found_set = self.of(&t);
-                        let related = self.type_sites(Some(&subtype.base), &found_set);
+                        let related = self.type_sites(Some(&of), &found_set);
                         self.issue_with(
                             code::MISMATCH,
                             x,

@@ -651,6 +651,8 @@ struct Build<'a> {
     /// The part of a sequential statement whose expressions are being
     /// lowered.
     around: Option<Around>,
+    /// While the conversion of a formal part is lowered.
+    port_value: Option<actual::PortValue>,
     /// What the generic types visible in the block being lowered denote.
     scope: Option<Arc<TypeScope>>,
     /// While a component of a package instance is lowered: that instance,
@@ -752,6 +754,7 @@ impl<'a> Build<'a> {
             statement: None,
             label: SpanId(0),
             around: None,
+            port_value: None,
             scope: None,
             seen: None,
             component: None,
