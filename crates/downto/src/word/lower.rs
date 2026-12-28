@@ -1527,15 +1527,20 @@ impl<'a> Lower<'a> {
     /// order of their objects and parts.
     fn items(&mut self, id: ProcessId, plan: &Plan<'_>) -> Result<Vec<ItemId>, Fault> {
         let mut entries = std::mem::take(&mut self.spare.entries);
-        let before = self.out.exprs.len();
+        let (before, types) = (self.out.exprs.len(), self.types.added.len());
         let built = self.build(&mut entries, id, plan);
         entries.clear();
         self.spare.entries = entries;
         let built = built.and_then(|items| self.numeric_entry(before).map_or(Ok(items), Err));
         if built.is_err() {
             self.out.exprs.truncate(before);
+            self.types.keep(types, &[]);
         }
-        let items = built?;
+        let mut items = built?;
+        if self.types.added.len() > types {
+            // One can be left that only a step on the way to a value has.
+            items = self.compact(items, before, types);
+        }
         Ok(self.number(items))
     }
 

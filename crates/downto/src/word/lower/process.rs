@@ -1499,7 +1499,12 @@ impl<'a> Lower<'a> {
 
     /// Leave only those of the expressions from `first` on, and of the
     /// subtypes added from `types` on, that `items` use.
-    fn compact(&mut self, mut items: Vec<Item>, first: usize, types: usize) -> Vec<Item> {
+    pub(super) fn compact(
+        &mut self,
+        mut items: Vec<Item>,
+        first: usize,
+        types: usize,
+    ) -> Vec<Item> {
         let mut used = vec![false; self.out.exprs.len() - first];
         let mut below = Vec::new();
         items.iter().for_each(|i| i.operands(&mut below));
