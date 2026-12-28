@@ -23,7 +23,7 @@ use super::header::{self, Actuals, Local, Locals, Slot};
 use super::typed::{BoundPort, Component, TypeScope};
 use super::{ElabIssue, code};
 use crate::base::{FastMap, Name};
-use crate::db::Db;
+use crate::db::{Db, Project};
 use crate::eval::{Env, Ev, Severity};
 use crate::hir::{
     self, DeclData, DeclId, DeclKind, EntityAspect, EntryKind, ExprId, ItemTree, ListKind, Mode,
@@ -31,7 +31,7 @@ use crate::hir::{
 };
 use crate::index::UnitSource;
 use crate::resolve::{self, Arena, DeclKey, Def, Frame, Pos, Res};
-use crate::ty::{DeclTy, Ty};
+use crate::ty::{self, DeclTy, Ty};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -831,6 +831,7 @@ impl<'a> Elab<'a> {
             formals,
             Some(map),
             Some(locals),
+            &header::shared_names(self.db, formals),
         ))
     }
 
@@ -1041,7 +1042,7 @@ impl<'a> Elab<'a> {
                 };
                 self.bound_generics(spec.unit, s, &fg, locals, &mut extra, issues)
             }
-            None => by_name(&fg, &locals.generics),
+            None => by_name(self.db, self.project, &fg, &locals.generics),
         };
         // The actuals of the binding's port maps other than locals.
         let mut others = vec![None; fp.len()];
@@ -1050,7 +1051,7 @@ impl<'a> Elab<'a> {
                 Some(s) => ports_of(s, spec.unit, &mut others),
                 None => return ChildKind::Failed,
             },
-            None => by_name(&fp, &locals.ports),
+            None => by_name(self.db, self.project, &fp, &locals.ports),
         };
         if let (Some(inc), Some(cc)) = (inc, at.cc) {
             if let Some(m) = &inc.binding.generic_map {
@@ -1221,8 +1222,8 @@ impl<'a> Elab<'a> {
         let etable = resolve::table_query(self.db, file, ast, key);
         let fg = header::interface(&etree, &etable, ItemTree::ROOT, ListKind::Generic);
         let fp = header::interface(&etree, &etable, ItemTree::ROOT, ListKind::Port);
-        let generics = by_name(&fg, &locals.generics);
-        let ports = by_name(&fp, &locals.ports);
+        let generics = by_name(self.db, self.project, &fg, &locals.generics);
+        let ports = by_name(self.db, self.project, &fp, &locals.ports);
         let bound_generics = associated(&generics, &[]);
         let carena = self.carena;
         self.bound_ports = Some(bound_locals(&ports));
@@ -1289,7 +1290,7 @@ impl<'a> Elab<'a> {
                 Some(s) => s,
                 None => return Vec::new(),
             },
-            None => by_name(&formals, &locals.generics),
+            None => by_name(self.db, self.project, &formals, &locals.generics),
         };
         let mut out = Vec::new();
         for ((d, k), slot) in formals.into_iter().zip(slots) {
@@ -1531,15 +1532,39 @@ impl<'a> Elab<'a> {
 }
 
 /// The default map aspect: each formal associated with the local of its
-/// simple name, and every other formal `open` (LRM 7.3.3).
-fn by_name(formals: &[(DeclId, DeclKey)], locals: &[Local]) -> Vec<Slot> {
+/// simple name, and every other formal `open` (LRM 7.3.3). Of the locals of
+/// one designator, which generic subprograms can share (LRM 12.3), it is the
+/// one with as many parameters; where that tells no single one, the formal is
+/// left unknown.
+fn by_name(
+    db: &dyn Db,
+    project: Project,
+    formals: &[(DeclId, DeclKey)],
+    locals: &[Local],
+) -> Vec<Slot> {
+    let shared = header::shared_names(db, formals);
+    let params = |k: &DeclKey| match ty::decl_type(db, project, k) {
+        DeclTy::Subprogram(p) => Some(p.params.len()),
+        _ => None,
+    };
     formals
         .iter()
         .map(|(_, k)| {
-            locals
-                .iter()
-                .position(|l| l.key.name == k.name)
-                .map_or(Slot::Open, Slot::Local)
+            let mut found: Vec<usize> = (0..locals.len())
+                .filter(|&i| locals[i].key.name == k.name)
+                .collect();
+            let single = !shared.contains(&k.name) && (found.len() < 2 || params(k).is_none());
+            if single || found.is_empty() {
+                return found.first().map_or(Slot::Open, |&i| Slot::Local(i));
+            }
+            let n = params(k);
+            found.retain(|&i| params(&locals[i].key) == n);
+            let same = (formals.iter()).filter(|(_, x)| x.name == k.name && params(x) == n);
+            match (found.as_slice(), same.count()) {
+                ([], _) => Slot::Open,
+                ([one], 1) => Slot::Local(*one),
+                _ => Slot::Parts,
+            }
         })
         .collect()
 }

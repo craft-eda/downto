@@ -7,7 +7,7 @@
 //! every package on the way to it that the uninstantiated package declares
 //! is the instance's too, and an interface package is its actual (LRM
 //! 6.5.5). The key found is the one a name through the instance gives.
-use super::data::{Exprs, exprs, items, name_path, unit_kind};
+use super::data::{Exprs, block_maps_query, exprs, items, name_path, unit_kind};
 use super::imports::{Container, ExportSource, around, export_source_query};
 use super::scope::Frame;
 use super::table::{RegionSeg, table};
@@ -17,7 +17,8 @@ use super::{Arena, DeclKey, Def, Instance, Pos};
 use crate::base::{FastSet, Name};
 use crate::db::{Db, Project};
 use crate::hir::{
-    Actual, Assoc, DeclData, DeclKind, Expr, ItemTree, ListKind, RegionData, RegionId,
+    Actual, Assoc, BodyId, DeclData, DeclKind, Expr, ItemTree, ListKind, Owner, RegionData,
+    RegionId,
 };
 use crate::index::UnitKind;
 use std::sync::Arc;
@@ -34,10 +35,7 @@ pub(super) fn seen_with(db: &dyn Db, project: Project, target: Def, alias: &Decl
     if let Some(i) = seen.holder(&k, through)
         && let Some(actual) = seen.actual(&i.container, &k)
     {
-        return match actual {
-            Container::Unit(u) => Def::Unit(u),
-            Container::Decl(k) => Def::Decl(k),
-        };
+        return actual.into();
     }
     seen.key(&mut k, through);
     Def::Decl(k)
@@ -74,6 +72,67 @@ pub(super) fn actual_package(db: &dyn Db, project: Project, key: &DeclKey) -> Op
     let c = Container::Decl(key.clone());
     let actual = Seen { db, project }.container(&c, None);
     (actual != c).then_some(actual)
+}
+
+/// The package `c` denotes in the blocks around the text that names it: the
+/// name of an interface package of a block denotes its actual (LRM 6.5.5). Name
+/// resolution and typing keep the interface package instead, so two names of
+/// one package that differ are compared with this.
+pub(crate) fn denoted_in_blocks(db: &dyn Db, project: Project, c: &Container) -> Container {
+    // `c` and the instances it is seen through, from the innermost.
+    let mut names = Vec::new();
+    let mut at = Some(c);
+    while let Some(c) = at {
+        names.push(c);
+        at = match c {
+            Container::Decl(k) => k.instance.as_ref().map(|i| &i.container),
+            Container::Unit(_) => None,
+        };
+    }
+    let outermost = names.pop().unwrap_or(c);
+    let actual = match outermost {
+        Container::Decl(k) => block_actual(db, project, k),
+        Container::Unit(_) => None,
+    };
+    let Some(actual) = actual else {
+        return c.clone();
+    };
+    // Each is declared in the one before; an interface package among them is
+    // the actual of that one.
+    let mut seen = denoted_in_blocks(db, project, &actual);
+    for c in names.into_iter().rev() {
+        let Container::Decl(k) = c else { continue };
+        let depth = k.instance.as_ref().map_or(0, |i| i.depth);
+        let k = DeclKey {
+            instance: Some(Arc::new(Instance::new(seen, depth))),
+            ..k.clone()
+        };
+        let def = Def::Decl(k.clone());
+        seen = container_of(db, project, &def).unwrap_or(Container::Decl(k));
+    }
+    seen
+}
+
+/// The package that the generic map of a block statement associates with the
+/// interface package `formal` of its header, as named in the region around the
+/// block. The generic map stands there (LRM 11.2, 12.3), so following the names
+/// leads outwards and ends.
+fn block_actual(db: &dyn Db, project: Project, formal: &DeclKey) -> Option<Container> {
+    let Arena::Unit(u) = formal.arena else {
+        return None;
+    };
+    let t = table(db, formal.arena);
+    let region = t.at.get(t.find(formal)?.0 as usize)?.0;
+    let held = items(db, formal.arena);
+    let block = held.tree().region(region);
+    if !matches!(block.owner, Owner::Block { .. }) {
+        return None;
+    }
+    let maps = block_maps_query(db, u.file, u.ast);
+    let exprs = exprs(db, Arena::Body(BodyId::Concurrent(u)));
+    let formals = interface_of(db, formal.arena, region, ListKind::Generic);
+    let at = Frame::new(formal.arena, block.parent?, Pos::END);
+    Seen { db, project }.associated(maps.get(&region)?, &exprs, at, &formals, formal)
 }
 
 /// A header map that associates an interface package with itself, which is

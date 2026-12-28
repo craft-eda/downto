@@ -15,18 +15,25 @@
 //! An expression whose class is unknown here, because typing deferred it
 //! or its class depends on what this stage does not follow, is never
 //! reported.
+//!
+//! The rules read the finished typing of the arena in a query of their own:
+//! the class of an expression can depend on the generics of an instance
+//! declared in the same arena, whose actuals are classified by its typing.
 use super::code;
-use super::engine::{Engine, Src};
-use super::model::Issue;
+use super::engine::Src;
+use super::model::{Inferred, Issue};
 use super::staticness::{Stat, Static};
 use super::strict::StaticNeed;
 use crate::base::strict;
+use crate::db::{Db, Project, SourceFile};
 use crate::hir::{
-    Choice, Decl, DeclData, DeclId, DeclKind, Entities, EntityClass, Expr, ExprId, ListKind, Mode,
-    ObjectClass, StmtKind, TypeDef as HirTypeDef, Values, Waveforms,
+    BodyKey, Choice, Decl, DeclData, DeclId, DeclKind, Entities, EntityClass, Expr, ExprId,
+    ListKind, Mode, ObjectClass, StmtKind, TypeDef as HirTypeDef, Values, Waveforms,
 };
-use crate::resolve::{Def, Res};
+use crate::index::FileAstId;
+use crate::resolve::{Arena, Def, Res, Table};
 use crate::ty::{self, Class, DeclTy};
+use std::sync::Arc;
 
 /// What the default of an interface object is called in messages. The
 /// syntax of LRM 6.5.2 asks for a static expression there, by the italic
@@ -45,10 +52,71 @@ struct Need {
     clause: &'static str,
 }
 
-impl Engine<'_> {
-    /// Check every place of the arena that requires a static expression.
-    #[inline(never)]
-    pub(super) fn stat_rules(&mut self) {
+/// What the static rules find in an arena.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct StaticRules {
+    /// The places whose expression is not static enough.
+    pub issues: Vec<Issue>,
+    /// The places that require a static expression and get one, for the
+    /// literal classification of strict mode (decision 0033).
+    pub passed: Vec<StaticNeed>,
+    /// The places that require a static or globally static expression and
+    /// whose class is not decided, for the literal reading of external
+    /// constant names in strict mode (DT0912).
+    pub unknown: Vec<StaticNeed>,
+}
+
+/// The static rules of an arena.
+pub(crate) fn static_rules(db: &dyn Db, project: Project, arena: Arena) -> Arc<StaticRules> {
+    let (file, ast, key) = super::split(arena);
+    static_rules_query(db, project, file, ast, key)
+}
+
+#[salsa::tracked(returns(clone))]
+pub fn static_rules_query(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+    unit_ast: FileAstId,
+    key: Option<BodyKey>,
+) -> Arc<StaticRules> {
+    db.note_execution("static_rules");
+    let arena = super::join(file, unit_ast, key);
+    let typed = || super::infer_arena(db, project, arena);
+    Arc::new(check(db, project, arena, typed))
+}
+
+/// Check every place of the arena that requires a static expression, with the
+/// typing `typed` gives, which is asked for only if there is such a place.
+pub(super) fn check(
+    db: &dyn Db,
+    project: Project,
+    arena: Arena,
+    typed: impl FnOnce() -> Arc<Inferred>,
+) -> StaticRules {
+    let mut rules = Rules {
+        db,
+        project,
+        arena,
+        stat: Stat::lazy(db, project, arena),
+    };
+    let needs = rules.needs();
+    if needs.is_empty() {
+        return StaticRules::default();
+    }
+    rules.judge(&needs, typed())
+}
+
+/// The static rules of one arena.
+struct Rules<'a> {
+    db: &'a dyn Db,
+    project: Project,
+    arena: Arena,
+    stat: Stat<'a>,
+}
+
+impl Rules<'_> {
+    fn needs(&self) -> Vec<Need> {
         let mut needs = Vec::new();
         let tree = super::stmt::arena_tree(self.db, self.arena);
         for (i, decl) in tree.decls.iter().enumerate() {
@@ -56,15 +124,15 @@ impl Engine<'_> {
             self.stat_decl(d, decl, &mut needs);
         }
         self.stat_exprs(&mut needs);
-        if let Src::Body(body) = &self.src {
-            let body = body.clone();
+        if let Src::Body(body) = &self.stat.src {
             for s in &body.stmts {
                 stat_stmt(&s.kind, &mut needs);
             }
         }
-        if needs.is_empty() {
-            return;
-        }
+        needs
+    }
+
+    fn judge(&mut self, needs: &[Need], typed: Arc<Inferred>) -> StaticRules {
         let ranges: Vec<bool> = needs
             .iter()
             .map(|n| n.range || self.stat_is_range(n.e))
@@ -72,8 +140,7 @@ impl Engine<'_> {
         // An expression already reported, as one of the wrong type, is not
         // reported again for its class. A deviation is no error of the
         // expression.
-        let reported: crate::base::FastSet<ExprId> = self
-            .out
+        let reported: crate::base::FastSet<ExprId> = typed
             .issues
             .iter()
             .filter(|i| strict::row(i.code).is_none())
@@ -82,80 +149,73 @@ impl Engine<'_> {
         let mut issues = Vec::new();
         let mut passed = Vec::new();
         let mut unknown = Vec::new();
-        {
-            let mut stat = Stat::new(
-                self.db,
-                self.project,
-                self.arena,
-                &self.src,
-                &self.out.facts,
-                &self.out.external_facts,
-                &self.res,
-            );
-            for (n, &range) in needs.iter().zip(&ranges) {
-                if reported.contains(&n.e) {
-                    continue;
-                }
-                let got = if range {
-                    stat.range(n.e)
-                } else {
-                    stat.expr(n.e)
-                };
-                let need = || StaticNeed {
-                    e: n.e,
-                    want: n.want,
-                    range,
-                    what: n.what,
-                    clause: n.clause,
-                };
-                if got == Static::Unknown {
-                    // An external constant name is left unclassified; strict
-                    // mode reads LRM 9.4.3 literally where a static or
-                    // globally static expression is required (DT0912).
-                    if n.want == Static::Global {
-                        unknown.push(need());
-                    }
-                    continue;
-                }
-                if got >= n.want {
-                    passed.push(need());
-                    continue;
-                }
-                let why = stat
-                    .why(n.e, n.want)
-                    .map_or_else(String::new, |w| format!(", as {w}"));
-                let class = if got == Static::Global {
-                    "only globally static"
-                } else {
-                    "not static"
-                };
-                let code = if n.what == DEFAULT_WHAT {
-                    strict::DYNAMIC_DEFAULT
-                } else {
-                    code::NOT_STATIC
-                };
-                issues.push(Issue {
-                    related: Vec::new(),
-                    code,
-                    expr: n.e,
-                    message: format!(
-                        "{} is {class}{why}: it must be {} (LRM {})",
-                        n.what,
-                        n.want.required(),
-                        n.clause
-                    ),
-                });
+        self.stat.read_typing(typed);
+        let stat = &mut self.stat;
+        for (n, &range) in needs.iter().zip(&ranges) {
+            if reported.contains(&n.e) {
+                continue;
             }
+            let got = if range {
+                stat.range(n.e)
+            } else {
+                stat.expr(n.e)
+            };
+            let need = || StaticNeed {
+                e: n.e,
+                want: n.want,
+                range,
+                what: n.what,
+                clause: n.clause,
+            };
+            if got == Static::Unknown {
+                // An external constant name is left unclassified; strict
+                // mode reads LRM 9.4.3 literally where a static or
+                // globally static expression is required (DT0912).
+                if n.want == Static::Global {
+                    unknown.push(need());
+                }
+                continue;
+            }
+            if got >= n.want {
+                passed.push(need());
+                continue;
+            }
+            let why = stat
+                .why(n.e, n.want)
+                .map_or_else(String::new, |w| format!(", as {w}"));
+            let class = if got == Static::Global {
+                "only globally static"
+            } else {
+                "not static"
+            };
+            let code = if n.what == DEFAULT_WHAT {
+                strict::DYNAMIC_DEFAULT
+            } else {
+                code::NOT_STATIC
+            };
+            issues.push(Issue {
+                related: Vec::new(),
+                code,
+                expr: n.e,
+                message: format!(
+                    "{} is {class}{why}: it must be {} (LRM {})",
+                    n.what,
+                    n.want.required(),
+                    n.clause
+                ),
+            });
         }
-        self.out.issues.extend(issues);
-        self.out.static_needs = passed;
-        self.out.static_unknown = unknown;
+        StaticRules {
+            issues,
+            passed,
+            unknown,
+        }
     }
 
-    fn stat_decl(&mut self, d: DeclId, decl: &Decl, needs: &mut Vec<Need>) {
-        match (&decl.kind, self.src.decl(d).clone()) {
+    fn stat_decl(&self, d: DeclId, decl: &Decl, needs: &mut Vec<Need>) {
+        match (&decl.kind, self.stat.src.decl(d).clone()) {
             (DeclKind::Type(_), DeclData::Type(HirTypeDef::Range(e) | HirTypeDef::Physical(e))) => {
-                let class = self.table.key(d).cloned().and_then(|k| {
+                let class = self.stat.table.key(d).cloned().and_then(|k| {
                     match ty::decl_type(self.db, self.project, &k) {
                         DeclTy::Type(t) => Some(t.class()),
                         _ => None,
@@ -173,7 +233,7 @@ impl Engine<'_> {
                     }
                     _ => return,
                 };
-                match self.src.expr(e).clone() {
+                match self.stat.src.expr(e).clone() {
                     Expr::Range { left, right, .. } => {
                         for b in [left, right] {
                             needs.push(Need {
@@ -224,7 +284,7 @@ impl Engine<'_> {
                 if forbidden
                     || *class == ObjectClass::File
                     || self.stat_protected(d)
-                    || self.stat_completes(d)
+                    || completes(self.db, self.project, self.arena, &self.stat.table, d)
                 {
                     return;
                 }
@@ -268,30 +328,10 @@ impl Engine<'_> {
         }
     }
 
-    /// Whether interface object `d` is a parameter of a subprogram body
-    /// that completes a declaration, whose own copy of the default is
-    /// checked there (LRM 4.10).
-    pub(super) fn stat_completes(&self, d: DeclId) -> bool {
-        let tree = super::stmt::arena_tree(self.db, self.arena);
-        let mut region = Some(tree.region_of_decl(d));
-        for _ in 0..2 {
-            let Some(r) = region else { break };
-            if let crate::hir::Owner::Decl(sub) = tree.region(r).owner {
-                let Some(k) = self.table.key(sub) else {
-                    return false;
-                };
-                let narrowed = ty::narrowed(self.db, self.project, self.arena);
-                return narrowed.specs.iter().any(|(body, _)| body == k);
-            }
-            region = tree.region(r).parent;
-        }
-        false
-    }
-
     /// Whether interface object `d` is of a protected type, whose default
     /// is reported as such (DT0387).
     fn stat_protected(&self, d: DeclId) -> bool {
-        let Some(k) = self.table.key(d) else {
+        let Some(k) = self.stat.table.key(d) else {
             return false;
         };
         ty::decl_type(self.db, self.project, k)
@@ -303,7 +343,7 @@ impl Engine<'_> {
     /// Whether attribute specification `d` of class package decorates the
     /// package declared as the design unit it appears in (LRM 7.2).
     fn stat_package_unit(&self, d: DeclId, entities: &Entities) -> bool {
-        let crate::resolve::Arena::Unit(u) = self.arena else {
+        let Arena::Unit(u) = self.arena else {
             return false;
         };
         let tree = super::stmt::arena_tree(self.db, self.arena);
@@ -326,19 +366,19 @@ impl Engine<'_> {
 
     /// The parameters of the predefined attributes that LRM 16.2 requires
     /// to be static, and the generate indexes of external names (LRM 8.7).
-    fn stat_exprs(&mut self, needs: &mut Vec<Need>) {
-        for i in 0..self.src.len() {
+    fn stat_exprs(&self, needs: &mut Vec<Need>) {
+        for i in 0..self.stat.src.len() {
             let e = ExprId(i as u32);
-            match self.src.expr(e) {
+            match self.stat.src.expr(e) {
                 Expr::Apply { prefix, args } => {
                     let Expr::Attribute {
                         designator: Some(n),
                         ..
-                    } = self.src.expr(*prefix)
+                    } = self.stat.src.expr(*prefix)
                     else {
                         continue;
                     };
-                    if !matches!(self.res.get(prefix), Some(Res::PredefinedAttribute)) {
+                    if !matches!(self.stat.res(*prefix), Some(Res::PredefinedAttribute)) {
                         continue;
                     }
                     let (want, what, clause) = match n.as_str() {
@@ -386,13 +426,13 @@ impl Engine<'_> {
     /// Whether choice `x` is a discrete range rather than an expression: a
     /// range, a subtype indication or a type mark.
     fn stat_is_range(&self, x: ExprId) -> bool {
-        match self.src.expr(x) {
+        match self.stat.src.expr(x) {
             Expr::Range { .. } | Expr::Subtype(_) => true,
             Expr::Attribute {
                 designator: Some(n),
                 ..
             } => matches!(n.as_str(), "range" | "reverse_range"),
-            Expr::Name(_) | Expr::Selected { .. } => match self.res.get(&x) {
+            Expr::Name(_) | Expr::Selected { .. } => match self.stat.res(x) {
                 Some(Res::Def(Def::Decl(k))) => matches!(
                     super::stmt::kind_of(self.db, k),
                     Some(DeclKind::Type(_) | DeclKind::Subtype)
@@ -402,6 +442,32 @@ impl Engine<'_> {
             _ => false,
         }
     }
+}
+
+/// Whether interface object `d` is a parameter of a subprogram body
+/// that completes a declaration, whose own copy of the default is
+/// checked there (LRM 4.10).
+pub(super) fn completes(
+    db: &dyn Db,
+    project: Project,
+    arena: Arena,
+    table: &Table,
+    d: DeclId,
+) -> bool {
+    let tree = super::stmt::arena_tree(db, arena);
+    let mut region = Some(tree.region_of_decl(d));
+    for _ in 0..2 {
+        let Some(r) = region else { break };
+        if let crate::hir::Owner::Decl(sub) = tree.region(r).owner {
+            let Some(k) = table.key(sub) else {
+                return false;
+            };
+            let narrowed = ty::narrowed(db, project, arena);
+            return narrowed.specs.iter().any(|(body, _)| body == k);
+        }
+        region = tree.region(r).parent;
+    }
+    false
 }
 
 fn choices(

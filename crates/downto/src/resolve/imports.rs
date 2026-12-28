@@ -23,6 +23,15 @@ pub enum Container {
     Decl(super::DeclKey),
 }
 
+impl From<Container> for Def {
+    fn from(c: Container) -> Self {
+        match c {
+            Container::Unit(u) => Self::Unit(u),
+            Container::Decl(k) => Self::Decl(k),
+        }
+    }
+}
+
 /// The names a container makes visible by selection.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Exports {

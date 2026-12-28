@@ -1609,12 +1609,15 @@ impl<'a> Search<'a> {
         let Some((arena, _, map)) = ty::generic_map(self.db, &i.container) else {
             return;
         };
-        let meaning = |f: ExprId| self.index.meaning(arena, f);
+        let named = |f: ExprId| match self.index.meaning(arena, f) {
+            Some(Res::Formal(Some(Def::Decl(k)))) => Some((k.uninstantiated(), true)),
+            _ => None,
+        };
         let through = match &i.container {
             Container::Decl(c) => c.instance.clone(),
             Container::Unit(_) => None,
         };
-        if let Some(Actual::Expr(x)) = ty::association(meaning, &map, n, &plain)
+        if let ty::Associated::Whole(Actual::Expr(x)) = ty::association(named, &map, n, &plain)
             && let Some(r) = crate::elab::place(self.db, arena, Loc::Expr(*x))
         {
             self.text(arena.unit().file, r, through);

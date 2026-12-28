@@ -32,6 +32,7 @@
 //! needs evaluation and is not judged here.
 use super::code;
 use super::engine::{Engine, Want};
+use super::generic::{Untold, settle, subprogram_default};
 use super::model::{Deferral, Fact, KeyIssue, Via};
 use super::stmt::{Denotes, ObjClass, Origin, mode_word, what};
 use crate::base::Name;
@@ -221,6 +222,21 @@ fn formal_index(formals: &[Iface]) -> HashMap<DeclKey, usize> {
         .collect()
 }
 
+/// The associations of a map with the formals of an interface list.
+struct Associations {
+    /// Those of each formal.
+    slots: Vec<Vec<Slot>>,
+    /// Whether a formal name did not resolve or a positional actual was left
+    /// over.
+    faulty: bool,
+    /// Per formal, whether its own associations are at fault.
+    bad: Vec<bool>,
+    /// The associations that name one of several generic subprograms of one
+    /// designator, with these: the profile of the actual tells which, once
+    /// the actuals of the generic types are known.
+    later: Vec<(usize, Vec<usize>)>,
+}
+
 /// Where the interface lists of an instantiated unit are, and the package
 /// instance a component is seen through (LRM 4.9).
 struct Lists {
@@ -345,7 +361,7 @@ impl Engine<'_> {
                 _ => {}
             }
         }
-        let (slots, _, _) = self.conc_associate(&formals, map, ListKind::Generic);
+        let Associations { slots, .. } = self.conc_associate(&formals, map, ListKind::Generic);
         let mut typed = vec![false; map.len()];
         for (f, slots) in formals.iter().zip(&slots) {
             for s in slots {
@@ -584,17 +600,10 @@ impl Engine<'_> {
     /// The associations of each formal of a map, and the diagnostics of
     /// associating more than once, of a positional actual left over and
     /// of individual associations out of sequence, each formal reported at
-    /// most once. Returns the slots; whether a formal name did not resolve or
-    /// a positional actual was left over, after which a formal left without
-    /// an actual is not reported, as the fault may have been meant for it;
-    /// and, per formal, whether its own associations are at fault, after
-    /// which its coverage is not judged.
-    fn conc_associate(
-        &mut self,
-        formals: &[Iface],
-        map: &[Assoc],
-        list: ListKind,
-    ) -> (Vec<Vec<Slot>>, bool, Vec<bool>) {
+    /// most once. After a fault a formal left without an actual is not
+    /// reported, as the fault may have been meant for it, and the coverage of
+    /// a formal whose own associations are at fault is not judged.
+    fn conc_associate(&mut self, formals: &[Iface], map: &[Assoc], list: ListKind) -> Associations {
         let (twice, words, clause) = match list {
             ListKind::Generic => (code::ASSOCIATION, "generic", "6.5.7.2"),
             _ => (code::PORT_ASSOCIATION, "port", "6.5.7.3"),
@@ -605,6 +614,8 @@ impl Engine<'_> {
         let first_named = map.iter().find_map(|x| x.formal);
         let mut named_seen = false;
         let mut faulty = false;
+        let overloaded = super::generic::overloaded(formals.iter().map(|f| (f.name(), &f.kind)));
+        let mut later = Vec::new();
         let mut bad = vec![false; formals.len()];
         let mut reported = vec![false; formals.len()];
         // The formal of the previous association, for contiguity.
@@ -670,6 +681,15 @@ impl Engine<'_> {
                     (f, Some(named), Some(fx))
                 }
             };
+            if let Some(same) = overloaded.get(formals[f].name())
+                && let Some(named) = &named
+                && matches!(named.part, Part::Whole)
+                && !named.conversion
+            {
+                later.push((i, same.clone()));
+                previous = None;
+                continue;
+            }
             let (part, conversion, root) = match named {
                 Some(n) => (n.part, n.conversion, Some(n.root)),
                 None => (Part::Whole, false, None),
@@ -716,7 +736,12 @@ impl Engine<'_> {
                 root,
             });
         }
-        (slots, faulty, bad)
+        Associations {
+            slots,
+            faulty,
+            bad,
+            later,
+        }
     }
 
     /// Where a formal without an actual is reported: at the association
@@ -914,7 +939,12 @@ impl Engine<'_> {
         actuals: &mut Actuals,
     ) {
         let list = map.unwrap_or(&[]);
-        let (slots, faulty, bad) = self.conc_associate(formals, list, ListKind::Generic);
+        let Associations {
+            mut slots,
+            faulty,
+            bad,
+            later,
+        } = self.conc_associate(formals, list, ListKind::Generic);
         for f in formals {
             match f.kind {
                 DeclKind::InterfaceType => {
@@ -1010,8 +1040,133 @@ impl Engine<'_> {
                 _ => self.defer_tree(x, Deferral::Context),
             }
         }
+        // The associations that did not tell their formal, with the generics
+        // of its designator.
+        let mut untold: Vec<(Vec<usize>, Vec<Untold>)> = Vec::new();
+        for (assoc, same) in later {
+            let mut leave = |options| {
+                let u = Untold { assoc, options };
+                match untold.iter_mut().find(|(s, _)| *s == same) {
+                    Some((_, list)) => list.push(u),
+                    None => untold.push((same.clone(), vec![u])),
+                }
+            };
+            let x = match list[assoc].actual {
+                Actual::Expr(x) => x,
+                Actual::Inertial(x) => {
+                    leave(same.clone());
+                    self.conc_issue(
+                        code::ASSOCIATION_FORM,
+                        x,
+                        "inertial may appear only in a port map (LRM 6.5.7.1)".into(),
+                    );
+                    self.defer_tree(x, Deferral::Context);
+                    continue;
+                }
+                Actual::Open => {
+                    leave(Vec::new());
+                    continue;
+                }
+                Actual::Box | Actual::Default => {
+                    leave(same.clone());
+                    continue;
+                }
+            };
+            let first = &formals[same[0]];
+            let profiles =
+                same.iter().map(
+                    |&j| match ty::decl_type(self.db, self.project, &formals[j].key) {
+                        DeclTy::Subprogram(p) => actuals.profile(&p),
+                        _ => None,
+                    },
+                );
+            let profiles: Vec<_> = profiles.collect();
+            let formal = ty::Formal {
+                key: first.key.clone(),
+                kind: first.kind.clone(),
+            };
+            let i = match self.overloaded_formal(&formal, &profiles, x) {
+                Ok(j) => same[j],
+                Err(fitting) => {
+                    leave(fitting.into_iter().map(|j| same[j]).collect());
+                    self.defer_tree(x, Deferral::Context);
+                    continue;
+                }
+            };
+            if !slots[i].is_empty() {
+                let n = first.name();
+                self.conc_issue(
+                    code::ASSOCIATION,
+                    list[assoc].formal.unwrap_or(x),
+                    format!("generic {n} is associated more than once (LRM 6.5.7.2)"),
+                );
+                continue;
+            }
+            slots[i].push(Slot {
+                assoc,
+                part: Part::Whole,
+                conversion: false,
+                root: None,
+            });
+            self.conc_subprogram_actual(&formals[i], x, owner, actuals);
+        }
+        let mut judged = vec![false; formals.len()];
+        for (same, associations) in &untold {
+            let free: Vec<usize> = same
+                .iter()
+                .copied()
+                .filter(|&f| slots[f].is_empty())
+                .collect();
+            let mut required = Vec::new();
+            // Where all are open, none of these has an actual.
+            let told = associations.iter().all(|u| u.options.is_empty());
+            for &f in free.iter().filter(|_| !told) {
+                judged[f] = true;
+                let needs = match subprogram_default(&formals[f].kind) {
+                    SubprogramDefault::None => !faulty,
+                    SubprogramDefault::Name => false,
+                    SubprogramDefault::Box => {
+                        match ty::decl_type(self.db, self.project, &formals[f].key) {
+                            DeclTy::Subprogram(p) => actuals
+                                .profile(&p)
+                                .is_some_and(|p| !self.box_fits(&p, formals[f].name())),
+                            _ => false,
+                        }
+                    }
+                };
+                if needs {
+                    required.push(f);
+                }
+            }
+            let (extra, lacking) = settle(&free, &required, associations);
+            for i in extra {
+                if let Some(at) = list[i].formal {
+                    let n = formals[same[0]].name();
+                    self.conc_issue(
+                        code::ASSOCIATION,
+                        at,
+                        format!("generic {n} is associated more than once (LRM 6.5.7.2)"),
+                    );
+                }
+            }
+            for f in lacking {
+                let formal = &formals[f];
+                if matches!(subprogram_default(&formal.kind), SubprogramDefault::Box) {
+                    if let Some(at) = self.conc_anchor(map, None, owner) {
+                        self.conc_box_default(formal, at, owner, actuals);
+                    }
+                    continue;
+                }
+                let n = formal.name();
+                let message = format!("generic {n} has no actual and no default (LRM 6.5.6.2)");
+                self.conc_missing(code::MISSING_ACTUAL, map, None, owner, formal, message);
+            }
+        }
         // Formals without an actual, or with `open` (LRM 6.5.6.2).
         for (i, f) in formals.iter().enumerate() {
+            if judged[i] {
+                continue;
+            }
             let n = f.name().clone();
             let open = slots[i]
                 .iter()
@@ -1164,7 +1319,9 @@ impl Engine<'_> {
         actuals: &Actuals,
     ) {
         let list = map.unwrap_or(&[]);
-        let (slots, faulty, bad) = self.conc_associate(formals, list, ListKind::Port);
+        let Associations {
+            slots, faulty, bad, ..
+        } = self.conc_associate(formals, list, ListKind::Port);
         for (i, f) in formals.iter().enumerate() {
             let DeclKind::InterfaceObject { mode, .. } = f.kind else {
                 continue;

@@ -170,13 +170,6 @@ pub struct Inferred {
     /// Diagnostics at a declaration of another arena: a formal of a block
     /// header whose block statement has no map for it.
     pub key_issues: Vec<KeyIssue>,
-    /// The places that require a static expression and get one, for the
-    /// literal classification of strict mode (decision 0033).
-    pub static_needs: Vec<super::strict::StaticNeed>,
-    /// The places that require a static or globally static expression and
-    /// whose class is not decided, for the literal reading of external
-    /// constant names in strict mode (DT0912).
-    pub static_unknown: Vec<super::strict::StaticNeed>,
     /// The typing of the expressions within an external name, the indices
     /// of its pathname and the constraint of its subtype indication, by
     /// expression: elaboration evaluates them (LRM 8.7), and they are kept

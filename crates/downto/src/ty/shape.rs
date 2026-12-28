@@ -5,8 +5,8 @@
 use super::Uninstantiated;
 use crate::db::{Db, Project};
 use crate::hir::{
-    self, Actual as HirActual, Assoc, DeclData, DeclId, DeclKind, ExprId, ItemTree, RegionData,
-    SubprogramForm,
+    self, Actual as HirActual, Assoc, DeclData, DeclId, DeclKind, Expr, ExprId, ItemTree,
+    RegionData, SubprogramForm,
 };
 use crate::index::{Expect, UnitLookup};
 use crate::resolve::{Arena, Container, DeclKey, Def, Instance, RegionSeg, Res, table_query};
@@ -201,31 +201,68 @@ pub(crate) fn generic_map(db: &dyn Db, site: &Container) -> Option<(Arena, ExprI
     }
 }
 
+/// The formal that the formal part `f` of an association names, and whether it
+/// names it as a whole rather than an element or a slice of it (LRM 6.5.7.1).
+/// None where name resolution knows none.
+pub(crate) fn named_formal<'e>(
+    expr: impl Fn(ExprId) -> &'e Expr,
+    res: impl Fn(ExprId) -> Option<&'e Res>,
+    f: ExprId,
+) -> Option<(DeclKey, bool)> {
+    let mut root = f;
+    while let Expr::Selected { prefix, .. } | Expr::Apply { prefix, .. } = expr(root) {
+        root = *prefix;
+    }
+    match res(root)? {
+        Res::Formal(Some(Def::Decl(k))) => Some((k.uninstantiated(), root == f)),
+        _ => None,
+    }
+}
+
+/// Whether a formal part of `map` names no formal, which name resolution
+/// reported: which formal its actual is for is unknown, and so is whether the
+/// others take their defaults. `named` is [`named_formal`].
+pub(crate) fn unknown_formal(
+    named: impl Fn(ExprId) -> Option<(DeclKey, bool)>,
+    map: &[Assoc],
+) -> bool {
+    map.iter()
+        .filter_map(|a| a.formal)
+        .any(|f| named(f).is_none())
+}
+
+/// What a generic map associates with a formal.
+pub(crate) enum Associated<'m> {
+    /// Nothing: the formal takes its default.
+    Default,
+    /// This actual, which can be `open`.
+    Whole(&'m HirActual),
+    /// An actual for each of its elements or slices.
+    Parts,
+}
+
 /// The association of formal `i`, whose key is `formal`, in `map`: named
-/// by the formal's name, else at its position.
+/// by the formal's name, else at its position. `named` is [`named_formal`].
 pub(crate) fn association<'m>(
-    res: impl Fn(ExprId) -> Option<Res>,
+    named: impl Fn(ExprId) -> Option<(DeclKey, bool)>,
     map: &'m [Assoc],
     i: usize,
     formal: &DeclKey,
-) -> Option<&'m HirActual> {
+) -> Associated<'m> {
     let mut position = 0;
     for a in map {
-        match a.formal {
-            None => {
-                if position == i {
-                    return Some(&a.actual);
-                }
-                position += 1;
+        let Some(f) = a.formal else {
+            if position == i {
+                return Associated::Whole(&a.actual);
             }
-            Some(f) => {
-                if let Some(Res::Formal(Some(Def::Decl(k)))) = res(f)
-                    && k.uninstantiated() == *formal
-                {
-                    return Some(&a.actual);
-                }
-            }
+            position += 1;
+            continue;
+        };
+        match named(f) {
+            Some((k, true)) if k == *formal => return Associated::Whole(&a.actual),
+            Some((k, false)) if k == *formal => return Associated::Parts,
+            _ => {}
         }
     }
-    None
+    Associated::Default
 }

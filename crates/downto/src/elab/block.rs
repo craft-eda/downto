@@ -410,7 +410,14 @@ impl Maps {
         formals: &[(DeclId, DeclKey)],
         map: Option<&[hir::Assoc]>,
     ) -> Vec<header::Slot> {
-        header::associate(&self.body.exprs, &self.res, formals, map, None)
+        header::associate(
+            &self.body.exprs,
+            &self.res,
+            formals,
+            map,
+            None,
+            &crate::base::FastSet::default(),
+        )
     }
 
     /// The associations of a map with each of `formals`, or a part or

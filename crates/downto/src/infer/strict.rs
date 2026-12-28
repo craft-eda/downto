@@ -66,15 +66,15 @@ pub fn strict_static_query(
 ) -> Arc<[Issue]> {
     db.note_execution("strict_static");
     let arena = super::join(file, unit_ast, key);
-    let inferred = super::infer_arena(db, project, arena);
+    let rules = super::static_rules(db, project, arena);
     let mut out = Vec::new();
-    if !inferred.static_needs.is_empty() {
+    if !rules.passed.is_empty() {
         let mut s = Stat::lazy(db, project, arena);
         s.literal = Reading::Marks;
         // The classifier of the second reading is made for the first place
         // that passes the first, if any.
         let mut steps: Option<Stat> = None;
-        for n in &inferred.static_needs {
+        for n in &rules.passed {
             let got = if n.range { s.range(n.e) } else { s.expr(n.e) };
             if got == Static::Unknown {
                 continue;
@@ -127,10 +127,10 @@ pub fn strict_static_query(
     // external constant names not static: LRM 9.4.3 lists no external name
     // among the globally static primaries, and item f admits an alias only
     // of a name that is one (DT0912).
-    if !inferred.static_unknown.is_empty() {
+    if !rules.unknown.is_empty() {
         let mut s = Stat::lazy(db, project, arena);
         s.literal = Reading::External;
-        for n in &inferred.static_unknown {
+        for n in &rules.unknown {
             let got = if n.range { s.range(n.e) } else { s.expr(n.e) };
             if got != Static::None {
                 continue;

@@ -31,7 +31,7 @@
 //! typing. Overloadable declarations accumulate as candidate sets: profiles
 //! decide between them in the types stage. Positions become byte ranges only
 //! in [`report`].
-pub use data::{instantiated_query, instantiations_query};
+pub use data::{block_maps_query, instantiated_query, instantiations_query};
 mod bodies;
 mod bound;
 mod cycles;
@@ -79,6 +79,7 @@ pub use scope::{
 };
 pub(crate) use table::overloadable;
 pub use table::{Item, ItemDef, RTable, RegionSeg, Table, table_query};
+pub(crate) use through::denoted_in_blocks;
 pub use through::{header_package_query, mapped_package_query};
 pub use visible::{
     Imported, Visible, alias_index_query, alias_members_query, candidates_at, decl_kind_query,

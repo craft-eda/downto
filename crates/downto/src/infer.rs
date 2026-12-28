@@ -41,6 +41,8 @@ mod stmt;
 mod strict;
 mod walk;
 
+pub(crate) use static_rules::static_rules;
+pub use static_rules::static_rules_query;
 pub use staticness::{stat_decl_ext_query, stat_decl_lit_query, stat_decl_step_query};
 pub use strict::strict_static_query;
 
@@ -65,12 +67,12 @@ pub use staticness::{report as static_report, stat_cycles_query, stat_decl_query
 pub(crate) use stmt::{Denotes, ObjClass, Origin, decl_denotes, external as external_denotes};
 pub use stmt::{alias_query, alias_res_query};
 
+use crate::base::FastMap;
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{self, BodyId, BodyKey, ExprId};
 use crate::index::{FileAstId, UnitSource};
 use crate::resolve::{Arena, Res, Site, table_query};
 use engine::{Engine, Src};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Diagnostic codes of expression typing. DT0302 and DT0305 keep the
@@ -280,6 +282,21 @@ pub fn infer_arena_query(
     Arc::new(run(db, project, arena, |_| {}).out)
 }
 
+/// What each name expression of an arena denotes, by the resolution narrowed
+/// by profile: candidates hidden at the place are gone already.
+fn resolution(db: &dyn Db, project: Project, arena: Arena) -> FastMap<ExprId, Res> {
+    let resolved = crate::ty::narrowed(db, project, arena);
+    let mut res = FastMap::default();
+    for u in &resolved.uses {
+        if let Site::Expr(a, e) = &u.site
+            && *a == arena
+        {
+            res.entry(*e).or_insert_with(|| u.res.clone());
+        }
+    }
+    res
+}
+
 /// Type every expression of an arena with an engine `prepare` sets up.
 fn run<'a>(
     db: &'a dyn Db,
@@ -288,17 +305,8 @@ fn run<'a>(
     prepare: impl FnOnce(&mut Engine<'a>),
 ) -> Engine<'a> {
     let (file, unit_ast, key) = split(arena);
-    // The resolution narrowed by profile: candidates hidden at the place
-    // are gone already.
     let resolved = crate::ty::narrowed(db, project, arena);
-    let mut res: HashMap<ExprId, Res> = HashMap::new();
-    for u in &resolved.uses {
-        if let Site::Expr(a, e) = &u.site
-            && *a == arena
-        {
-            res.entry(*e).or_insert_with(|| u.res.clone());
-        }
-    }
+    let res = resolution(db, project, arena);
     let table = table_query(db, file, unit_ast, key);
     let types = crate::ty::arena_types(db, project, arena);
     match arena {
@@ -309,7 +317,6 @@ fn run<'a>(
             prepare(&mut e);
             e.declarations(&tree, &types.decls);
             e.formal_conversions();
-            e.stat_rules();
             e.inc_uses(&tree, &resolved.uses, &types.issues);
             e
         }
@@ -321,7 +328,6 @@ fn run<'a>(
             e.declarations(&body.locals, &types.decls);
             e.body(b, &body);
             e.formal_conversions();
-            e.stat_rules();
             e.inc_uses(&body.locals, &resolved.uses, &types.issues);
             e
         }
