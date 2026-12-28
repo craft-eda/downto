@@ -79,7 +79,7 @@ impl Edges {
 }
 
 /// What is left of a condition in a run.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Truth {
     Known(bool),
     Value(ExprId),
@@ -254,7 +254,7 @@ impl<'a> Lower<'a> {
     }
 
     /// The same, or whether it holds where that is known.
-    fn settled(&self, run: &Run<'_>, t: Truth) -> Truth {
+    pub(super) fn settled(&self, run: &Run<'_>, t: Truth) -> Truth {
         match t {
             Truth::Value(x) => match self.decided(run, x) {
                 Some(b) => Truth::Known(b),

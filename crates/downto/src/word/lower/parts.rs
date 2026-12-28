@@ -149,6 +149,7 @@ impl Part {
 }
 
 /// A name that the statements of a process assign to.
+#[derive(Clone)]
 pub(super) struct Assigned {
     pub part: Part,
     /// Whether an index that is not static selects an element of the part.

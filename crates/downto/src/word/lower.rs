@@ -2,12 +2,14 @@
 //! that have none.
 //!
 //! [`process`] lowers process statements, assertions and the concurrent signal
-//! assignments that can keep the value of their target or have an edge. Any other concurrent signal assignment is looked
-//! at first and lowered after. [`Lower::plan`] executes
-//! its statement and finds the reasons against items for it. Only where there
-//! is none are its expressions copied and its items made, so nothing is left
-//! of a process that is refused.
+//! assignments that can keep the value of their target or have an edge. Any
+//! other concurrent signal assignment is looked at first and lowered after.
+//! [`Lower::plan`] executes its statement and finds the reasons against items
+//! for it. Only where there is none are its expressions copied and its items
+//! made, so nothing is left of a process that is refused.
+mod cases;
 mod edges;
+mod flow;
 mod owners;
 mod parts;
 mod process;
@@ -243,6 +245,8 @@ pub(super) struct Lower<'a> {
     logic: Option<DeclarationId>,
     /// Whether each expression has an edge in it; empty where none has.
     edges: Vec<bool>,
+    /// Whether the unit has a loop.
+    loops: bool,
     /// The mode of each port.
     modes: FastMap<ObjectId, Mode>,
     /// The implicit signals GUARD.
@@ -340,6 +344,7 @@ pub(super) fn unit(
         numeric: numeric(&unit.types),
         logic: logic(unit),
         edges: edges::with_edges(unit),
+        loops: (unit.stmts.iter()).any(|s| matches!(s.kind, StmtKind::Loop { .. })),
         modes,
         guards,
         off: FastMap::default(),
@@ -487,8 +492,8 @@ impl<'a> Lower<'a> {
     }
 
     /// Whether [`Lower::run`] looks at the process: it has statements of its
-    /// own, is an assertion, or is a conditional assignment with an edge or with
-    /// a path that assigns nothing.
+    /// own, is an assertion, or is a conditional or selected assignment with an
+    /// edge or with a path that assigns nothing.
     fn is_run(&self, p: &design::Process) -> bool {
         let kind = |s: &StmtId| &self.unit.stmts[s.index()].kind;
         let origin = match p.origin {
@@ -508,6 +513,9 @@ impl<'a> Lower<'a> {
                     branches.iter().any(|b| self.has_edge(b.condition))
                         || self.leaves_out(branches.iter().map(|b| &b.body).chain([otherwise]))
                 }
+                StmtKind::Case { alternatives, .. } => {
+                    self.leaves_out(alternatives.iter().map(|a| &a.body))
+                }
                 _ => false,
             }),
             _ => false,
@@ -515,7 +523,7 @@ impl<'a> Lower<'a> {
         origin && !p.postponed
     }
 
-    /// Whether one of the branches `bodies` of a conditional assignment assigns
+    /// Whether one of the branches `bodies` of a concurrent assignment assigns
     /// nothing and another one does. A guarded assignment is none of these.
     fn leaves_out<'s>(&self, bodies: impl Iterator<Item = &'s Vec<StmtId>>) -> bool {
         let (mut some, mut none) = (false, false);
@@ -673,8 +681,8 @@ impl<'a> Lower<'a> {
     }
 
     /// Execute the process, if it is of a form that has items. None where it
-    /// drives nothing, or where there is a fault. `keeps` tells that a simple or
-    /// conditional assignment can give its target what it has.
+    /// drives nothing, or where there is a fault. `keeps` tells that the
+    /// assignment can give its target what it has.
     fn plan(
         &mut self,
         p: &'a design::Process,
@@ -731,14 +739,7 @@ impl<'a> Lower<'a> {
             self.check(l.value, Some(&mut reads), false, faults);
         }
         self.numeric(&paths, faults);
-        let kept = self.kept(target, &pieces, &paths);
-        match (kept, &paths.form) {
-            (Some(at), Form::Case { .. }) => {
-                let what = "a selected assignment that can keep the value of its target";
-                later(faults, self.unit.exprs[at.index()].span, what);
-            }
-            (kept, _) => *keeps = kept.is_some() && !p.postponed,
-        }
+        *keeps = !p.postponed && self.kept(target, &pieces, &paths).is_some();
         self.switched_off(&paths, faults);
         if let Sensitivity::List(on) | Sensitivity::Inferred(on) = &p.sensitivity {
             self.waits_for(on, reads, faults);
@@ -1382,7 +1383,9 @@ impl<'a> Lower<'a> {
             }
             // Only the process that declares it names it, and has its value.
             ObjectKind::Variable { shared: false } => {}
-            ObjectKind::LoopParameter | ObjectKind::Parameter | ObjectKind::Bound => {
+            // It has a value in each iteration.
+            ObjectKind::LoopParameter => {}
+            ObjectKind::Parameter | ObjectKind::Bound => {
                 later(faults, span, "an object of a process or subprogram")
             }
         }
@@ -2160,6 +2163,30 @@ impl<'a> Lower<'a> {
             }
         }
         names
+    }
+
+    /// Whether the process `id` has a loop among its statements.
+    fn has_loop(&self, id: ProcessId) -> bool {
+        if !self.loops {
+            return false;
+        }
+        let mut todo = vec![&self.unit.processes[id.index()].body];
+        while let Some(list) = todo.pop() {
+            for s in list {
+                match &self.unit.stmts[s.index()].kind {
+                    StmtKind::Loop { .. } => return true,
+                    StmtKind::If {
+                        branches,
+                        otherwise,
+                    } => todo.extend(branches.iter().map(|b| &b.body).chain([otherwise])),
+                    StmtKind::Case { alternatives, .. } => {
+                        todo.extend(alternatives.iter().map(|a| &a.body));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
     }
 
     /// The signals that the process `id` has drivers for (LRM 14.7.2), in the

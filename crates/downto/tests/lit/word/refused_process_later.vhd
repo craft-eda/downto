@@ -1,7 +1,7 @@
 -- What later versions of the stage lower in a process is refused with `unknown`:
--- loops, case statements, calls, drivers that are 'Z' in part, and some forms of
--- targets and variables (WS-7 to WS-10, WS-12). A process with an edge or with a
--- wait statement at its end is lowered.
+-- calls, drivers that are 'Z' in part, and some forms of targets and variables (WS-7
+-- to WS-10, WS-12). A process with an edge, a loop, a case statement or a wait
+-- statement at its end is lowered.
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
 -- CHECK-NEXT: downto-design 5
@@ -12,18 +12,31 @@
 -- CHECK-NEXT: item 0: register s(0) : type 3, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: rising c from '0' 'L' to '1' 'H': a
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a loop is not lowered by this version of the stage
--- CHECK-NEXT: without item: s
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a case statement in a process is not lowered by this version of the stage
--- CHECK-NEXT: without item: s(3)
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a case statement in a process is not lowered by this version of the stage
--- CHECK-NEXT: without item: s(4)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 1, 2, 3, 4
+-- CHECK-NEXT: item 1: latch s(0 to 0) : type 15, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: enable: false
+-- CHECK-NEXT: data: hold
+-- CHECK-NEXT: initial: (0) (0 to 0), default
+-- CHECK-NEXT: item 2: assign s(1) : type 3, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: a
+-- CHECK-NEXT: item 3: assign s(2) : type 3, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: a
+-- CHECK-NEXT: item 4: latch s(3 to 12) : type 16, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: enable: false
+-- CHECK-NEXT: data: hold
+-- CHECK-NEXT: initial: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0) (3 to 12), default
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 5
+-- CHECK-NEXT: item 5: assign s(3) : type 3, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: case i, 0: a, others: b
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 6
+-- CHECK-NEXT: item 6: assign s(4) : type 3, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: case i, 0: a, others: b
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a procedure call is not lowered by this version of the stage
 -- CHECK-NEXT: without item: s(5)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a call of a function with a body is not lowered by this version of the stage
 -- CHECK-NEXT: without item: s(6)
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 1
--- CHECK-NEXT: item 1: assign s(7) : type 3, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 7
+-- CHECK-NEXT: item 7: assign s(7) : type 3, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: a
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a driver that is 'Z' in part is not lowered by this version of the stage
 -- CHECK-NEXT: without item: s(8)
@@ -35,17 +48,14 @@
 -- CHECK-NEXT: without item: t
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: an index of an alias that is not static is not lowered by this version of the stage
 -- CHECK-NEXT: without item: u
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 2, 3
--- CHECK-NEXT: item 2: latch state 0 : type 7, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 8, 9
+-- CHECK-NEXT: item 8: latch state 0 : type 7, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: enable: true
 -- CHECK-NEXT: data: hold with (0, 0) => a with (0, 1) => a with (1, 0) => b with (1, 1) => b
 -- CHECK-NEXT: initial: (0, 0, 0, 0) (0 to 1) (0 to 1), default
--- CHECK-NEXT: item 3: assign m : type 7, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 9: assign m : type 7, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: state 0 with (0, 0) => a with (0, 1) => a with (1, 0) => b with (1, 1) => b
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s has no item: a loop is not lowered by this version of the stage (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(3) has no item: a case statement in a process is not lowered by this version of the stage (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(4) has no item: a case statement in a process is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(5) has no item: a procedure call is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(6) has no item: a call of a function with a body is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(8) has no item: a driver that is 'Z' in part is not lowered by this version of the stage (in work.top(rtl))
