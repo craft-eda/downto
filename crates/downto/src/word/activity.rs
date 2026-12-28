@@ -52,6 +52,14 @@ pub(super) struct Observed {
     pub subprogram: Option<String>,
     /// Whether something unknown can name the signals of packages.
     packages: bool,
+    /// Whether an external name can be a source of a signal (LRM 8.7).
+    pub external: bool,
+}
+
+/// Whether the design has an external name.
+fn has_external(design: &Design) -> bool {
+    let is = |g: &crate::design::Global| matches!(g.origin, GlobalOrigin::External(_));
+    design.units.iter().any(|d| d.unit.globals.iter().any(is))
 }
 
 /// A set of signals.
@@ -678,6 +686,7 @@ impl Observed {
             any: seeds.any,
             subprogram: sources.subprogram,
             packages: seeds.blind,
+            external: sources.external || has_external(design),
         };
         let some = |list: &[Vec<Root>]| list.iter().any(|l| !l.is_empty());
         if seeds.any.is_some() || !(some(&seeds.known) || seeds.blind) {

@@ -22,7 +22,7 @@
 -- CHECK-NEXT: without item: q(7)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (attribute) at t.vhd:{{[0-9.]+}}: the process waits for the attribute stable
 -- CHECK-NEXT: without item: q(8)
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (type) at t.vhd:{{[0-9.]+}}: a register would store a physical or floating-point value
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (type) at t.vhd:{{[0-9.]+}}: a register or latch would store a physical or floating-point value
 -- CHECK-NEXT: without item: x
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (attribute) at t.vhd:{{[0-9.]+}}: the function now reads the time
 -- CHECK-NEXT: without item: q(9)
@@ -35,7 +35,7 @@
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0705]: the driver of q(6) has no item: the attribute last_event reads the time, the activity or a driver (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0705]: the driver of q(7) has no item: the process waits for the attribute transaction (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0705]: the driver of q(8) has no item: the process waits for the attribute stable (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0706]: the driver of x has no item: a register would store a physical or floating-point value (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0706]: the driver of x has no item: a register or latch would store a physical or floating-point value (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0705]: the driver of q(9) has no item: the function now reads the time (in work.top(rtl))
 -- FILE: t.vhd
 library ieee;

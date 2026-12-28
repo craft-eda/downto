@@ -1,4 +1,5 @@
-//! Generated processes and a model of their execution (WS-5, WS-6).
+//! Generated processes without an edge and a model of their executions (WS-5,
+//! WS-6, WS-8).
 //!
 //! The model executes the statements one by one, as LRM 10.5, 10.6 and 10.8
 //! have it, on values: it knows of no expression that stands for a path. Each
@@ -6,13 +7,14 @@
 //! block in which the variables are signals. Its value for the values that the
 //! variables have at that point is that of the item of this assignment.
 use super::{
-    COLORS, Eval, HEADER, INPUTS, Reused, Ty, V, check_report, expression, literal, number, scalars,
+    COLORS, Eval, HEADER, INPUTS, Reused, Ty, V, check_report, expression, from_value, literal, number,
+    scalars,
 };
 use super::common::{mutate::Rng, pool};
 use downto::api::{ElabRequest, Severity, WordLimits, WordReport};
 use downto::design::{self, ExprId, ObjectId, ObjectKind, Value};
 use downto::dump;
-use downto::word::{Driven, ExprKind, ItemKind, Outcome, Reason};
+use downto::word::{Driven, ExprKind, Item, ItemKind, Outcome, Reason};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -797,7 +799,9 @@ impl Machine<'_> {
             d: &self.report.design.units[0],
             w: &self.report.units[0],
             signals: &self.signals,
-            known: RefCell::default(), hold: None,
+            known: RefCell::default(),
+            hold: None,
+            states: &[],
         };
         of.expr(self.exprs[e]?)
     }
@@ -885,11 +889,12 @@ fn store(at: &mut V, way: &[Way], v: V) {
     }
 }
 
-/// A random value of a form.
-fn random(form: &Form, rng: &mut Rng) -> V {
+/// The initial value of an object of a form: the left one of each scalar (LRM
+/// 6.4.2.3, 6.4.2.4).
+fn initial(form: &Form) -> V {
     match form {
-        Form::Scalar(ty) => literal(*ty, rng).1,
-        _ => V::List((0..form.len()).map(|i| random(&form.element(i), rng)).collect()),
+        Form::Scalar(_) => V::Int(0),
+        _ => V::List((0..form.len()).map(|i| initial(&form.element(i))).collect()),
     }
 }
 
@@ -932,15 +937,15 @@ fn source(p: &Process, missing: usize) -> String {
     text
 }
 
-/// The items of a process leave its signals as an execution of its statements
-/// does, whatever its variables had before, and a process that can leave or
-/// read a value of an earlier run has none (WS-5, WS-6). One without a signal
-/// in its list has items just where no result reads it. `WORD_SEED`,
-/// `WORD_PROCESSES` and `WORD_SETS` run others.
+/// The items of a process leave its signals as its executions do, one after
+/// the other, where some keep a value of a signal or read one that an earlier
+/// execution has left in a variable (WS-5, WS-6, WS-8). A process that does
+/// neither has items, and one without a signal in its list has some just where
+/// no result reads it. `WORD_SEED`, `WORD_PROCESSES` and `WORD_SETS` run others.
 #[test]
 fn processes_leave_what_their_statements_do() {
     let count = number("WORD_PROCESSES", if cfg!(debug_assertions) { 40 } else { 600 });
-    let sets = number("WORD_SETS", 8);
+    let sets = number("WORD_SETS", 10);
     let seed = number("WORD_SEED", 0x5EED_0000_1076_0005);
     let inputs: Vec<u64> = (0..count).collect();
     let results = pool::map(&inputs, |i| format!("process {i}"), Reused::new, |r, n| {
@@ -978,7 +983,7 @@ fn processes_leave_what_their_statements_do() {
             .map(|i| match &w.processes[find(&format!("e{i}"))].outcome {
                 Outcome::Items(list) => match w.items[list[0].index()].kind {
                     ItemKind::Assign { data } => Some(data),
-                    _ => unreachable!("this version has no other one"),
+                    _ => unreachable!("it has no condition"),
                 },
                 Outcome::Refused(_) => None,
             })
@@ -1042,39 +1047,66 @@ fn processes_leave_what_their_statements_do() {
                 }
             }
             (Some(a), second) => {
-                let of = |r: &downto::word::Refusal| (r.reason, r.message.clone());
-                assert_eq!(second.map(of), Some(of(a)), "{}", shown());
+                // The list comes before what is stored.
+                let is_stored =
+                    matches!(a.reason, Reason::Unsettled | Reason::StateMix | Reason::StoredOff);
+                let second = second.unwrap_or_else(|| panic!("{}", shown()));
+                if !(is_stored && second.reason == Reason::Sensitivity) {
+                    assert_eq!((second.reason, &second.message), (a.reason, &a.message), "{}", shown());
+                }
             }
         }
 
         let (mut compared, mut left) = (0, 0);
         let names = objects(find("e0"));
         let outer = [first, second].map(objects);
-        for _ in 0..sets {
+        let items = [first, second].map(|p| match &w.processes[p].outcome {
+            Outcome::Items(list) => list.iter().map(|i| &w.items[i.index()]).collect(),
+            Outcome::Refused(_) => Vec::new(),
+        });
+        // What the items have stored, each in its place, and the states.
+        let stored = |i: &&Item| match &i.kind {
+            ItemKind::Latch { initial, .. } => Some(from_value(&initial.value)),
+            _ => None,
+        };
+        let mut stored = [0, 1].map(|p| items[p].iter().map(stored).collect::<Vec<_>>());
+        let mut states = vec![V::Int(0); w.states.len()];
+        for (item, v) in items.iter().flatten().zip(stored.iter().flatten()) {
+            if let Driven::State(s) = item.target.of {
+                states[s.index()] = v.clone().expect("a state is a latch");
+            }
+        }
+        let mut m = Machine {
+            report: &report,
+            process: &p,
+            exprs: &exprs,
+            signals: HashMap::new(),
+            twins: (p.objects.iter())
+                .map(|o| (!o.is_signal).then(|| names[o.name.as_str()]))
+                .collect(),
+            values: p.objects.iter().map(|o| initial(&o.form)).collect(),
+            known: unset(),
+        };
+        for (t, v) in m.twins.iter().zip(&m.values) {
+            m.signals.extend(t.map(|t| (t, v.clone())));
+        }
+        for set in 0..sets {
             let mut of = [HashMap::new(), HashMap::new()];
-            for (name, ty, _) in INPUTS {
-                let v = literal(ty, &mut rng).1;
+            for (name, ty, mark) in INPUTS {
+                let v = match set {
+                    0 => initial(&form(ty, mark)),
+                    _ => literal(ty, &mut rng).1,
+                };
                 for (of, names) in of.iter_mut().zip(&outer) {
                     of.insert(names[name], v.clone());
                 }
             }
-            let mut m = Machine {
-                report: &report,
-                process: &p,
-                exprs: &exprs,
-                signals: of[0].clone(),
-                twins: Vec::new(),
-                values: p.objects.iter().map(|o| random(&o.form, &mut rng)).collect(),
-                known: unset(),
-            };
-            for (o, v) in p.objects.iter().zip(&m.values) {
-                let twin = (!o.is_signal).then(|| names[o.name.as_str()]);
-                m.twins.push(twin);
-                if let Some(t) = twin {
-                    m.signals.insert(t, v.clone());
-                }
-            }
+            let before = (m.values.clone(), m.signals.clone());
+            m.signals.extend(of[0].iter().map(|(o, v)| (*o, v.clone())));
+            m.known = unset();
             if m.run(&p.body).is_none() {
+                // An error ends the simulation: go on with other inputs.
+                (m.values, m.signals) = before;
                 continue;
             }
             let mut expected = HashMap::new();
@@ -1090,42 +1122,55 @@ fn processes_leave_what_their_statements_do() {
                     }
                 }
             }
-            if is_kept {
-                assert!(refusal(first).is_some(), "a signal keeps its value: {}", shown());
-                left += 1;
-            }
-            for (process, signals) in [first, second].into_iter().zip(&of) {
-                let Outcome::Items(list) = &w.processes[process].outcome else {
-                    continue;
-                };
-                let of = Eval {
-                    d,
-                    w,
-                    signals,
-                    known: RefCell::default(), hold: None,
-                };
-                let mut result = HashMap::new();
-                for i in list {
-                    let item = &w.items[i.index()];
-                    let ItemKind::Assign { data } = item.kind else {
-                        unreachable!("this version has no other one");
-                    };
-                    assert!(matches!(item.target.of, Driven::Object(_)));
-                    let v = of.expr(data).unwrap_or_else(|| panic!("an error: {}", shown()));
-                    of.driven(item, &v, &mut result);
+            left += usize::from(is_kept && refusal(first).is_none());
+            // Once with what the states had before and once with what they have
+            // then, for which their events run the items again.
+            for _ in 0..2 {
+                let mut next = states.clone();
+                for (k, signals) in of.iter().enumerate() {
+                    if items[k].is_empty() {
+                        continue;
+                    }
+                    let mut result = HashMap::new();
+                    for (item, stored) in items[k].iter().zip(&mut stored[k]) {
+                        let of = Eval {
+                            d,
+                            w,
+                            signals,
+                            known: RefCell::default(),
+                            hold: stored.clone(),
+                            states: &states,
+                        };
+                        let value = |e| of.expr(e).unwrap_or_else(|| panic!("an error: {}", shown()));
+                        let v = match &item.kind {
+                            ItemKind::Assign { data } => value(*data),
+                            ItemKind::Latch { enable, data, .. } => {
+                                if value(*enable).int() == 1 {
+                                    *stored = Some(value(*data));
+                                }
+                                stored.clone().unwrap()
+                            }
+                            k => unreachable!("no edge gives {k:?}"),
+                        };
+                        match item.target.of {
+                            Driven::State(s) => next[s.index()] = v,
+                            _ => of.driven(item, &v, &mut result),
+                        }
+                    }
+                    assert!(result == expected, "{result:?}, not {expected:?}: {}", shown());
+                    compared += 1;
                 }
-                assert!(result == expected, "{result:?}, not {expected:?}: {}", shown());
-                compared += 1;
+                states = next;
             }
         }
-        let items = usize::from(refusal(first).is_none());
-        (items, usize::from(refusal(second).is_none()), compared, left)
+        let count = usize::from(refusal(first).is_none());
+        (count, usize::from(refusal(second).is_none()), compared, left)
     });
     let sum = |f: fn(&(usize, usize, usize, usize)) -> usize| results.iter().map(f).sum::<usize>();
     let (items, second, compared, left) = (sum(|r| r.0), sum(|r| r.1), sum(|r| r.2), sum(|r| r.3));
     println!(
         "{items} of {count} processes with items, {second} with a signal missing, {compared} \
-         executions compared, {left} that keep a value"
+         executions compared, {left} of them after one that keeps a value"
     );
     assert!(items as u64 * 3 > count, "{items} of {count} have items");
     assert!(compared > items && left > 0 && second > 0 && second < items);

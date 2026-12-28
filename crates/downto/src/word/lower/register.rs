@@ -7,7 +7,7 @@
 //! taken from the trees of the runs with one edge. Then the register they make
 //! is compared with the tree of every run, so that the order of the branches
 //! and the priority of the asynchronous ones are proven and not assumed.
-use super::process::{Held, Outcome, Run};
+use super::process::{Outcome, Run};
 use super::{Faults, Lower, later};
 use crate::base::{FastMap, FastSet};
 use crate::design::{
@@ -19,18 +19,19 @@ use crate::word::names::{Shape, length, position, shown};
 use std::borrow::Cow;
 use std::cell::Cell;
 
-/// How much of a value is `hold`.
+/// How much of a value is what was there before.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kept {
+pub(super) enum Kept {
     Nothing,
+    /// On no path all, and on some a part of it that an assignment to another
+    /// part leaves.
+    Elements,
     /// On some paths.
     Paths,
     All,
-    /// In some elements.
-    Elements,
 }
 
-type Facts = FastMap<ExprId, bool>;
+pub(super) type Facts = FastMap<ExprId, bool>;
 
 /// What an arm of a choice asks for again.
 struct Inner {
@@ -52,20 +53,17 @@ struct Asynchronous {
 
 impl<'a> Lower<'a> {
     /// The register that the atom `i` is, which not every run of `outcomes`
-    /// leaves with the same value.
+    /// leaves with the same one of `values`, or the latch if the edges do not
+    /// matter. `hold` stands for what it had before.
     pub(super) fn register(
         &mut self,
         run: &mut Run<'a>,
         i: usize,
         outcomes: &[Outcome],
+        mut values: Vec<ExprId>,
+        hold: ExprId,
         faults: &mut Faults<'_>,
     ) -> Option<ItemKind> {
-        let hold = self.hold(run, i);
-        let values = outcomes.iter().map(|o| match o.slots[i].held {
-            Held::Value(x) => x,
-            _ => hold,
-        });
-        let mut values: Vec<ExprId> = values.collect();
         let mut plain: FastMap<ExprId, ExprId> = FastMap::default();
         for x in &mut values {
             *x = match plain.get(x) {
@@ -77,13 +75,17 @@ impl<'a> Lower<'a> {
                 }
             };
         }
-        let asynchronous = self.asynchronous(run, i, values[0], hold, faults)?;
+        let asynchronous = self.asynchronous(run, i, values[0], hold, outcomes, faults)?;
         // Each value once: many runs leave the same.
         let mut looked: FastSet<ExprId> = [values[0]].into_iter().collect();
         for (o, x) in outcomes.iter().zip(&values) {
             if looked.insert(*x)
                 && !self.overrides_nothing(run, i, &asynchronous, values[0], *x, hold, faults)?
             {
+                if self.mixes(run, values[0], outcomes, false, faults)? {
+                    self.mixed(run, i, values[0], faults);
+                    return None;
+                }
                 let message = format!(
                     "an edge gives {} another value than the asynchronous branch does whose \
                      condition holds",
@@ -121,8 +123,7 @@ impl<'a> Lower<'a> {
             data.push(d);
         }
         if data.iter().all(|d| *d == hold) {
-            self.keeps_value(run, i, &outcomes[0].slots[i], faults);
-            return None;
+            return self.latch(run, i, values[0], hold, faults);
         }
         let order = self.clocks(run, i, outcomes, &data, hold, faults)?;
         let clocks = order.into_iter().map(|(e, data)| {
@@ -149,7 +150,17 @@ impl<'a> Lower<'a> {
         })
     }
 
-    fn name_of(&self, run: &Run<'_>, i: usize) -> String {
+    /// Refuse the driver `i`, which has the value `x` without an edge.
+    fn mixed(&self, run: &Run<'_>, i: usize, x: ExprId, faults: &mut Faults<'_>) {
+        let message = format!(
+            "{} depends outside an edge on a variable that an edge stores and on what is present, \
+             so that it changes at the edge and between edges",
+            self.name_of(run, i)
+        );
+        faults.add(Reason::StateMix, self.out.exprs[x.index()].span, message);
+    }
+
+    pub(super) fn name_of(&self, run: &Run<'_>, i: usize) -> String {
         let a = &run.atoms.list[i];
         shown(self.unit, a.of, &a.part.part)
     }
@@ -233,7 +244,12 @@ impl<'a> Lower<'a> {
 
     /// The value and those it chooses from or updates, each after those below
     /// it.
-    fn tree(&self, run: &mut Run<'_>, x: ExprId, faults: &mut Faults<'_>) -> Option<Vec<ExprId>> {
+    pub(super) fn tree(
+        &self,
+        run: &mut Run<'_>,
+        x: ExprId,
+        faults: &mut Faults<'_>,
+    ) -> Option<Vec<ExprId>> {
         let mut seen: FastSet<ExprId> = [x].into_iter().collect();
         let mut out = vec![x];
         let mut next = 0;
@@ -263,9 +279,11 @@ impl<'a> Lower<'a> {
     /// with an arm for `a` and one for `b`.
     fn plain(&mut self, run: &mut Run<'a>, x: ExprId, faults: &mut Faults<'_>) -> Option<ExprId> {
         let tree = self.tree(run, x, faults)?;
-        // A condition can be shared, so what is looked at counts.
-        let work = Cell::new(0);
-        let is_guard = |a: &Arm| self.inner(a, &work).is_some();
+        // A condition can be shared, so what is looked at counts, and the last of
+        // the steps that are left ends it.
+        let all = self.max_steps.saturating_sub(run.steps) + 1;
+        let left = Cell::new(all);
+        let is_guard = |a: &Arm| self.inner(a, &left).is_some();
         let has_guard = |x: &ExprId| match &self.out.exprs[x.index()].kind {
             ExprKind::Select { arms, .. } => arms.iter().any(is_guard),
             _ => false,
@@ -276,7 +294,7 @@ impl<'a> Lower<'a> {
             let new = self.rebuilt(run, x, &to, |lower, run, arms, last| {
                 let mut out = Vec::with_capacity(arms.len());
                 for a in arms {
-                    match lower.inner(&a, &work) {
+                    match lower.inner(&a, &left) {
                         Some(inner) => lower.unfold(run, &a, inner, &mut out),
                         None => out.push(a),
                     }
@@ -286,20 +304,26 @@ impl<'a> Lower<'a> {
             to.insert(x, new);
         }
         let span = self.out.exprs[x.index()].span;
-        if !self.step(run, work.get(), span, faults) {
+        if !self.step(run, (all - left.get()) as usize, span, faults) {
             return None;
         }
         Some(to.get(&x).copied().unwrap_or(x))
     }
 
     /// The first arms of the choice that the arm `a` gives, as far as they ask
-    /// for operands of its condition alone; none if there are none.
-    fn inner(&self, a: &Arm, work: &Cell<usize>) -> Option<Inner> {
-        let ExprKind::Select { .. } = &self.out.exprs[a.value.index()].kind else {
+    /// for operands of its condition alone; none if there are none, or no `steps`
+    /// are left.
+    fn inner(&self, a: &Arm, steps: &Cell<u64>) -> Option<Inner> {
+        let ExprKind::Select { arms, .. } = &self.out.exprs[a.value.index()].kind else {
             return None;
         };
-        let all = self.alternatives(a.condition);
-        work.set(work.get() + all.len());
+        let first = arms[0].condition;
+        if first != a.condition && !self.is_or(first) && !self.is_or(a.condition) {
+            // Two conditions with one operand each, as most are.
+            steps.set(steps.get().saturating_sub(2));
+            return None;
+        }
+        let all = self.alternatives(a.condition, steps)?;
         let of: FastSet<ExprId> = all.iter().copied().collect();
         let mut asked: FastSet<ExprId> = FastSet::default();
         let (mut arms, mut rest) = (Vec::new(), (a.value, 0));
@@ -313,8 +337,7 @@ impl<'a> Lower<'a> {
                 rest = (*otherwise, 0);
                 continue;
             };
-            let own = self.alternatives(next.condition);
-            work.set(work.get() + own.len());
+            let own = self.alternatives(next.condition, steps)?;
             if !own.iter().all(|x| of.contains(x)) {
                 break;
             }
@@ -355,27 +378,36 @@ impl<'a> Lower<'a> {
         out.push(Arm { condition, value });
     }
 
+    fn is_or(&self, c: ExprId) -> bool {
+        matches!(&self.out.exprs[c.index()].kind,
+            ExprKind::Design(design::ExprKind::Call(c))
+                if c.callee == Callee::Operation(Operation::Binary(BinaryOp::Or)))
+    }
+
     /// The operands of a chain of `or` for BOOLEAN from the left, or the
-    /// condition alone.
-    fn alternatives(&self, c: ExprId) -> Vec<ExprId> {
+    /// condition alone. Each takes one of the `steps`, and so does each `or`; none
+    /// if that is the last.
+    fn alternatives(&self, c: ExprId, steps: &Cell<u64>) -> Option<Vec<ExprId>> {
         let mut out = Vec::new();
         let mut todo = vec![c];
         while let Some(x) = todo.pop() {
+            steps.set(steps.get().saturating_sub(1));
+            if steps.get() == 0 {
+                return None;
+            }
             match &self.out.exprs[x.index()].kind {
-                ExprKind::Design(design::ExprKind::Call(c))
-                    if c.callee == Callee::Operation(Operation::Binary(BinaryOp::Or)) =>
-                {
+                ExprKind::Design(design::ExprKind::Call(c)) if self.is_or(x) => {
                     todo.extend(c.arguments.iter().flatten().rev());
                 }
                 _ => out.push(x),
             }
         }
-        out
+        Some(out)
     }
 
     /// The value `x` over those that `to` has for the ones below it, where
     /// `choose` gives the arms and the last value of a choice.
-    fn rebuilt(
+    pub(super) fn rebuilt(
         &mut self,
         run: &mut Run<'a>,
         x: ExprId,
@@ -437,7 +469,7 @@ impl<'a> Lower<'a> {
 
     /// The choice among `arms`, without those at the end that choose what
     /// `otherwise` is.
-    fn chosen(
+    pub(super) fn chosen(
         &mut self,
         run: &mut Run<'a>,
         ty: TypeId,
@@ -465,29 +497,11 @@ impl<'a> Lower<'a> {
         i: usize,
         x: ExprId,
         hold: ExprId,
+        outcomes: &[Outcome],
         faults: &mut Faults<'_>,
     ) -> Option<Asynchronous> {
         let tree = self.tree(run, x, faults)?;
-        let mut kept: FastMap<ExprId, Kept> = FastMap::default();
-        for &x in &tree {
-            let k = match &self.out.exprs[x.index()].kind {
-                ExprKind::Hold => Kept::All,
-                ExprKind::Select { arms, otherwise } => {
-                    let below = arms.iter().map(|a| kept[&a.value]);
-                    below.fold(kept[otherwise], |a, b| match (a, b) {
-                        (Kept::Elements, _) | (_, Kept::Elements) => Kept::Elements,
-                        (a, b) if a == b => a,
-                        _ => Kept::Paths,
-                    })
-                }
-                ExprKind::Update { base, .. } => match kept[base] {
-                    Kept::Nothing => Kept::Nothing,
-                    _ => Kept::Elements,
-                },
-                _ => Kept::Nothing,
-            };
-            kept.insert(x, k);
-        }
+        let kept = self.keeping(&tree, hold);
         match kept[&x] {
             Kept::All => {
                 return Some(Asynchronous {
@@ -495,22 +509,16 @@ impl<'a> Lower<'a> {
                     tail: false,
                 });
             }
-            Kept::Nothing => {
+            Kept::Nothing | Kept::Elements => {
+                if self.mixes(run, x, outcomes, true, faults)? {
+                    self.mixed(run, i, x, faults);
+                    return None;
+                }
                 let message = format!(
                     "{} is assigned without an edge on every path, and another value with one",
                     self.name_of(run, i)
                 );
                 faults.add(Reason::Clock, self.out.exprs[x.index()].span, message);
-                return None;
-            }
-            Kept::Elements => {
-                let span = self.out.exprs[x.index()].span;
-                let message = format!(
-                    "{} can keep a part of its value without an edge, which is not lowered by \
-                     this version of the stage",
-                    self.name_of(run, i)
-                );
-                faults.add(Reason::Unknown, span, message);
                 return None;
             }
             Kept::Paths => {}
@@ -522,7 +530,8 @@ impl<'a> Lower<'a> {
             let ExprKind::Select { arms, otherwise } = &self.out.exprs[at.index()].kind else {
                 break None;
             };
-            let ahead = arms.iter().take_while(|a| kept[&a.value] == Kept::Nothing);
+            let is_assigned = |x: ExprId| matches!(kept[&x], Kept::Nothing | Kept::Elements);
+            let ahead = arms.iter().take_while(|a| is_assigned(a.value));
             let ahead = ahead.count();
             out.extend_from_slice(&arms[..ahead]);
             let mut left = arms[ahead..].iter().map(|a| a.value).chain([*otherwise]);
@@ -548,9 +557,36 @@ impl<'a> Lower<'a> {
         })
     }
 
+    /// How much of each value of `tree` is `hold`.
+    pub(super) fn keeping(&self, tree: &[ExprId], hold: ExprId) -> FastMap<ExprId, Kept> {
+        let mut kept: FastMap<ExprId, Kept> = FastMap::default();
+        for &x in tree {
+            let k = match &self.out.exprs[x.index()].kind {
+                _ if x == hold => Kept::All,
+                ExprKind::Select { arms, otherwise } => {
+                    let below = arms.iter().map(|a| kept[&a.value]);
+                    below.fold(kept[otherwise], |a, b| match (a, b) {
+                        (a, b) if a == b => a,
+                        (Kept::Nothing | Kept::Elements, Kept::Nothing | Kept::Elements) => {
+                            Kept::Elements
+                        }
+                        _ => Kept::Paths,
+                    })
+                }
+                ExprKind::Update { base, .. } => match kept[base] {
+                    Kept::Nothing => Kept::Nothing,
+                    _ => Kept::Elements,
+                },
+                _ => Kept::Nothing,
+            };
+            kept.insert(x, k);
+        }
+        kept
+    }
+
     /// One branch for what the value `at` chooses from its arm `ahead` on: the
     /// condition that it assigns, and the value then.
-    fn tail(
+    pub(super) fn tail(
         &mut self,
         run: &mut Run<'a>,
         tree: &[ExprId],
@@ -575,7 +611,7 @@ impl<'a> Lower<'a> {
             let e = &self.out.exprs[y.index()];
             let (ty, span) = (e.ty, e.span);
             let new = match (kept[&y], &e.kind) {
-                (Kept::Nothing, _) => (always, y),
+                (Kept::Nothing | Kept::Elements, _) => (always, y),
                 (Kept::All, _) => (never, hold),
                 (_, ExprKind::Select { arms, otherwise }) => {
                     let from = if y == at { ahead } else { 0 };
@@ -609,7 +645,7 @@ impl<'a> Lower<'a> {
                     };
                     (condition, self.chosen(run, ty, values, other, span))
                 }
-                // Elements that are kept are refused.
+                // Only a choice has paths.
                 _ => (never, hold),
             };
             to.insert(y, new);
@@ -714,7 +750,7 @@ impl<'a> Lower<'a> {
     }
 
     /// Whether an evaluation of the condition is an error in no execution.
-    fn is_total(&self, x: ExprId) -> bool {
+    pub(super) fn is_total(&self, x: ExprId) -> bool {
         let mut todo = vec![x];
         let mut seen = FastSet::default();
         while let Some(x) = todo.pop() {
@@ -722,8 +758,10 @@ impl<'a> Lower<'a> {
                 continue;
             }
             let e = &self.out.exprs[x.index()];
-            let ExprKind::Design(kind) = &e.kind else {
-                return false;
+            let kind = match &e.kind {
+                ExprKind::Design(kind) => kind,
+                ExprKind::State(_) => continue,
+                _ => return false,
             };
             let total = match kind {
                 design::ExprKind::Value(_)
@@ -766,17 +804,36 @@ impl<'a> Lower<'a> {
         true
     }
 
-    /// The value of the driver of the atom `i` at the start (LRM 14.7.2): the
-    /// default value of the signal.
-    fn initial(&self, run: &mut Run<'a>, i: usize, faults: &mut Faults<'_>) -> Option<Initial> {
+    /// The value of the atom `i` at the start: for a driver the default value of
+    /// the signal (LRM 14.7.2), and for a variable its initial value (LRM
+    /// 6.4.2.4).
+    pub(super) fn initial(
+        &self,
+        run: &mut Run<'a>,
+        i: usize,
+        faults: &mut Faults<'_>,
+    ) -> Option<Initial> {
         let atom = &run.atoms.list[i];
-        let (span, target) = (atom.span, atom.shape);
+        let (of, part, target, span) = (atom.of, atom.part.part.clone(), atom.shape, atom.span);
         if self.is_numeric(target.ty) {
-            let message = "a register would store a physical or floating-point value";
+            let message = "a register or latch would store a physical or floating-point value";
             faults.add(Reason::Type, span, message);
             return None;
         }
-        let (init, ty) = match atom.of {
+        self.initial_part_of(run, of, &part, target, span, faults)
+    }
+
+    /// The same for the part `part` of an object, which has the shape `target`.
+    pub(super) fn initial_part_of(
+        &self,
+        run: &mut Run<'a>,
+        of: Driven,
+        part: &[Selector],
+        target: Shape,
+        span: design::SpanId,
+        faults: &mut Faults<'_>,
+    ) -> Option<Initial> {
+        let (init, ty) = match of {
             Driven::Object(o) => {
                 let o = &self.unit.objects[o.index()];
                 (&o.init, o.ty)
@@ -798,14 +855,14 @@ impl<'a> Lower<'a> {
                 later(
                     faults,
                     span,
-                    "a signal with a default value that is not static",
+                    "a signal or variable with an initial value that is not static",
                 );
                 return None;
             }
         };
         let mut shape = Shape::from(*ty.known()?);
         let mut v = Some(Cow::Borrowed(value));
-        for s in &atom.part.part {
+        for s in part {
             v = v.and_then(|v| self.initial_part(&v, shape, s));
             shape = self.types.part(shape, s).unwrap_or(shape);
         }
@@ -930,7 +987,7 @@ impl<'a> Lower<'a> {
                 later(
                     faults,
                     span,
-                    "a signal without a default value of this subtype",
+                    "a signal or variable without an initial value of this subtype",
                 );
                 None
             }

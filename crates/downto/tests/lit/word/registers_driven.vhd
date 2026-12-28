@@ -59,14 +59,23 @@
 -- CHECK-NEXT: item 8: register q(5) : type 3, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: rising v(1) from '0' 'L' to '1' 'H' driven by an item: d
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: late can keep its value, or a part of it, on a path of the process, which is not lowered by this version of the stage
--- CHECK-NEXT: without item: late
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 9
--- CHECK-NEXT: item 9: register q(6) : type 3, start run, from t.vhd:{{[0-9.]+}}
--- CHECK-NEXT: rising late from '0' 'L' to '1' 'H': d
+-- CHECK-NEXT: item 9: latch late : type 0, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: enable: (en = '1')
+-- CHECK-NEXT: data: c
+-- CHECK-NEXT: initial: 2, given
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 10
+-- CHECK-NEXT: item 10: register q(6) : type 3, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: rising late from '0' 'L' to '1' 'H' driven by an item: d
+-- CHECK-NEXT: initial: 0, default
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a case statement in a process is not lowered by this version of the stage
+-- CHECK-NEXT: without item: none
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 11
+-- CHECK-NEXT: item 11: register q(7) : type 3, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: rising none from '0' 'L' to '1' 'H': d
 -- CHECK-NEXT: initial: 0, default
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of late has no item: late can keep its value, or a part of it, on a path of the process, which is not lowered by this version of the stage (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of none has no item: a case statement in a process is not lowered by this version of the stage (in work.top(rtl))
 -- FILE: t.vhd
 package p is
   signal pulse : bit;
@@ -93,10 +102,10 @@ library ieee;
 use ieee.std_logic_1164.all;
 use work.p.all;
 entity top is
-  port (c, en, d : in std_logic; b : in bit; q : out std_logic_vector(0 to 6));
+  port (c, en, d : in std_logic; b : in bit; q : out std_logic_vector(0 to 7));
 end entity;
 architecture rtl of top is
-  signal gc, pc, half, late : std_logic := '0';
+  signal gc, pc, half, late, none : std_logic := '0';
   signal v : std_logic_vector(0 to 1);
 begin
   gc <= c and en;
@@ -113,7 +122,10 @@ begin
   -- A part counts as the whole.
   v(0) <= c;
   process (v(1)) begin if rising_edge(v(1)) then q(5) <= d; end if; end process;
-  -- No item drives this one.
+  -- A gated clock with a latch.
   process (c, en) begin if en = '1' then late <= c; end if; end process;
   process (late) begin if rising_edge(late) then q(6) <= d; end if; end process;
+  -- No item drives this one.
+  process (c, en) begin case en is when '1' => none <= c; when others => none <= '0'; end case; end process;
+  process (none) begin if rising_edge(none) then q(7) <= d; end if; end process;
 end architecture;

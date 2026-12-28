@@ -144,7 +144,8 @@ pub enum ExprKind {
     Design(crate::design::ExprKind),
     /// A read of a state, as of a signal that its item drives.
     State(StateId),
-    /// The value a register or latch stored last, in its data.
+    /// The value a register or latch stored last, in its data or in the value
+    /// of an asynchronous branch.
     Hold,
     /// The value of the first arm whose condition is TRUE, or else
     /// `otherwise`. The conditions are evaluated in order, up to the one that

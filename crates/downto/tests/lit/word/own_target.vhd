@@ -1,7 +1,8 @@
--- An item reads its own target like any other signal. An assignment that can
--- keep the value is left to a later version, except where the value read is
--- certainly not the one of its driver alone: with a delay, or for a port of
--- mode `inout` (WS-6, LRM 14.7.3.3).
+-- An item reads its own target like any other signal. An assignment that gives a
+-- signal the value it has keeps the value of the driver, which makes a latch,
+-- except where that value is certainly not the one of its driver alone: with a
+-- delay, or for a port of mode `inout`. One that keeps a part inside of another
+-- value is not lowered (WS-6, WS-8, LRM 14.7.3.3).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
 -- CHECK-NEXT: downto-design 5
@@ -18,14 +19,16 @@
 -- CHECK-NEXT: data: select (en = '1'): a, else io
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (delay) at t.vhd:{{[0-9.]+}}: the paths of the assignment have different delays
 -- CHECK-NEXT: without item: d
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: y can keep its value on a path of the assignment, which is not lowered by this version of the stage
--- CHECK-NEXT: without item: y
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: t(3 downto 2) can keep its value on a path of the assignment, which is not lowered by this version of the stage
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 3
+-- CHECK-NEXT: item 3: latch y : type 0, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: enable: (en = '1')
+-- CHECK-NEXT: data: a
+-- CHECK-NEXT: initial: 0, default
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: t(3 downto 2) can keep a part of its value on a path of the process, which is not lowered by this version of the stage
 -- CHECK-NEXT: without item: t
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0710]: the driver of d has no item: the paths of the assignment have different delays (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of y has no item: y can keep its value on a path of the assignment, which is not lowered by this version of the stage (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of t has no item: t(3 downto 2) can keep its value on a path of the assignment, which is not lowered by this version of the stage (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of t has no item: t(3 downto 2) can keep a part of its value on a path of the process, which is not lowered by this version of the stage (in work.top(rtl))
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

@@ -7,7 +7,8 @@
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
--- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: items 0
+-- CHECK: state 0: variable n of process 12 : type 7 at t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 0
 -- CHECK-NEXT: item 0: register s(0) : type 3, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: rising c from '0' 'L' to '1' 'H': a
 -- CHECK-NEXT: initial: 0, default
@@ -34,8 +35,13 @@
 -- CHECK-NEXT: without item: t
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: an index of an alias that is not static is not lowered by this version of the stage
 -- CHECK-NEXT: without item: u
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a read of an array of several dimensions that is assigned in parts is not lowered by this version of the stage
--- CHECK-NEXT: without item: m
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 2, 3
+-- CHECK-NEXT: item 2: latch state 0 : type 7, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: enable: true
+-- CHECK-NEXT: data: hold with (0, 0) => a with (0, 1) => a with (1, 0) => b with (1, 1) => b
+-- CHECK-NEXT: initial: (0, 0, 0, 0) (0 to 1) (0 to 1), default
+-- CHECK-NEXT: item 3: assign m : type 7, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: state 0 with (0, 0) => a with (0, 1) => a with (1, 0) => b with (1, 1) => b
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s has no item: a loop is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(3) has no item: a case statement in a process is not lowered by this version of the stage (in work.top(rtl))
@@ -47,7 +53,6 @@
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(11) has no item: a process that declares a subprogram with an assignment to a signal or a call of a procedure is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of t has no item: a target of this form is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of u has no item: an index of an alias that is not static is not lowered by this version of the stage (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of m has no item: a read of an array of several dimensions that is assigned in parts is not lowered by this version of the stage (in work.top(rtl))
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;
