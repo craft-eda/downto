@@ -1361,7 +1361,22 @@ pub(crate) fn decl_span_in(db: &dyn Db, nodes: &Nodes, key: &DeclKey) -> Option<
     };
     let names = nodes.defining_names(db, unit, &node);
     let pick = match decl.kind {
-        DeclKind::EnumLiteral | DeclKind::PhysicalUnit { .. } => names.get(decl.sub as usize + 1),
+        DeclKind::EnumLiteral | DeclKind::PhysicalUnit { .. } => {
+            // The names of the type and of its primary unit stand first, each
+            // only where it is not missing.
+            let of = |i: usize, kind: K| {
+                names
+                    .get(i)
+                    .and_then(SyntaxNode::parent)
+                    .is_some_and(|p| p.kind() == kind)
+            };
+            let first = usize::from(of(0, K::TypeDeclaration));
+            let secondary = decl.kind == DeclKind::PhysicalUnit { primary: false };
+            let missing = usize::from(secondary && !of(first, K::PrimaryUnitDeclaration));
+            (first + decl.sub as usize)
+                .checked_sub(missing)
+                .and_then(|i| names.get(i))
+        }
         DeclKind::GenerateParameter | DeclKind::LoopParameter => names.iter().find(|n| {
             n.parent()
                 .is_some_and(|p| p.kind() == K::ParameterSpecification)
