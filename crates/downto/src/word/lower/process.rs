@@ -12,7 +12,8 @@
 //! stay that an item uses, and none if the process is refused.
 use super::parts::{Assigned, Atom, Atoms, Missing, Part, joined};
 use super::{
-    Data, Entries, Fault, Faults, Lost, Lower, Off, Piece, Why, insert, later, place, twice,
+    Assigns, Data, Entries, Fault, Faults, Lost, Lower, Off, Piece, Why, insert, later, place,
+    twice,
 };
 use crate::base::{FastMap, FastSet};
 use crate::design::{
@@ -294,7 +295,8 @@ impl<'a> Lower<'a> {
         let mut names: Vec<(Driven, Shape, Vec<Assigned>)> = Vec::new();
         let mut at: FastMap<Driven, usize> = FastMap::default();
         let mut todo: Vec<ExprId> = Vec::new();
-        for (target, is_signal) in self.targets(id, lost) {
+        for (target, assigns) in self.targets(id, lost) {
+            let is_signal = assigns != Assigns::Variable;
             todo.push(target);
             while let Some(e) = todo.pop() {
                 if seen.has(e) {
@@ -337,6 +339,9 @@ impl<'a> Lower<'a> {
                         of: n.of,
                         part: n.part.clone(),
                     });
+                }
+                if assigns == Assigns::Force {
+                    continue;
                 }
                 let whole = match (n.of, n.end) {
                     (_, Some(End::Unknown(u))) => {

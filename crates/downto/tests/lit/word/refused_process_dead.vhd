@@ -1,9 +1,8 @@
--- A process has a driver for the target of a waveform assignment, and for the
+-- A process has a driver for the target of a signal assignment, and for the
 -- actual of a signal parameter of mode out or inout, also where no execution
 -- reaches the statement. Where the stage cannot name the signal, the process is
--- refused, as it would be if the statement were executed. A force or release has
--- no driver and is refused there too (WS-2, WS-5, LRM 4.2.2.3, 10.5.2.1,
--- 10.5.2.2, 14.7.2).
+-- refused, as it would be if the statement were executed. A force or release
+-- is refused there too (WS-2, WS-5, LRM 4.2.2.3, 10.5.2.1, 14.7.2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
 -- CHECK-NEXT: downto-design 5
@@ -20,7 +19,9 @@
 -- CHECK-NEXT: process p_named in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: u can keep its value, or a part of it, on a path of the process, which is not lowered by this version of the stage
 -- CHECK-NEXT: without item: u
 -- CHECK-NEXT: process p_force in block 0 at t.vhd:{{[0-9.]+}}: refused (force) at t.vhd:{{[0-9.]+}}: a signal is forced or released (LRM 10.5.2.1)
+-- CHECK-NEXT: without item: u
 -- CHECK-NEXT: process p_release in block 0 at t.vhd:{{[0-9.]+}}: refused (force) at t.vhd:{{[0-9.]+}}: a signal is forced or released (LRM 10.5.2.1)
+-- CHECK-NEXT: without item: u
 -- CHECK-NEXT: process p_in in block 0 at t.vhd:{{[0-9.]+}}: no items
 -- CHECK-NEXT: process p_unaffected in block 0 at t.vhd:{{[0-9.]+}}: no items
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)

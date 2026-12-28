@@ -1858,10 +1858,10 @@ impl<'a> Lower<'a> {
 
     /// What the statements of the process `id` and of the subprograms it
     /// declares assign to, in the order of the source, executed or not: the
-    /// target of an assignment, or what a call can assign, each with whether
-    /// it is one for a signal. What can assign to a signal that no expression
-    /// tells is added to `lost`.
-    fn targets(&self, id: ProcessId, lost: &mut Vec<Lost>) -> Vec<(ExprId, bool)> {
+    /// target of an assignment, or what a call can assign. What can assign to a
+    /// signal that no expression tells is added to `lost`, and each force and
+    /// release.
+    fn targets(&self, id: ProcessId, lost: &mut Vec<Lost>) -> Vec<(ExprId, Assigns)> {
         let mut names = Vec::new();
         let mut todo: Vec<StmtId> = Vec::new();
         for s in self.declared.get(&id).into_iter().flatten().rev() {
@@ -1877,10 +1877,14 @@ impl<'a> Lower<'a> {
                 StmtKind::Unknown(u) => lose(Why::Unknown(*u)),
                 StmtKind::SignalAssign {
                     target, waveform, ..
-                } if !waveform.is_empty() => names.push((*target, true)),
-                StmtKind::VariableAssign { target, .. } => names.push((*target, false)),
-                // These are signal assignments too (LRM 10.5.2.1).
-                StmtKind::Force { .. } | StmtKind::Release { .. } => lose(Why::Force),
+                } if !waveform.is_empty() => names.push((*target, Assigns::Signal)),
+                StmtKind::VariableAssign { target, .. } => names.push((*target, Assigns::Variable)),
+                // These are signal assignments too (LRM 10.5.2.1), so they are
+                // taken to have a driver (LRM 14.7.2).
+                StmtKind::Force { target, .. } | StmtKind::Release { target, .. } => {
+                    lose(Why::Force);
+                    names.push((*target, Assigns::Force));
+                }
                 StmtKind::Call(c) => match &c.callee {
                     Callee::Unknown(u) => lose(Why::Unknown(*u)),
                     // A predefined procedure has no parameter of class signal.
@@ -1891,7 +1895,7 @@ impl<'a> Lower<'a> {
                             let written = p.mode != Some(Mode::In);
                             if p.class == ParameterClass::Signal && written {
                                 match x {
-                                    Some(x) => names.push((*x, true)),
+                                    Some(x) => names.push((*x, Assigns::Signal)),
                                     None => {
                                         lose(Why::Form("a call without an actual for a signal"))
                                     }
@@ -1950,11 +1954,20 @@ impl<'a> Lower<'a> {
     }
 }
 
-/// A place at which a process can assign to a signal that the stage cannot
-/// name.
+/// What an assignment assigns to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Assigns {
+    Signal,
+    /// A signal, by a force or release.
+    Force,
+    Variable,
+}
+
+/// A place at which a process assigns to a signal, or can assign to one, in a
+/// way that refuses it.
 type Lost = (SpanId, Why);
 
-/// Why it cannot.
+/// Why it does.
 #[derive(Clone, Copy)]
 enum Why {
     /// The design does not know what it is.

@@ -110,8 +110,8 @@ impl<'a> Drivers<'a> {
     }
 }
 
-/// Whether a statement in the subprogram assigns to a signal or calls a
-/// procedure, which can have one as a parameter.
+/// Whether a statement in the subprogram assigns to a signal, by a force or
+/// release too, or calls a procedure, which can have one as a parameter.
 fn can_drive(body: &SyntaxNode) -> bool {
     use SyntaxKind as K;
     let is = |n: SyntaxNode| {
@@ -120,6 +120,10 @@ fn can_drive(body: &SyntaxNode) -> bool {
             K::SimpleSignalAssignment
                 | K::ConditionalSignalAssignment
                 | K::SelectedSignalAssignment
+                | K::SimpleForceAssignment
+                | K::ConditionalForceAssignment
+                | K::SelectedForceAssignment
+                | K::SimpleReleaseAssignment
                 | K::ProcedureCallStatement
         )
     };
