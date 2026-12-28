@@ -7,8 +7,8 @@ use crate::db::{Db, Origin, Project, SourceFile};
 use crate::design::{Design, SourceSpan};
 use crate::hir::{DeclKind, EntityClass, ObjectClass, Purity, SubprogramForm};
 use crate::index::{UnitSource, file_units};
-use crate::infer::{arenas, infer_arena};
-use crate::resolve::{Arena, DeclKey, Def, describe, unit_id};
+use crate::infer::{arenas, infer_arena, is_standard_foreign};
+use crate::resolve::{DeclKey, Def, describe};
 use crate::syntax::ast::{self, AstNode, LibraryUnit};
 use crate::syntax::{SyntaxKind, SyntaxNode};
 use crate::ty::{DeclTy, decl_kind, decl_type};
@@ -185,12 +185,12 @@ fn foreign(db: &dyn Db, project: Project) -> Foreign {
         // the signature that it does not know, it can be any.
         for (attribute, class, designator) in &typed.undecorated {
             let class = matches!(class, EntityClass::Procedure | EntityClass::Function);
-            if class && out.subprogram.is_none() && is_standard(db, attribute) {
+            if class && out.subprogram.is_none() && is_standard_foreign(db, attribute) {
                 out.subprogram = Some(designator.to_string());
             }
         }
         for d in &typed.decorations {
-            if !is_standard(db, &d.attribute) {
+            if !is_standard_foreign(db, &d.attribute) {
                 continue;
             }
             for e in &d.entities {
@@ -207,15 +207,4 @@ fn foreign(db: &dyn Db, project: Project) -> Foreign {
         }
     }
     out
-}
-
-/// Whether the attribute is FOREIGN of package STANDARD.
-fn is_standard(db: &dyn Db, attribute: &DeclKey) -> bool {
-    let Arena::Unit(unit) = attribute.arena else {
-        return false;
-    };
-    attribute.name.as_str() == "foreign"
-        && attribute.instance.is_none()
-        && unit_id(db, unit)
-            .is_some_and(|id| id.library.as_str() == "std" && id.primary.as_str() == "standard")
 }

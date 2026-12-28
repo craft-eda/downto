@@ -188,6 +188,7 @@ impl Default for Database {
                 .ingredient::<ty::narrowed_query>()
                 .ingredient::<ty::unit_bind_report_query>()
                 .ingredient::<crate::infer::infer_arena_query>()
+                .ingredient::<crate::infer::names_foreign_query>()
                 .ingredient::<crate::infer::static_rules_query>()
                 .ingredient::<crate::infer::alias_targets_query>()
                 .ingredient::<crate::infer::alias_query>()

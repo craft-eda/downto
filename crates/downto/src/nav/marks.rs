@@ -775,6 +775,7 @@ impl Collect<'_> {
         if let Target::Implicit(ty, _) = &chosen {
             let of = match ty {
                 Ty::Decl(k) => Some(Target::Def(Def::Implicit(k.clone()))),
+                _ if ds.iter().any(|d| ty::with_universal(self.db, d)) => return Some(chosen),
                 _ => None,
             };
             if of.is_some_and(|of| ds.iter().any(|d| plain(d) == of)) {
