@@ -761,6 +761,17 @@ impl<'a> Lower<'a> {
             let kind = match &e.kind {
                 ExprKind::Design(kind) => kind,
                 ExprKind::State(_) => continue,
+                ExprKind::Case {
+                    matching,
+                    selector,
+                    alternatives,
+                } => {
+                    if !self.takes_all(*matching, *selector, alternatives) {
+                        return false;
+                    }
+                    e.kind.operands(&mut todo);
+                    continue;
+                }
                 _ => return false,
             };
             let total = match kind {

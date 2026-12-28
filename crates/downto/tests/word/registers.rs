@@ -20,6 +20,10 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
+#[path = "flow.rs"]
+mod flow;
+use flow::{Choices, Flow, Pace};
+
 /// The signals: the name, the subtype, the index values from the left and how
 /// many values an element has. The last ones are those that the process
 /// drives.
@@ -113,6 +117,9 @@ struct Now {
     before: HashSet<Scalar>,
     /// The variables of the process.
     variables: Vec<Vec<i64>>,
+    /// The parameters of the loops, and then the counters of those without
+    /// one, by depth.
+    loops: Vec<i64>,
 }
 
 type Function = Rc<dyn Fn(&Now) -> Vec<i64>>;
@@ -173,6 +180,13 @@ enum St {
     Variable { name: &'static str, of: usize, at: Vec<usize>, index: Option<Ex>, value: Ex },
     If(Vec<(Ex, Vec<St>)>, Vec<St>),
     Null,
+    /// A loop at a depth, with a label, and what decides about its iterations.
+    Loop { depth: usize, label: usize, pace: Pace, body: Vec<St> },
+    /// `next` or `exit` of the loop at the depth, which has to be named if it
+    /// is not the innermost one.
+    Jump { is_next: bool, depth: usize, label: Option<usize>, condition: Option<Ex> },
+    /// A case statement, or a selected assignment.
+    Case { matching: bool, select: Option<String>, selector: Ex, arms: Vec<(Choices, Vec<St>)> },
 }
 
 fn all(signal: usize) -> Vec<Scalar> {
@@ -193,6 +207,14 @@ struct Maker<'a> {
     is_free: bool,
     /// Whether an edge can stand anywhere.
     is_wild: bool,
+    /// Whether it makes loops and case statements, and how many loops are
+    is_flow: bool,
+    loops: usize,
+    /// Whether the loop at each depth counts in a variable.
+    counts: [bool; flow::DEPTH],
+    /// The labels of the loops around the statement, and the next one.
+    labels: Vec<usize>,
+    label: usize,
 }
 
 impl Maker<'_> {
@@ -206,6 +228,9 @@ impl Maker<'_> {
     }
 
     fn scalar(&mut self, depth: usize) -> Ex {
+        if self.loops > 0 && self.rng.below(3) == 0 {
+            return self.element();
+        }
         match self.rng.below(if depth == 0 { 6 } else { 9 }) {
             0 | 1 => {
                 let v = self.literal();
@@ -269,6 +294,9 @@ impl Maker<'_> {
 
     /// An assignment to a variable.
     fn store(&mut self) -> St {
+        if self.loops > 0 && self.rng.below(3) > 0 {
+            return self.store_element();
+        }
         if self.rng.below(5) == 0 {
             let value = match self.rng.below(3) {
                 0 => Ex::new("i", all(10), |n| n.values[10].clone()),
@@ -348,6 +376,9 @@ impl Maker<'_> {
         if self.is_wild && self.rng.below(5) == 0 {
             return self.edge();
         }
+        if self.loops > 0 && self.rng.below(3) == 0 {
+            return self.at_loop();
+        }
         match self.rng.below(9) {
             0 => self.level().and(self.level()),
             1 => self.level().or(self.level()),
@@ -420,6 +451,12 @@ impl Maker<'_> {
 
     /// An assignment to one of the outputs `of`.
     fn assign(&mut self, of: &[usize]) -> St {
+        if self.is_flow && self.rng.below(5) == 0 {
+            return self.selected(of);
+        }
+        if self.loops > 0 && self.rng.below(3) > 0 {
+            return self.assign_element(of);
+        }
         let parts: Vec<_> = PARTS.iter().filter(|p| of.contains(&p.1)).collect();
         let (name, of, at) = *parts[self.rng.below(parts.len())];
         let dynamic = name == SIGNALS[of].0 && at.len() == 4 && self.rng.below(5) == 0;
@@ -455,6 +492,7 @@ impl Maker<'_> {
         let had = self.has_variable;
         let count = 1 + self.rng.below(3);
         let list = (0..count).map(|_| match self.rng.below(10) {
+            _ if self.is_flow && self.rng.below(5) < 2 => self.flow(depth, of),
             0 | 6 if self.is_free => self.store(),
             0 => {
                 let value = self.scalar(1);
@@ -509,6 +547,9 @@ impl Maker<'_> {
         let mut list = Vec::new();
         let count = 1 + self.rng.below(2);
         let mut body: Vec<St> = (0..count).map(|_| self.store()).collect();
+        if self.is_flow && self.rng.below(2) == 0 {
+            body = vec![self.around(|m| (0..count).map(|_| m.store()).collect())];
+        }
         if self.rng.below(4) == 0 {
             let c = self.level();
             body = vec![one(c, body, vec![])];
@@ -726,6 +767,15 @@ fn reads(body: &[St], async_only: bool, out: &mut Vec<Scalar>) {
                 reads(otherwise, async_only, out);
             }
             St::Null => {}
+            St::Loop { pace, body, .. } => {
+                out.extend(pace.reads());
+                reads(body, async_only, out);
+            }
+            St::Jump { condition, .. } => out.extend(condition.iter().flat_map(|c| &c.reads)),
+            St::Case { selector, arms, .. } => {
+                out.extend(&selector.reads);
+                arms.iter().for_each(|a| reads(&a.1, async_only, out));
+            }
         }
     }
 }
@@ -768,6 +818,7 @@ fn show(body: &[St], out: &mut String) {
                 out.push_str("end if;\n");
             }
             St::Null => out.push_str("null;\n"),
+            s => flow::show(s, out),
         }
     }
 }
@@ -786,13 +837,13 @@ fn listed(set: &HashSet<Scalar>) -> String {
 /// Where the text of the variables stands, whose initial values are made last.
 const DECLARED: &str = "--variables\n";
 
-fn process(rng: &mut Rng) -> Process {
+fn process(rng: &mut Rng, is_flow: bool) -> Process {
     let clocks = match rng.below(3) {
         0 => vec![rng.below(CLOCKS.len()), rng.below(CLOCKS.len())],
         _ => vec![rng.below(CLOCKS.len())],
     };
     let is_free = rng.below(3) > 0;
-    let mut m = Maker { rng, clocks, has_variable: false, is_free, is_wild: false };
+    let mut m = Maker { rng, clocks, has_variable: false, is_free, is_wild: false, is_flow, loops: 0, counts: [false; flow::DEPTH], labels: Vec::new(), label: 0 };
     let outputs: &[&[usize]] = &[&[11], &[12], &[13], &[14], &[11, 13], &[12, 14], &[11, 12, 13]];
     let of = outputs[m.rng.below(outputs.len())];
     let form = m.rng.below(16);
@@ -824,6 +875,9 @@ fn process(rng: &mut Rng) -> Process {
         out.form = "assignment";
         let at = (0..len).collect();
         out.body = vec![St::Assign { of: o, at, index: None, values }];
+        if is_flow {
+            out.body = vec![m.selected(&[o])];
+        }
         let mut on = Vec::new();
         reads(&out.body, false, &mut on);
         out.on = on.into_iter().collect();
@@ -833,6 +887,7 @@ fn process(rng: &mut Rng) -> Process {
     }
     if form < 10 {
         out.body = match m.rng.below(6) {
+            _ if is_flow && m.rng.below(4) == 0 => m.combinational(of),
             0 | 1 if m.is_free => m.stores(of),
             2 | 3 => m.latches(of),
             _ => m.registers(of),
@@ -859,7 +914,7 @@ fn process(rng: &mut Rng) -> Process {
         show(&out.body, &mut text);
         let list = listed(&out.on);
         out.text = match form {
-            _ if out.on.is_empty() => return process(rng),
+            _ if out.on.is_empty() => return process(rng, is_flow),
             0..3 => format!("p : process (all)\n{declared}{text}end process;\n"),
             3..8 => format!("p : process ({list})\n{declared}{text}end process;\n"),
             8 => format!("p : {start}{text}wait on {list};\nend process;\n"),
@@ -933,14 +988,18 @@ fn process(rng: &mut Rng) -> Process {
 }
 
 /// Execute the statements; `drives` gets what they assign.
-fn run(body: &[St], now: &mut Now, drives: &mut [Vec<i64>]) {
+fn run(body: &[St], now: &mut Now, drives: &mut [Vec<i64>]) -> Flow {
     for s in body {
         match s {
             St::Null => {}
+            St::Loop { .. } | St::Jump { .. } | St::Case { .. } => match flow::run(s, now, drives) {
+                Flow::Falls => {}
+                to => return to,
+            },
             St::Variable { of, at, index, value, .. } => {
                 let v = (value.value)(now);
                 let at = match index {
-                    Some(i) => vec![(i.value)(now)[0] as usize],
+                    Some(i) => (i.value)(now).into_iter().map(|i| i as usize).collect(),
                     None => at.clone(),
                 };
                 assert_eq!(at.len(), v.len());
@@ -948,14 +1007,17 @@ fn run(body: &[St], now: &mut Now, drives: &mut [Vec<i64>]) {
             }
             St::If(arms, otherwise) => {
                 let arm = arms.iter().find(|a| a.0.holds(now));
-                run(arm.map_or(otherwise, |a| &a.1), now, drives);
+                match run(arm.map_or(otherwise, |a| &a.1), now, drives) {
+                    Flow::Falls => {}
+                    to => return to,
+                }
             }
             St::Assign { of, at, index, values } => {
                 let chosen = values.iter().find(|v| v.1.as_ref().is_none_or(|c| c.holds(now)));
                 let Some((value, _)) = chosen else { continue };
                 let v = (value.value)(now);
                 let at = match index {
-                    Some(i) => vec![(i.value)(now)[0] as usize],
+                    Some(i) => (i.value)(now).into_iter().map(|i| i as usize).collect(),
                     None => at.clone(),
                 };
                 assert_eq!(at.len(), v.len());
@@ -963,6 +1025,7 @@ fn run(body: &[St], now: &mut Now, drives: &mut [Vec<i64>]) {
             }
         }
     }
+    Flow::Falls
 }
 
 impl Now {
@@ -977,6 +1040,7 @@ impl Now {
             events: HashSet::new(),
             before: HashSet::new(),
             variables: VARIABLES.iter().map(|v| vec![0; v.2]).collect(),
+            loops: vec![0; 2 * flow::DEPTH],
         }
     }
 
@@ -1004,6 +1068,21 @@ impl Now {
 /// The scalars of signals that `x` reads (LRM 10.2): of a name with an index
 /// that is not static all elements that the index selects from.
 fn scalars_of(w: &WordUnit, d: &design::DesignUnit, x: ExprId, signals: &HashMap<ObjectId, usize>, out: &mut HashSet<Scalar>) {
+    scalars_below(w, d, x, signals, &mut HashSet::new(), out);
+}
+
+/// The same without the expressions `seen`, which several can use.
+fn scalars_below(
+    w: &WordUnit,
+    d: &design::DesignUnit,
+    x: ExprId,
+    signals: &HashMap<ObjectId, usize>,
+    seen: &mut HashSet<ExprId>,
+    out: &mut HashSet<Scalar>,
+) {
+    if !seen.insert(x) {
+        return;
+    }
     use design::ExprKind as K;
     let kind = |x: ExprId| &w.exprs[x.index()].kind;
     let range = |x: ExprId| static_range(d, w, w.exprs[x.index()].ty).map(|r| values(&r));
@@ -1024,8 +1103,8 @@ fn scalars_of(w: &WordUnit, d: &design::DesignUnit, x: ExprId, signals: &HashMap
                     out.insert((*s, place(*s, *i)));
                 }
                 _ => {
-                    scalars_of(w, d, *prefix, signals, out);
-                    scalars_of(w, d, indexes[0], signals, out);
+                    scalars_below(w, d, *prefix, signals, seen, out);
+                    scalars_below(w, d, indexes[0], signals, seen, out);
                 }
             }
         }
@@ -1034,12 +1113,12 @@ fn scalars_of(w: &WordUnit, d: &design::DesignUnit, x: ExprId, signals: &HashMap
                 let s = signals[o];
                 out.extend(range(x).unwrap().into_iter().map(|i| (s, place(s, i))));
             }
-            _ => scalars_of(w, d, *prefix, signals, out),
+            _ => scalars_below(w, d, *prefix, signals, seen, out),
         },
         k => {
             let mut below = Vec::new();
             k.operands(&mut below);
-            below.iter().for_each(|b| scalars_of(w, d, *b, signals, out));
+            below.iter().for_each(|b| scalars_below(w, d, *b, signals, seen, out));
         }
     }
 }
@@ -1076,13 +1155,27 @@ struct Defined<'a> {
 #[test]
 fn registers_change_when_their_source_does() {
     let count = number("WORD_REGISTERS", if cfg!(debug_assertions) { 150 } else { 1500 });
+    let (forms, latches, stores, edges) = compare(count, false);
+    // Each form gives registers, and so do most processes.
+    let items: usize = forms.values().map(|f| f.0).sum();
+    assert!(forms.len() == 7 && forms.values().all(|f| f.0 > 0), "{forms:?}");
+    assert!(latches as u64 * 20 > count && stores as u64 * 50 > count);
+    assert!(items as u64 * 4 > count && edges > items, "{items} of {count} have items");
+}
+
+/// How many processes of each form have items, and how many there are.
+type Forms = BTreeMap<&'static str, (usize, usize)>;
+
+/// Simulate `count` processes and their items. Gives the forms, and the number
+/// of latches, states and edges.
+fn compare(count: u64, is_flow: bool) -> (Forms, usize, usize, usize) {
     let cycles = number("WORD_CYCLES", 60);
     let seed = number("WORD_SEED", 0x5EED_0000_1076_0007);
     let inputs: Vec<u64> = (0..count).collect();
     let (latches, stores) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let results = pool::map(&inputs, |i| format!("process {i}"), Reused::new, |r, n| {
         let mut rng = Rng(seed.wrapping_add(n.wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1);
-        let p = process(&mut rng);
+        let p = process(&mut rng, is_flow);
         let mut text = String::new();
         let mut start: Vec<Vec<i64>> = Vec::new();
         let mut given = HashSet::new();
@@ -1130,8 +1223,19 @@ fn registers_change_when_their_source_does() {
             }
             let _ = writeln!(declared, "variable {name} : {mark}{init};");
         }
+        if is_flow {
+            declared.push_str(&flow::declared());
+        }
         declared.push_str("alias za : std_logic_vector(0 to 3) is z;\n");
-        let _ = writeln!(text, "{ALIASES}begin\n{}end architecture;", p.text.replace(DECLARED, &declared));
+        let mut own = p.text.replace(DECLARED, &declared);
+        if is_flow && rng.below(3) == 0 {
+            let (mut before, mut after) = (String::new(), String::new());
+            show(&p.body, &mut before);
+            if flow::unrolled(&p.body, &mut Now::new(&[]), &mut after) && own.starts_with("p : process") {
+                own = own.replacen(&before, &after, 1);
+            }
+        }
+        let _ = writeln!(text, "{ALIASES}begin\n{own}end architecture;");
         let s = r.load(&[("t.vhd", "work", &text)]);
         let report = s.word(&ElabRequest::new("work", "top"), WordLimits::default()).unwrap();
         for (_, d) in &report.diagnostics {
@@ -1207,8 +1311,9 @@ fn registers_change_when_their_source_does() {
                     resumes && holds
                 }
             };
-            if runs {
-                run(&p.body, &mut source, &mut drives);
+            if runs && run(&p.body, &mut source, &mut drives) == Flow::Error {
+                // The source ends here.
+                break;
             }
             let seen: HashMap<ObjectId, V> = (signals.iter())
                 .map(|(o, s)| {
@@ -1328,7 +1433,7 @@ fn registers_change_when_their_source_does() {
         stores.fetch_add(states.len(), Relaxed);
         (p.form, None, registers, edges)
     });
-    let mut forms: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let mut forms = Forms::new();
     let mut reasons: BTreeMap<&str, usize> = BTreeMap::new();
     let (mut registers, mut edges) = (0, 0);
     for (form, reason, r, e) in &results {
@@ -1343,9 +1448,5 @@ fn registers_change_when_their_source_does() {
     }
     let (latches, stores) = (latches.into_inner(), stores.into_inner());
     println!("{latches} latches, {stores} states, {registers} registers, {edges} edges, processes with items {forms:?}, refused {reasons:?}");
-    // Each form gives registers, and so do most processes.
-    let items: usize = forms.values().map(|f| f.0).sum();
-    assert!(forms.len() == 7 && forms.values().all(|f| f.0 > 0), "{forms:?}");
-    assert!(latches as u64 * 20 > count && stores as u64 * 50 > count);
-    assert!(items as u64 * 4 > count && edges > items, "{items} of {count} have items");
+    (forms, latches, stores, edges)
 }

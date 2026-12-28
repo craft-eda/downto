@@ -7,13 +7,16 @@
 //! ([`super::register`], [`super::stored`]). Each part of a signal or variable
 //! that is assigned on its own has a slot ([`super::parts`]), and the last
 //! assignment to it counts. An if statement executes each of its branches from
-//! the same slots and joins what they leave there. A variable is replaced by its
-//! value where it is read.
+//! the same slots and joins what they leave there, and so does a case statement
+//! ([`super::cases`]). A loop is executed iteration by iteration
+//! ([`super::flow`]). A variable is replaced by its value where it is read.
 //!
 //! What a process reads and does is looked at as it is executed. Its
 //! expressions stand behind those of the unit until the end. Then only those
 //! stay that an item uses, and none if the process is refused.
+use super::cases::{Cases, Test};
 use super::edges::{Edges, Truth};
+use super::flow::{self, End, Goal, Jump, Loop, Names, Written};
 use super::parts::{Assigned, Atoms, Part, joined};
 use super::register::Kept;
 use super::stored::{HOLD, STATE};
@@ -32,7 +35,9 @@ use crate::word::model::{
     Arm, Delay, Driven, ExprKind, Item, ItemKind, Mechanism, Reason, Start, State, StateId, Step,
     Target,
 };
-use crate::word::names::{Difference, End, Exprs, Name, Shape, name, name_in, overlap, shown};
+use crate::word::names::{
+    Difference, End as NameEnd, Exprs, Name, Shape, name, name_in, overlap, shown,
+};
 use std::borrow::Cow;
 
 /// What a part of a signal or variable has at a point of the execution.
@@ -40,9 +45,9 @@ use std::borrow::Cow;
 pub(super) struct Slot {
     pub held: Held,
     /// The delay of the assignments to it, if there is one.
-    delay: Option<Option<Delay>>,
+    pub delay: Option<Option<Delay>>,
     /// The assignments it is from, in [`Run::origins`].
-    origin: Option<u32>,
+    pub origin: Option<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -56,6 +61,20 @@ pub(super) enum Held {
     Fault,
     /// With `hold` for what a signal had before, and the state for a variable.
     Value(ExprId),
+}
+
+impl Slot {
+    /// Whether it has the same value with the same delay.
+    pub fn is_like(&self, other: &Self) -> bool {
+        let same = match (self.held, other.held) {
+            (Held::Before, Held::Before)
+            | (Held::Mixed, Held::Mixed)
+            | (Held::Fault, Held::Fault) => true,
+            (Held::Value(a), Held::Value(b)) => a == b,
+            _ => false,
+        };
+        same && self.delay == other.delay
+    }
 }
 
 /// What a run leaves.
@@ -72,26 +91,48 @@ enum Origin {
     Of(Vec<u32>),
 }
 
-/// An if statement that is executed.
-struct Frame<'a> {
-    span: SpanId,
+/// An if or case statement that is executed, or what is executed where a jump
+/// is not taken.
+pub(super) struct Frame<'a> {
+    pub span: SpanId,
     /// None with a fault.
     conditions: Vec<Option<ExprId>>,
     /// One for each condition and one for the rest.
     bodies: Vec<&'a [StmtId]>,
     /// The number of the branch, of all that are executed.
-    serial: u32,
+    pub serial: u32,
     /// The slots the branch has changed, with what they had before it.
-    changed: Vec<(u32, Slot, u32)>,
+    pub changed: Vec<(u32, Slot, u32)>,
     /// What each branch before it leaves in those it changed.
     left: Vec<Vec<(u32, Slot)>>,
+    /// The ways out of each branch before it, if one of them has a jump.
+    ends: Vec<Vec<End>>,
+    /// The jump, for what is executed where that is not taken.
+    pub jump: Option<Jump>,
+}
+
+impl Frame<'_> {
+    pub fn of_jump(span: SpanId, serial: u32, jump: Jump) -> Self {
+        Self {
+            span,
+            conditions: Vec::new(),
+            bodies: Vec::new(),
+            serial,
+            changed: Vec::new(),
+            left: Vec::new(),
+            ends: Vec::new(),
+            jump: Some(jump),
+        }
+    }
 }
 
 /// What is left to execute, the last one first.
-enum Task<'a> {
+pub(super) enum Task<'a> {
     List(std::slice::Iter<'a, StmtId>),
     /// Go on with the next branch of the innermost if statement.
     Branch,
+    /// Go on with the next iteration of the innermost loop.
+    Iterate,
 }
 
 /// A step in the evaluation of an expression of the design.
@@ -117,17 +158,31 @@ pub(super) struct Run<'a> {
     pub edges: Edges,
     /// The conditions that hold in the branch that is executed, and those that
     /// do not.
-    facts: FastMap<ExprId, bool>,
+    pub facts: FastMap<ExprId, bool>,
     /// By atom.
-    slots: Vec<Slot>,
+    pub slots: Vec<Slot>,
     /// The branch in which each slot was changed last.
-    changed_in: Vec<u32>,
-    branches: u32,
-    frames: Vec<Frame<'a>>,
+    pub changed_in: Vec<u32>,
+    pub branches: u32,
+    pub frames: Vec<Frame<'a>>,
+    /// The loops that are executed, the innermost one last.
+    pub loops: Vec<Loop<'a>>,
+    /// Where the execution goes on, if not with the next statement.
+    pub dead: Option<Goal>,
+    /// How often a slot got another value.
+    pub changes: u64,
+    /// Whether the process has a loop. Operations with static values are then
+    /// computed.
+    pub has_loop: bool,
+    /// The expressions of a process with a loop that have been looked at.
+    checked: FastSet<ExprId>,
+    /// The names that are assigned, where these are asked for.
+    pub written: Option<Written>,
+    pub cases: Cases,
     pub entries: Entries,
     origins: Vec<Origin>,
     /// The values of the expressions of the statement.
-    values: Values,
+    pub values: Values,
     /// The expressions that are evaluated, and the operands of one of them.
     todo: Vec<Eval>,
     below: Vec<ExprId>,
@@ -138,7 +193,7 @@ pub(super) struct Run<'a> {
 /// The values of the expressions of the design in the statement that is
 /// executed: in another one the variables can have changed.
 #[derive(Default)]
-struct Values {
+pub(super) struct Values {
     /// The number of the statement, of all of the unit.
     statement: u64,
     /// By expression, with the statement in which it had the value. None is one
@@ -148,7 +203,7 @@ struct Values {
 
 impl Values {
     /// Forget them all, of `count` expressions.
-    fn forget(&mut self, count: usize) {
+    pub fn forget(&mut self, count: usize) {
         self.statement += 1;
         self.list.resize(count, (0, None));
     }
@@ -179,7 +234,10 @@ pub(super) struct Spare {
 }
 
 impl Run<'_> {
-    fn set(&mut self, atom: usize, slot: Slot) {
+    pub fn set(&mut self, atom: usize, slot: Slot) {
+        if !self.slots[atom].is_like(&slot) {
+            self.changes += 1;
+        }
         let serial = self.frames.last_mut().map_or(0, |f| {
             if self.changed_in[atom] != f.serial {
                 let before = (atom as u32, self.slots[atom], self.changed_in[atom]);
@@ -196,7 +254,7 @@ impl Run<'_> {
         Some(self.origins.len() as u32 - 1)
     }
 
-    fn joined(&mut self, of: impl IntoIterator<Item = Option<u32>>) -> Option<u32> {
+    pub fn joined(&mut self, of: impl IntoIterator<Item = Option<u32>>) -> Option<u32> {
         let mut list: Vec<u32> = of.into_iter().flatten().collect();
         list.sort_unstable();
         list.dedup();
@@ -211,7 +269,7 @@ impl Run<'_> {
         self.values.put(e, value);
     }
 
-    fn value(&self, e: ExprId) -> Option<ExprId> {
+    pub fn value(&self, e: ExprId) -> Option<ExprId> {
         self.values.get(e)
     }
 }
@@ -237,6 +295,10 @@ impl Exprs for Now<'_> {
         let now = || self.words.index(self.values.get(e)?);
         self.design.index(e).or_else(now)
     }
+
+    fn range(&self, r: &design::DynamicRange) -> Option<design::Range> {
+        flow::fixed(r, |e| self.index(e))
+    }
 }
 
 /// The items that a process leaves, before they are numbered.
@@ -256,13 +318,26 @@ impl<'a> Lower<'a> {
         let (first, types) = (self.out.exprs.len(), self.types.added.len());
         let mut spare = std::mem::take(&mut self.spare);
         let (mut driven, mut lost) = (Vec::new(), Vec::new());
-        let atoms = self.atoms(id, &mut spare.values, &mut driven, &mut lost);
+        let names = self.assigned(id, &mut spare.values, &mut driven, &mut lost);
+        let has_loop = self.has_loop(id);
+        // What a loop assigns by an index with a value is known once it is
+        // executed.
+        let is_open = has_loop && names.iter().any(|n| n.2.iter().any(|a| a.dynamic));
+        let kept = is_open.then(|| names.clone());
+        let atoms = self.atoms(names);
         let mut run = Run {
             signals: atoms.list.iter().map(|a| self.is_signal(a.of)).collect(),
             first,
             reads: Vec::new(),
             own: FastMap::default(),
             atoms,
+            loops: Vec::new(),
+            dead: None,
+            changes: 0,
+            has_loop,
+            checked: FastSet::default(),
+            written: is_open.then(Written::default),
+            cases: Cases::default(),
             edges: Edges::default(),
             facts: FastMap::default(),
             slots: Vec::new(),
@@ -277,7 +352,11 @@ impl<'a> Lower<'a> {
             steps: 0,
             assertions: Vec::new(),
         };
-        let (items, states) = match self.outcomes(&mut run, waits, faults) {
+        let outcomes = match &kept {
+            None => self.outcomes(&mut run, waits, faults),
+            Some(names) => self.outcomes_apart(&mut run, names, types, waits, faults),
+        };
+        let (mut items, states) = match outcomes {
             Some((start, outcomes)) => {
                 self.results(&mut run, id, waits, &start, &outcomes, first, faults)
             }
@@ -290,6 +369,9 @@ impl<'a> Lower<'a> {
                 Why::Force => faults.add(Reason::Force, span, FORCED),
                 Why::Form(what) => later(faults, span, what),
             }
+        }
+        if faults.first.is_none() {
+            self.with_cases(&mut run, &mut items, first, faults);
         }
         run.entries.clear();
         self.spare = Spare {
@@ -315,6 +397,57 @@ impl<'a> Lower<'a> {
             items: self.number_states(items, id, &run.atoms, &states, first),
             assertions: run.assertions,
         })
+    }
+
+    /// The same as [`Lower::outcomes`], with an atom for each part that an index
+    /// with a value selects. An execution with those of `names` finds these
+    /// parts, and another one follows if there are some.
+    fn outcomes_apart(
+        &mut self,
+        run: &mut Run<'a>,
+        names: &Names,
+        types: usize,
+        waits: &Waits<'a>,
+        faults: &mut Faults<'_>,
+    ) -> Option<(Option<Outcome>, Vec<Outcome>)> {
+        let mut own = Faults {
+            of: faults.of,
+            first: None,
+        };
+        let outcomes = self.outcomes(run, waits, &mut own);
+        let written = run.written.take().unwrap_or_default();
+        let apart = outcomes
+            .is_some()
+            .then(|| written.apart(names, |of| self.is_signal(of)));
+        let Some(names) = apart.flatten() else {
+            if let Some(f) = own.first {
+                faults.put(f.reason, f.span, f.unknown, || f.message);
+            }
+            return outcomes;
+        };
+        drop(outcomes);
+        self.out.exprs.truncate(run.first);
+        self.types.keep(types, &[]);
+        run.entries.clear();
+        run.atoms = self.atoms(names);
+        run.signals = run
+            .atoms
+            .list
+            .iter()
+            .map(|a| self.is_signal(a.of))
+            .collect();
+        run.reads.clear();
+        run.own.clear();
+        run.edges = Edges::default();
+        run.facts.clear();
+        run.frames.clear();
+        run.loops.clear();
+        run.dead = None;
+        run.checked.clear();
+        run.cases = Cases::default();
+        run.origins.clear();
+        run.assertions.clear();
+        self.outcomes(run, waits, faults)
     }
 
     /// What the run without an edge leaves, which is the first one, and what a
@@ -387,7 +520,7 @@ impl<'a> Lower<'a> {
         if let Some(c) = condition {
             run.values.forget(self.unit.exprs.len());
             run.edges.alone = self.alone(waits);
-            let branch = [(c, waits.body)];
+            let branch = [(Test::Condition(c), waits.body)];
             body = self.choose(run, branch.into_iter(), &[], waits.span, faults);
             run.edges.alone = None;
         }
@@ -407,15 +540,15 @@ impl<'a> Lower<'a> {
     /// executed included: each of them has a driver (LRM 14.7.2). The signals
     /// among them are added to `driven`, and what can assign to one that has
     /// no name here to `lost`.
-    fn atoms(
+    fn assigned(
         &self,
         id: ProcessId,
         seen: &mut Values,
         driven: &mut Vec<Target>,
         lost: &mut Vec<Lost>,
-    ) -> Atoms {
+    ) -> Names {
         seen.forget(self.unit.exprs.len());
-        let mut names: Vec<(Driven, Shape, Vec<Assigned>)> = Vec::new();
+        let mut names: Names = Vec::new();
         let mut at: FastMap<Driven, usize> = FastMap::default();
         let mut todo: Vec<ExprId> = Vec::new();
         for (target, assigns) in self.targets(id, lost) {
@@ -467,11 +600,11 @@ impl<'a> Lower<'a> {
                     continue;
                 }
                 let whole = match (n.of, n.end) {
-                    (_, Some(End::Unknown(u))) => {
+                    (_, Some(NameEnd::Unknown(u))) => {
                         lose(Why::Unknown(u));
                         continue;
                     }
-                    (_, Some(End::Outside)) => {
+                    (_, Some(NameEnd::Outside)) => {
                         lose(Why::Form("a target with an index outside the index range"));
                         continue;
                     }
@@ -507,6 +640,11 @@ impl<'a> Lower<'a> {
             }
         }
         names.sort_by_key(|n| n.0);
+        names
+    }
+
+    /// The atoms of the objects in `names`.
+    fn atoms(&self, mut names: Names) -> Atoms {
         // What the process does not assign of a variable can be read too.
         let mut real = Vec::new();
         for (of, _, list) in &mut names {
@@ -540,6 +678,9 @@ impl<'a> Lower<'a> {
                 self.max_steps
             );
             faults.add(Reason::Limit, span, message);
+            if let Some(span) = run.endless() {
+                faults.add(Reason::Loop, span, flow::NOT_LEFT);
+            }
         }
         !is_over
     }
@@ -553,7 +694,15 @@ impl<'a> Lower<'a> {
     ) -> bool {
         while let Some(task) = todo.pop() {
             let mut list = match task {
+                // The statements after a jump are not reached.
+                Task::List(_) if run.dead.is_some() => continue,
                 Task::List(list) => list,
+                Task::Iterate => {
+                    if !self.iterate(run, &mut todo, faults) {
+                        return false;
+                    }
+                    continue;
+                }
                 Task::Branch => {
                     match self.branch(run, faults) {
                         Some(true) => {
@@ -614,7 +763,9 @@ impl<'a> Lower<'a> {
                     branches,
                     otherwise,
                 } => {
-                    let branches = branches.iter().map(|b| (b.condition, b.body.as_slice()));
+                    let branches = branches
+                        .iter()
+                        .map(|b| (Test::Condition(b.condition), b.body.as_slice()));
                     todo.push(
                         match self.choose(run, branches, otherwise, s.span, faults) {
                             Some(body) => Task::List(body.iter()),
@@ -622,14 +773,37 @@ impl<'a> Lower<'a> {
                         },
                     );
                 }
-                StmtKind::Case { .. } => later(faults, s.span, "a case statement in a process"),
-                StmtKind::Loop { .. } => later(faults, s.span, "a loop"),
+                StmtKind::Case {
+                    matching,
+                    selector,
+                    alternatives,
+                } => {
+                    let of = (*matching, *selector, alternatives.as_slice());
+                    match self.case(run, of, s.span, faults) {
+                        Some(Some(body)) => todo.push(Task::List(body.iter())),
+                        Some(None) => todo.push(Task::Branch),
+                        None => return false,
+                    }
+                }
+                StmtKind::Loop { scheme, body } => {
+                    if !self.enter(run, scheme, body, s.span, &mut todo, faults) {
+                        return false;
+                    }
+                }
+                StmtKind::Next { outward, condition } => {
+                    let goal = run.loop_at(*outward).map(Goal::Next);
+                    self.jump(run, goal, *condition, s.span, faults);
+                }
+                StmtKind::Exit { outward, condition } => {
+                    let goal = run.loop_at(*outward).map(Goal::Exit);
+                    self.jump(run, goal, *condition, s.span, faults);
+                }
                 StmtKind::Call(_) => later(faults, s.span, "a procedure call"),
                 StmtKind::Wait { .. } => later(faults, s.span, "a wait statement"),
                 StmtKind::Force { .. } | StmtKind::Release { .. } => {
                     faults.add(Reason::Force, s.span, FORCED);
                 }
-                StmtKind::Next { .. } | StmtKind::Exit { .. } | StmtKind::Return { .. } => {
+                StmtKind::Return { .. } => {
                     later(faults, s.span, "a statement of this form");
                 }
             }
@@ -637,13 +811,13 @@ impl<'a> Lower<'a> {
         true
     }
 
-    /// The branch of an if statement that is executed, where the conditions
-    /// are known. None where they are not: the statement is then the innermost
-    /// one of the run, with the branches that can be executed.
-    fn choose(
+    /// The branch of an if or case statement that is executed, where the
+    /// conditions are known. None where they are not: the statement is then the
+    /// innermost one of the run, with the branches that can be executed.
+    pub(super) fn choose(
         &mut self,
         run: &mut Run<'a>,
-        branches: impl Iterator<Item = (ExprId, &'a [StmtId])>,
+        branches: impl Iterator<Item = (Test, &'a [StmtId])>,
         otherwise: &'a [StmtId],
         span: SpanId,
         faults: &mut Faults<'_>,
@@ -652,7 +826,11 @@ impl<'a> Lower<'a> {
         let mut bodies: Vec<&[StmtId]> = Vec::new();
         let mut last = otherwise;
         for (c, body) in branches {
-            let c = match self.condition(run, c, faults) {
+            let truth = match c {
+                Test::Condition(c) => self.condition(run, c, faults),
+                Test::Chosen(c) => c.map(|c| self.settled(run, Truth::Value(c))),
+            };
+            let c = match truth {
                 Some(Truth::Known(false)) => continue,
                 Some(Truth::Known(true)) => {
                     last = body;
@@ -683,6 +861,8 @@ impl<'a> Lower<'a> {
             serial: 0,
             changed: Vec::new(),
             left: Vec::new(),
+            ends: Vec::new(),
+            jump: None,
         });
         None
     }
@@ -720,6 +900,13 @@ impl<'a> Lower<'a> {
     /// False after the last one, whose statement is then joined; none if that
     /// takes too many steps.
     fn branch(&mut self, run: &mut Run<'a>, faults: &mut Faults<'_>) -> Option<bool> {
+        // The jumps that the branch can have taken stand above the statement.
+        let mut ends = None;
+        if run.dead.is_some() || run.frames.last().is_some_and(|f| f.jump.is_some()) {
+            let from = run.frames.iter().rposition(|f| f.jump.is_none())? + 1;
+            let span = run.frames[from - 1].span;
+            ends = Some(self.region(run, from, None, span, faults)?);
+        }
         let mut frame = run.frames.pop()?;
         if frame.serial != 0 {
             let slots = &run.slots;
@@ -731,7 +918,19 @@ impl<'a> Lower<'a> {
                 run.slots[atom as usize] = slot;
                 run.changed_in[atom as usize] = branch;
             }
+            if let Some(ends) = &mut ends {
+                for e in ends {
+                    e.over(&left);
+                }
+            }
             frame.left.push(left);
+        }
+        if let Some(ends) = ends {
+            // Those before it have none.
+            let before = frame.left.len() - 1;
+            (frame.ends.len()..before)
+                .for_each(|i| frame.ends.push(vec![End::falls(&frame.left[i])]));
+            frame.ends.push(ends);
         }
         let next = frame.left.len();
         let condition = |i: usize| frame.conditions.get(i).copied().flatten();
@@ -749,6 +948,13 @@ impl<'a> Lower<'a> {
         }
         for x in frame.conditions.iter().flatten() {
             run.facts.remove(x);
+        }
+        if !frame.ends.is_empty() {
+            let left = &frame.left;
+            (frame.ends.len()..left.len())
+                .for_each(|i| frame.ends.push(vec![End::falls(&left[i])]));
+            let is_done = self.settle(run, &frame.conditions, frame.ends, frame.span, faults);
+            return is_done.then_some(false);
         }
         let mut atoms: Vec<u32> = frame.left.iter().flatten().map(|l| l.0).collect();
         atoms.sort_unstable();
@@ -771,24 +977,26 @@ impl<'a> Lower<'a> {
                     _ => run.slots[i],
                 });
             }
-            let slot = self.join(run, i, &frame, &slots, faults);
+            let slot = self.join(run, i, &frame.conditions, &slots, frame.span, faults);
             run.set(i, slot);
         }
         Some(false)
     }
 
-    /// What the atom has after an if statement whose branches leave `slots`.
-    fn join(
+    /// What the atom has after an if statement at `span` with these conditions,
+    /// whose branches leave `slots`.
+    pub(super) fn join(
         &mut self,
         run: &mut Run<'a>,
         atom: usize,
-        frame: &Frame<'a>,
+        conditions: &[Option<ExprId>],
         slots: &[Slot],
+        span: SpanId,
         faults: &mut Faults<'_>,
     ) -> Slot {
         let delay = slots.iter().find_map(|s| s.delay);
         if slots.iter().any(|s| s.delay.is_some() && s.delay != delay) {
-            self.other_delay(run, atom, frame.span, faults);
+            self.other_delay(run, atom, span, faults);
         }
         let mut kept = false;
         let mut mixed = false;
@@ -807,10 +1015,10 @@ impl<'a> Lower<'a> {
             true if !self.is_stored(run, atom) => Held::Mixed,
             _ => {
                 let hold = kept.then(|| self.hold(run, atom));
-                let kind = select(&frame.conditions, slots, hold);
+                let kind = select(conditions, slots, hold);
                 kind.map_or(Held::Fault, |kind| {
                     let ty = self.types.of(run.atoms.list[atom].shape);
-                    Held::Value(self.entry(&mut run.entries, ty, kind, frame.span))
+                    Held::Value(self.entry(&mut run.entries, ty, kind, span))
                 })
             }
         };
@@ -859,7 +1067,9 @@ impl<'a> Lower<'a> {
         e: ExprId,
         faults: &mut Faults<'_>,
     ) -> Option<ExprId> {
-        self.check(e, None, false, faults);
+        if !run.has_loop || run.checked.insert(e) {
+            self.check(e, None, false, faults);
+        }
         self.value_of(run, e, faults)
     }
 
@@ -947,9 +1157,15 @@ impl<'a> Lower<'a> {
         let known = below.iter().all(|b| run.value(*b).is_some());
         let value = match x.ty {
             Known::Known(ty) if known => {
-                let kind = super::renamed(&x.kind, &|x| run.value(x).unwrap_or(x));
-                let kind = ExprKind::Design(kind);
-                Some(self.entry(&mut run.entries, ty, kind, x.span))
+                let mut kind = super::renamed(&x.kind, &|x| run.value(x).unwrap_or(x));
+                match run.has_loop {
+                    true => self.computed_entry(run, ty, kind, x.span),
+                    false => {
+                        let ty = self.fixed_slice(&mut kind, ty);
+                        let kind = ExprKind::Design(kind);
+                        Some(self.entry(&mut run.entries, ty, kind, x.span))
+                    }
+                }
             }
             _ => None,
         };
@@ -1040,7 +1256,8 @@ impl<'a> Lower<'a> {
                 true => value,
                 false => run.value(x).unwrap_or(x),
             });
-            let ty = *l.ty.known()?;
+            let mut kind = kind;
+            let ty = self.fixed_slice(&mut kind, *l.ty.known()?);
             value = self.entry(&mut run.entries, ty, ExprKind::Design(kind), l.span);
         }
         Some(value)
@@ -1219,6 +1436,20 @@ impl<'a> Lower<'a> {
             words: &self.out.exprs,
         };
         let pieces = self.pieces(target, &now, faults);
+        let mut ty = ty;
+        if let (Some(t), [p]) = (&mut ty, pieces.as_slice())
+            && p.path.is_empty()
+            && p.name.end.is_none()
+            && matches!(
+                &x.kind,
+                design::ExprKind::Slice {
+                    range: design::Bounds::Dynamic(_),
+                    ..
+                }
+            )
+        {
+            *t = self.types.of(p.name.view);
+        }
         for p in &pieces {
             if is_signal {
                 self.driven(&p.name, x.span, true, faults);
@@ -1262,14 +1493,14 @@ impl<'a> Lower<'a> {
     /// Look at a variable that is assigned.
     fn check_variable(&self, n: &Name, span: SpanId, faults: &mut Faults<'_>) {
         match n.end {
-            None | Some(End::Dynamic) => {}
-            Some(End::Outside) => {
+            None | Some(NameEnd::Dynamic) => {}
+            Some(NameEnd::Outside) => {
                 let message = "the target has an index outside the index range, which is an error \
                                when the assignment is executed (LRM 8.4)";
                 faults.add(Reason::Unknown, span, message);
             }
-            Some(End::Unclear) => later(faults, span, "a target of this form"),
-            Some(End::Unknown(u)) => faults.unknown(u, span),
+            Some(NameEnd::Unclear) => later(faults, span, "a target of this form"),
+            Some(NameEnd::Unknown(u)) => faults.unknown(u, span),
         }
         let kind = match n.of {
             Driven::Object(o) => &self.unit.objects[o.index()].kind,
@@ -1296,10 +1527,24 @@ impl<'a> Lower<'a> {
         if !self.step(run, atoms.len().saturating_sub(1), new.span, faults) {
             return false;
         }
+        if let Some(written) = &mut run.written {
+            written.add(n, &part, new.span);
+        }
+        // An index that is not static selects from one part, and each part that
+        // is assigned is known as such.
+        let is_apart = n.end.is_some() && atoms.len() > 1;
+        if is_apart || !atoms.clone().all(|i| run.atoms.list[i].is_assigned) {
+            later(
+                faults,
+                new.span,
+                "an assignment to a part that a loop selects in this way",
+            );
+            return true;
+        }
         // The names of the element that an index selects as the design runs.
         let rest = match n.end {
             None => Some(Vec::new()),
-            Some(End::Dynamic) => self.steps(run, n, new.span, faults),
+            Some(NameEnd::Dynamic) => self.steps(run, n, new.span, faults),
             Some(_) => None,
         };
         // The part of the value that is for this name, where it has to be taken
@@ -1445,6 +1690,12 @@ impl<'a> Lower<'a> {
                     range: r @ design::Bounds::Static(_),
                     ..
                 } => Step::Slice(*r),
+                design::ExprKind::Slice {
+                    range: design::Bounds::Dynamic(r),
+                    ..
+                } if let Some(r) = flow::fixed(r, |e| self.out.exprs.index(run.value(e)?)) => {
+                    Step::Slice(design::Bounds::Static(r))
+                }
                 design::ExprKind::Field { field, .. } => Step::Field(*field),
                 _ => {
                     later(faults, span, "a target of this form");

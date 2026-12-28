@@ -514,16 +514,24 @@ impl Eval<'_> {
                 alternatives,
             } => {
                 let s = self.expr(*selector)?;
-                if *matching && s.ints().contains(&logic(b'-')) {
+                // For BIT and arrays of it both kinds are the same.
+                let ty = self.w.exprs[selector.index()].ty;
+                let is_bit = ["bit", "bit_vector"].iter().any(|t| self.is_of(ty, t));
+                let matching = *matching && !is_bit;
+                let flat = |v: &V| match v {
+                    V::Int(i) => vec![*i],
+                    V::List(_) => v.ints(),
+                };
+                if matching && flat(&s).contains(&logic(b'-')) {
                     return None;
                 }
                 let is = |c: &Choice| match c {
                     Choice::Others => true,
                     Choice::Range(r) => values(r).contains(&s.int()),
-                    Choice::Value(v) if *matching => {
-                        let v = from_value(v).ints();
-                        assert_eq!(v.len(), s.list().len());
-                        let mut pairs = v.iter().zip(s.ints());
+                    Choice::Value(v) if matching => {
+                        let (v, s) = (flat(&from_value(v)), flat(&s));
+                        assert_eq!(v.len(), s.len());
+                        let mut pairs = v.iter().zip(s);
                         pairs.all(|(a, b)| table(&MATCH, *a, b) == logic(b'1'))
                     }
                     Choice::Value(v) => from_value(v) == s,
@@ -1490,8 +1498,8 @@ enum Gives {
 const SHAPES: &[(&str, Gives)] = {
     use Gives::{Items, Refused};
     use Reason::{
-        Activity, Attribute, Clock, Delay, Force, Postponed, Sensitivity, StateMix, StoredOff, Type, Unknown,
-        Unsettled, Wait,
+        Activity, Attribute, Clock, Delay, Force, Loop, Postponed, Sensitivity, StateMix, StoredOff, Type,
+        Unknown, Unsettled, Wait,
     };
     &[
         ("y <= a and c;", Items(1)),
@@ -1517,7 +1525,7 @@ const SHAPES: &[(&str, Gives)] = {
         ("y <= a when c = '1' else y;", Items(1)),
         ("(y, z) <= std_logic_vector'(a & z);", Refused(Unknown)),
         ("z(i) <= a;", Refused(Unknown)),
-        ("with c select y <= a when '1', y when others;", Refused(Unknown)),
+        ("with c select y <= a when '1', y when others;", Items(1)),
         ("y <= y;", Items(1)),
         ("y <= a when c = '1' else 'Z' when a = '0';", Refused(StoredOff)),
         ("y <= a when rising_edge(c) else c;", Refused(Clock)),
@@ -1587,8 +1595,24 @@ const SHAPES: &[(&str, Gives)] = {
             Refused(Wait)),
         ("process (all) variable x : std_logic; begin y <= x; x := a; end process;", Refused(Unsettled)),
         ("process (all) begin y <= f(a); end process;", Refused(Unknown)),
-        ("process (all) begin for j in z'range loop z(j) <= a; end loop; end process;",
-            Refused(Unknown)),
+        ("process (all) begin for j in 0 to 1 loop o.g(j) <= a; end loop; end process;", Items(2)),
+        ("process (all) begin y <= '0'; for j in v'range loop next when v(j) = '0'; y <= a; \
+             exit when c = '1'; end loop; end process;", Items(1)),
+        ("process (all) begin y <= '0'; for j in 0 to i loop y <= a; end loop; end process;",
+            Refused(Loop)),
+        ("process (all) begin y <= '0'; while c = '1' loop y <= a; end loop; end process;",
+            Refused(Loop)),
+        ("process (all) begin y <= a; loop null; end loop; end process;", Refused(Loop)),
+        ("process (all) begin case c is when '0' | 'L' => y <= a; when others => y <= '0'; end case; \
+             end process;", Items(1)),
+        ("process (all) begin case i is when 0 to 3 => y <= a; when others => null; end case; \
+             end process;", Items(1)),
+        ("process (all) begin case v(1 downto 0) is when \"01\" => y <= a; when others => y <= c; \
+             end case; end process;", Items(1)),
+        ("process (c) begin if rising_edge(c) then case v(1 downto 0) is when \"01\" => y <= a; \
+             when others => null; end case; end if; end process;", Items(1)),
+        ("with v(1 downto 0) select o.g <= \"00\" when \"01\", o.g when \"10\", unaffected when others;",
+            Items(1)),
         ("process begin y <= a; wait on a; end process;", Items(1)),
         ("process (a) begin y <= a and c; end process;", Refused(Sensitivity)),
         ("process (all) begin watched <= a; end process;", Refused(Activity)),
@@ -1712,7 +1736,7 @@ fn render(report: &WordReport) -> String {
 /// (WS-12, WS-14). `WORD_SEED` and `WORD_HIERARCHIES` run others.
 #[test]
 fn shapes_have_items_or_their_reason_in_every_place() {
-    let trees = number("WORD_HIERARCHIES", if cfg!(debug_assertions) { 40 } else { 120 });
+    let trees = number("WORD_HIERARCHIES", if cfg!(debug_assertions) { 60 } else { 120 });
     let seed = number("WORD_SEED", 0x5EED_0000_1076_0002);
     let inputs: Vec<u64> = (0..trees).collect();
     let results = pool::map(&inputs, |i| format!("tree {i}"), Reused::new, |r, k| {
@@ -1866,6 +1890,21 @@ fn a_process_statement_has_a_budget_of_steps() {
     assert_eq!(
         steps("if rising_edge(c) then x <= a; elsif falling_edge(c) then x <= b; end if;"),
         (1 + 3 + 3) + 7 + (6 + 4)
+    );
+    // The statement, the start of each iteration and the end, and what is
+    // executed in them.
+    assert_eq!(steps("for k in 0 to 2 loop x <= v(k); end loop;"), 1 + 4 + 3);
+    let nested = "for k in 0 to 2 loop for j in 0 to 1 loop x <= a; end loop; end loop;";
+    assert_eq!(steps(nested), 1 + 4 + 3 * (1 + 3 + 2));
+    // Each jump that may be taken takes two more for what it joins.
+    for jump in ["next", "exit"] {
+        let body = format!("x <= a; for k in 0 to 2 loop {jump} when v(k); x <= v(k); end loop;");
+        assert_eq!(steps(&body), 1 + (1 + 4 + 2 * 3) + 6);
+    }
+    // The choices too, and two values of one part.
+    assert_eq!(
+        steps("x <= a; case v is when \"0101\" | \"0111\" => x <= b; when others => null; end case;"),
+        1 + (1 + 3) + 2 + 2
     );
 }
 
@@ -2383,6 +2422,53 @@ fn latches_and_states_are_linear_and_need_no_stack() {
             assert_eq!(counts, Counts::from([("items", n + 5)]), "{:?}", report.diagnostics.last());
             let w = &report.units[0];
             assert_eq!((w.items.len(), w.states.len()), (4 * n + 6, 2 * n + 2));
+            w.exprs.len() + w.items.len() + dump::word(&report).len() / 40
+        };
+        let (a, b) = (count(n), count(4 * n));
+        assert!(a > 6 * n && b < 5 * a, "{a} entries and {b}");
+    };
+    let thread = std::thread::Builder::new().stack_size(2 << 20);
+    thread.spawn(run).unwrap().join().unwrap();
+}
+
+/// Many iterations of a loop, nested loops, many jumps out of one loop and long
+/// lists of alternatives give entries that grow with what is executed and not
+/// faster (WS-9, WS-15).
+#[test]
+fn loops_and_cases_are_linear_and_need_no_stack() {
+    let n = if cfg!(debug_assertions) { 150 } else { 2_000 };
+    let run = move || {
+        let count = |n: usize| {
+            let mut list = [(); 2].map(|()| String::new());
+            for k in 1..=n {
+                let _ = writeln!(list[0], "when {k} => y <= t({k});");
+                let _ = writeln!(list[1], "exit when i = {k}; x := x xor t({k});");
+            }
+            let [alternatives, jumps] = list;
+            let text = format!(
+                "entity top is port (a, b, c : in bit; i : in natural; t : in bit_vector(1 to {n})); \
+                 end entity;\narchitecture rtl of top is\nsignal y, z, q, p, o, m : bit; \
+                 signal u, s : bit_vector(1 to {n});\nbegin\n\
+                 process (all) begin\ncase i is\n{alternatives}when others => y <= b; end case;\n\
+                 end process;\n\
+                 process (all) variable x : bit; begin\nx := a;\nfor k in t'range loop\n\
+                 x := x xor t(k); u(k) <= x;\nend loop;\nz <= x;\nend process;\n\
+                 process (all) variable x : bit; begin\nx := a;\nfor k in 1 to {n} / 10 loop\n\
+                 for j in 1 to 10 loop\nnext when t(k + j - 1) = b; x := x xor t(k * j);\n\
+                 end loop;\nend loop;\nq <= x;\nend process;\n\
+                 process (all) variable x : bit; begin\nx := a;\nloop\n{jumps}exit;\nend loop;\n\
+                 p <= x;\nend process;\n\
+                 process (c) begin\nif rising_edge(c) then\nfor k in t'range loop\n\
+                 if t(k) = '1' then o <= a; s(k) <= b; exit; end if;\nend loop;\nend if;\nend process;\n\
+                 process (all) variable k : natural; begin\nk := 0;\nm <= a;\nwhile k < {n} loop\n\
+                 k := k + 1;\nif t(k) = '1' then m <= b; end if;\nend loop;\nend process;\n\
+                 end architecture;\n"
+            );
+            let report = words(&text);
+            let counts = check_report(&report);
+            assert_eq!(counts, Counts::from([("items", 6)]), "{:?}", report.diagnostics.last());
+            let w = &report.units[0];
+            assert_eq!(w.items.len(), 2 * n + 6);
             w.exprs.len() + w.items.len() + dump::word(&report).len() / 40
         };
         let (a, b) = (count(n), count(4 * n));

@@ -67,6 +67,11 @@ enum Leaf {
 }
 
 impl<'a> Lower<'a> {
+    /// The type BOOLEAN, if the unit has it.
+    pub(super) fn boolean(&self) -> Option<TypeId> {
+        *self.boolean.get_or_init(|| boolean(self.unit))
+    }
+
     /// What the outcome leaves in the atom `i`.
     pub(super) fn left(&mut self, run: &mut Run<'a>, o: &Outcome, i: usize) -> ExprId {
         match o.slots[i].held {
@@ -141,7 +146,7 @@ impl<'a> Lower<'a> {
             Kept::Paths => self.tail(run, &tree, &kept, x, (x, 0), hold)?,
             all => {
                 let span = run.atoms.list[i].span;
-                let Some(boolean) = *self.boolean.get_or_init(|| boolean(self.unit)) else {
+                let Some(boolean) = self.boolean() else {
                     let what = "a latch in a design unit without the type BOOLEAN";
                     later(faults, span, what);
                     return None;
@@ -698,8 +703,19 @@ impl<'a> Lower<'a> {
         facts.get(&c).copied().or_else(|| self.decided(run, c))
     }
 
-    /// The value of a comparison of two scalar literals, or of `not` one.
+    /// The value of a comparison of two scalar literals, or whether a literal
+    /// has one of the choices of an alternative.
     fn folded(&self, kind: &ExprKind) -> Option<bool> {
+        if let ExprKind::Case {
+            matching,
+            selector,
+            alternatives,
+        } = kind
+        {
+            let v = self.constant(*selector)?;
+            let x = self.alternative(*matching, *selector, v, alternatives)?;
+            return Some(*self.constant(x)? != Value::Integer(0));
+        }
         let ExprKind::Design(design::ExprKind::Call(c)) = kind else {
             return None;
         };
@@ -773,7 +789,7 @@ impl<'a> Lower<'a> {
                     given |= initial.given;
                     Some(initial.value)
                 }
-                kind => self.computed(kind, self.out.exprs[x.index()].ty, &values),
+                kind => self.computed(kind, self.out.exprs[x.index()].ty, &|x| values.get(x)),
             };
             // A value that no chosen one needs can be missing.
             if let Some(v) = value {
@@ -788,13 +804,42 @@ impl<'a> Lower<'a> {
     }
 
     /// The value of an operation, where those of its operands are `values`.
-    fn computed(
+    fn computed<'v>(
         &self,
         kind: &ExprKind,
         ty: TypeId,
-        values: &FastMap<ExprId, Value>,
+        of: &dyn Fn(&ExprId) -> Option<&'v Value>,
     ) -> Option<Value> {
-        let of = |x: &ExprId| values.get(x);
+        let kind = match kind {
+            ExprKind::Design(kind) => kind,
+            ExprKind::Select { arms, otherwise } => {
+                for a in arms {
+                    if *of(&a.condition)? != Value::Integer(0) {
+                        return of(&a.value).cloned();
+                    }
+                }
+                return of(otherwise).cloned();
+            }
+            ExprKind::Case {
+                matching,
+                selector,
+                alternatives,
+            } => {
+                let v = of(selector)?;
+                return of(&self.alternative(*matching, *selector, v, alternatives)?).cloned();
+            }
+            _ => return None,
+        };
+        self.computed_design(kind, ty, of)
+    }
+
+    /// The same for an operation of the design.
+    pub(super) fn computed_design<'v>(
+        &self,
+        kind: &design::ExprKind,
+        ty: TypeId,
+        of: &dyn Fn(&ExprId) -> Option<&'v Value>,
+    ) -> Option<Value> {
         let shaped = |v: &Value| {
             if let Value::Real(_) = v {
                 return None;
@@ -810,18 +855,6 @@ impl<'a> Lower<'a> {
         let constant = |kind: &ObjectKind, init: &Option<Init>| match (kind, init) {
             (ObjectKind::Constant, Some(Init::Value(Known::Known(v)))) => Some(v.clone()),
             _ => None,
-        };
-        let kind = match kind {
-            ExprKind::Design(kind) => kind,
-            ExprKind::Select { arms, otherwise } => {
-                for a in arms {
-                    if *of(&a.condition)? != Value::Integer(0) {
-                        return of(&a.value).cloned();
-                    }
-                }
-                return of(otherwise).cloned();
-            }
-            _ => return None,
         };
         let part = |prefix: &ExprId, s: Selector| {
             let whole = self.out.exprs[prefix.index()].ty.into();
@@ -851,7 +884,7 @@ impl<'a> Lower<'a> {
                 };
                 part(prefix, Selector::Index(vec![*i]))
             }
-            design::ExprKind::Aggregate(list) => self.gathered(list, ty, values),
+            design::ExprKind::Aggregate(list) => self.gathered(list, ty, of),
             design::ExprKind::Call(c) => {
                 let list: Option<Vec<ExprId>> = c.arguments.iter().copied().collect();
                 match (&c.callee, list?.as_slice()) {
@@ -895,11 +928,11 @@ impl<'a> Lower<'a> {
     }
 
     /// The value of an aggregate for a record or an array of one dimension.
-    fn gathered(
+    fn gathered<'v>(
         &self,
         list: &[design::Association],
         ty: TypeId,
-        values: &FastMap<ExprId, Value>,
+        of: &dyn Fn(&ExprId) -> Option<&'v Value>,
     ) -> Option<Value> {
         let mut parts: Vec<Value> = Vec::with_capacity(list.len());
         let element = match &self.types.get(ty).kind {
@@ -907,7 +940,7 @@ impl<'a> Lower<'a> {
                 for f in 0..fields.len() as u32 {
                     let is = |c: &Choice| matches!(c, Choice::Field(g) if *g == f);
                     let found = list.iter().find(|a| a.choices.iter().any(is))?;
-                    parts.push(values.get(&found.value)?.clone());
+                    parts.push(of(&found.value)?.clone());
                 }
                 return Some(Value::Record(parts));
             }
@@ -918,7 +951,7 @@ impl<'a> Lower<'a> {
         let mut next = 0;
         for a in list {
             // Those that a read of a variable makes stand from left to right.
-            let v = values.get(&a.value)?;
+            let v = of(&a.value)?;
             let start = match (a.choices.as_slice(), v) {
                 ([Choice::Value(Value::Integer(i))], _) => {
                     parts.push(v.clone());
