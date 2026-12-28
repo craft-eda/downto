@@ -107,10 +107,15 @@ impl Engine<'_> {
                 _ => {}
             },
             DeclData::Alias {
-                subtype, target, ..
+                subtype,
+                target,
+                signature,
             } => {
                 if let Some(s) = subtype {
                     self.subtype(*s);
+                }
+                if let Some(s) = signature {
+                    self.signature_attributes(s);
                 }
                 if let DeclTy::Alias(AliasTy::Object(_)) = t {
                     self.check(*target, &Want::Unknown);
@@ -129,18 +134,26 @@ impl Engine<'_> {
             | DeclData::Package {
                 generic_map,
                 uninstantiated,
-            } => match (uninstantiated, self.instantiated(d)) {
-                // An instantiation (LRM 4.4, 4.9).
-                (Some(u), true) => {
-                    let map = generic_map.clone().unwrap_or_default();
-                    self.instantiation(super::generic::Site::Decl(d), *u, &map);
+            } => {
+                if let DeclData::Subprogram {
+                    signature: Some(s), ..
+                } = data
+                {
+                    self.signature_attributes(s);
                 }
-                _ => {
-                    if let Some(map) = generic_map {
-                        self.defer_map(map);
+                match (uninstantiated, self.instantiated(d)) {
+                    // An instantiation (LRM 4.4, 4.9).
+                    (Some(u), true) => {
+                        let map = generic_map.clone().unwrap_or_default();
+                        self.instantiation(super::generic::Site::Decl(d), *u, &map);
+                    }
+                    _ => {
+                        if let Some(map) = generic_map {
+                            self.defer_map(map);
+                        }
                     }
                 }
-            },
+            }
             DeclData::InterfaceSubprogram { default, .. } => {
                 if let Some(e) = default {
                     self.interface_default(d, *e);

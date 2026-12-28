@@ -158,14 +158,13 @@ pub(super) struct Callees {
     stmts: Vec<std::ops::Range<usize>>,
     /// The value of each parameter of a composite type that has one.
     values: FastMap<ObjectId, Value>,
-    /// The attributes FOREIGN by the arena that specifies them.
+    /// The specifications of the attribute FOREIGN in each arena by the
+    /// subprogram they decorate.
     foreign: FastMap<Arena, Rc<Specs>>,
     pub returns: Returns,
 }
 
-/// The specifications of the attribute FOREIGN in a region by the name they
-/// give, none for `all` and `others`, each with the position of the name.
-type Specs = FastMap<(Arc<[RegionSeg]>, Option<Name>), Vec<(DeclId, u32)>>;
+type Specs = FastMap<DeclKey, DeclId>;
 
 /// Why something of an uninstantiated package is not lowered.
 pub(super) const UNINSTANTIATED: &str = "is of an uninstantiated package, which is not lowered";
@@ -349,12 +348,24 @@ impl<'a> Build<'a> {
         };
         match s {
             Some(s) => {
-                let mut t = ty::decl_type(self.db, self.project, &k.uninstantiated());
+                let mut t = self.written_type(&k.uninstantiated());
                 s.decl_ty(&mut t);
                 t
             }
-            None => ty::decl_type(self.db, self.project, k),
+            None => self.written_type(k),
         }
+    }
+
+    /// The type of the declaration `k`, that of a loop or generate parameter
+    /// too that only the expressions of its range tell.
+    fn written_type(&self, k: &DeclKey) -> DeclTy {
+        let t = ty::decl_type(self.db, self.project, k);
+        if let DeclTy::Untyped(ty::Untyped::Expression) = t
+            && let Some(p) = crate::infer::parameter_type(self.db, self.project, k)
+        {
+            return DeclTy::Object(Subtype::of(p));
+        }
+        t
     }
 
     /// The block, process or callee around what is being lowered that
@@ -850,136 +861,37 @@ impl<'a> Build<'a> {
     /// declarative part specifies that declares it (LRM 7.2, 20.1).
     fn foreign(&mut self, k: &DeclKey) -> R<Option<Arc<str>>> {
         let own = k.uninstantiated();
-        let source = self.source(own.arena);
-        let specs = self.foreign_specs(own.arena);
-        let of = |name: Option<&Name>| {
-            let key = (own.region.clone(), name.cloned());
-            specs.get(&key).into_iter().flatten().copied()
+        let Some(&d) = self.foreign_specs(own.arena).get(&own) else {
+            return Ok(None);
         };
-        let mut found: Vec<(DeclId, u32)> = of(Some(&own.name)).chain(of(None)).collect();
-        found.sort_unstable();
-        for (d, i) in found {
-            self.db.note_steps("design foreign", 1);
-            let decl = source.tree().decl(d);
-            let (
-                DeclKind::AttributeSpec {
-                    class: Some(class), ..
-                },
-                Some(DeclData::AttributeSpec { signatures, value }),
-            ) = (&decl.kind, source.data().get(d.0 as usize))
-            else {
-                continue;
-            };
-            let Some(DeclKind::Subprogram { function, .. }) = ty::decl_kind(self.db, &own) else {
-                continue;
-            };
-            let of_class = match class {
-                hir::EntityClass::Function => function,
-                hir::EntityClass::Procedure => !function,
-                _ => false,
-            };
-            if !of_class {
-                continue;
-            }
-            if let Some(Some(s)) = signatures.get(i as usize)
-                && !self.has_signature(&own, s)?
-            {
-                continue;
-            }
-            let value = *value;
-            let v = self.evaluate(k, |ev| ev.expr_in(value, None))?;
-            let text = match v {
-                Some(Ok(v)) => v.array().map(|a| {
-                    let one = |v: eval::Value| v.int().and_then(|i| u8::try_from(i).ok());
-                    let text: String = a.data.iter().filter_map(one).map(char::from).collect();
-                    Arc::from(text)
-                }),
-                _ => None,
-            };
-            // A value that is not known is that of an error.
-            return Ok(Some(text.unwrap_or_else(|| Arc::from(""))));
-        }
-        Ok(None)
+        self.db.note_steps("design foreign", 1);
+        let source = self.source(own.arena);
+        let Some(DeclData::AttributeSpec { value, .. }) = source.data().get(d.0 as usize) else {
+            return broken("the attribute FOREIGN is specified by another declaration");
+        };
+        let value = *value;
+        let v = self.evaluate(k, |ev| ev.expr_in(value, None))?;
+        let text = match v {
+            Some(Ok(v)) => v.array().map(|a| {
+                let one = |v: eval::Value| v.int().and_then(|i| u8::try_from(i).ok());
+                let text: String = a.data.iter().filter_map(one).map(char::from).collect();
+                Arc::from(text)
+            }),
+            _ => None,
+        };
+        // A value that is not known is that of an error.
+        Ok(Some(text.unwrap_or_else(|| Arc::from(""))))
     }
 
     /// The specifications of the attribute FOREIGN of package STANDARD in the
-    /// declarative parts of `arena`.
+    /// declarative parts of `arena`, as typing applies them.
     fn foreign_specs(&mut self, arena: Arena) -> Rc<Specs> {
-        if let Some(s) = self.subprograms.foreign.get(&arena) {
-            return s.clone();
-        }
-        let source = self.source(arena);
-        let mut specs = Specs::default();
-        let mut standard: FastMap<hir::RegionId, bool> = FastMap::default();
-        for (i, d) in source.tree().decls.iter().enumerate() {
-            let id = DeclId(i as u32);
-            let (DeclKind::AttributeSpec { entities, .. }, Some(k)) =
-                (&d.kind, source.table.key(id))
-            else {
-                continue;
-            };
-            if k.name.as_str() != "foreign" {
-                continue;
-            }
-            let region = source.tree().region_of_decl(id);
-            let known = standard.get(&region).copied();
-            let known = known.unwrap_or_else(|| self.is_standard_foreign(arena, region));
-            standard.insert(region, known);
-            if !known {
-                continue;
-            }
-            let mut add = |name: Option<Name>, i: usize| {
-                let key = (k.region.clone(), name);
-                specs.entry(key).or_default().push((id, i as u32));
-            };
-            match entities {
-                hir::Entities::All | hir::Entities::Others => add(None, usize::MAX),
-                hir::Entities::List(list) => {
-                    for (i, (name, _)) in list.iter().enumerate() {
-                        if let Some(name) = name {
-                            add(Some(name.clone()), i);
-                        }
-                    }
-                }
-            }
-        }
-        let specs = Rc::new(specs);
-        self.subprograms.foreign.insert(arena, specs.clone());
-        specs
-    }
-
-    /// Whether FOREIGN names the attribute of package STANDARD there.
-    fn is_standard_foreign(&self, arena: Arena, region: hir::RegionId) -> bool {
-        let scope = resolve::ScopeId { arena, region };
-        let name = Name::new("foreign");
-        let seen =
-            resolve::resolve_name_query(self.db, self.project, scope, resolve::Pos::END, name);
-        seen.candidates().iter().any(
-            |d| matches!(d, resolve::Def::Decl(k) if self.library_of(k) == Some("std.standard")),
-        )
-    }
-
-    /// Whether the subprogram `k` has the parameter and result types of the
-    /// signature `s` (LRM 4.5.3).
-    fn has_signature(&mut self, k: &DeclKey, s: &hir::Signature) -> R<bool> {
-        let DeclTy::Subprogram(p) = self.decl_type(k) else {
-            return Ok(false);
-        };
-        let own = p.signature();
         let (db, project) = (self.db, self.project);
-        let written: Vec<Hir> = s.params.iter().chain(&s.result).copied().collect();
-        let types = self.evaluate(k, |ev| {
-            let base = |x: &Hir| match ty::decl_type(db, project, &ev.seen_decl(*x)?) {
-                DeclTy::Type(t) => Some(t.ty),
-                DeclTy::Subtype(s) | DeclTy::Alias(AliasTy::Type { subtype: s, .. }) => {
-                    Some(s.base)
-                }
-                _ => None,
-            };
-            written.iter().map(base).collect::<Option<Vec<Ty>>>()
-        })?;
-        let expected: Vec<Ty> = own.params.into_iter().chain(own.result).collect();
-        Ok(types.flatten() == Some(expected))
+        let specs = self.subprograms.foreign.entry(arena).or_insert_with(|| {
+            let found = crate::infer::foreign_specs(db, project, arena);
+            Rc::new(found.into_iter().collect())
+        });
+        specs.clone()
     }
 
     /// Lower the parameters, declarations and statements of a callee

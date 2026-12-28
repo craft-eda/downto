@@ -49,7 +49,7 @@ pub use generic::{
     interface_map_mismatch, interface_package, is_uninstantiated_subprogram, mapped_type,
     same_package, type_actual,
 };
-pub(crate) use generic::{Subst, seen_overload};
+pub(crate) use generic::{Subst, mapped_actual, seen_overload};
 pub use hiding::{Entry, Hidden, Overloads, hide_by_profile, hide_by_profile_query, overloads_at};
 pub(crate) use implicit::with_universal;
 pub use implicit::{implicit_ops, implicit_ops_query, implicit_type, op_profile};

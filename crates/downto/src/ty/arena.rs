@@ -482,16 +482,24 @@ impl<'a> Typer<'a> {
     }
     /// The base types a signature's type marks denote.
     pub(super) fn signature_of(&mut self, sig: &hir::Signature) -> Option<Signature> {
-        let params = sig
-            .params
-            .iter()
-            .map(|&p| self.mark(p).ok().map(|s| s.base))
-            .collect::<Option<Vec<_>>>()?;
-        let result = match sig.result {
-            Some(r) => Some(self.mark(r).ok()?.base),
-            None => None,
+        self.signature_bases(sig).ok()
+    }
+
+    fn signature_bases(&mut self, sig: &hir::Signature) -> Result<Signature, Untyped> {
+        let mut mark = |e| match self.expr(e) {
+            // A prefix of another attribute only (LRM 16.2.2), which typing
+            // reports.
+            Expr::Attribute {
+                designator: Some(n),
+                ..
+            } if n.as_str() == "base" => Err(Untyped::Expression),
+            _ => self.mark(e).map(|s| s.base),
         };
-        Some(Signature { params, result })
+        let params = sig.params.iter().map(|&p| mark(p));
+        Ok(Signature {
+            params: params.collect::<Result<_, _>>()?,
+            result: sig.result.map(mark).transpose()?,
+        })
     }
 
     fn tree(&self) -> &ItemTree {
@@ -1115,11 +1123,25 @@ impl<'a> Typer<'a> {
             } => match n.as_str() {
                 "high" | "low" | "left" | "right" => {
                     let s = self.prefix_subtype(prefix)?;
-                    match self.def_of(&s.base) {
+                    let mut def = self.def_of(&s.base);
+                    // The attribute of an access value is that of the object
+                    // it designates (LRM 8.1, 16.2.3), which is an array.
+                    let mut dereferenced = false;
+                    if let Some(TypeDef {
+                        kind: TypeKind::Access { designated },
+                        ..
+                    }) = &def
+                    {
+                        let designated = designated.base.clone();
+                        def = self.def_of(&designated);
+                        dereferenced = true;
+                    }
+                    match def {
                         Some(TypeDef {
                             kind: TypeKind::Array { indices, .. },
                             ..
                         }) => indices.first()?.subtype.clone().map(|s| vec![s.base]),
+                        _ if dereferenced => None,
                         _ => Some(vec![s.base]),
                     }
                 }
@@ -1746,13 +1768,18 @@ impl<'a> Typer<'a> {
             // constraints the subtype gives (LRM 16.2.3).
             "element" if is_type => super::element::element_subtype(&s, &mut |k| self.of_key(k))
                 .ok_or(Untyped::Expression),
-            "element" => match self.def_of(&s.base) {
-                Some(TypeDef {
-                    kind: TypeKind::Array { element, .. },
-                    ..
-                }) => Ok(attribute(element)),
-                _ => Err(Untyped::Expression),
-            },
+            "element" => {
+                // Of an access value, that of the array it designates (LRM
+                // 8.1).
+                let array = match self.def_of(&s.base).map(|d| d.kind) {
+                    Some(TypeKind::Access { designated }) => designated.base,
+                    _ => s.base,
+                };
+                match self.def_of(&array).map(|d| d.kind) {
+                    Some(TypeKind::Array { element, .. }) => Ok(attribute(element)),
+                    _ => Err(Untyped::Expression),
+                }
+            }
             _ => Err(Untyped::Expression),
         }
     }
@@ -3004,21 +3031,10 @@ impl<'a> Typer<'a> {
             Some(Res::Overloaded(ds)) => ds.to_vec(),
             _ => return DeclTy::Untyped(Untyped::Unresolved),
         };
-        let mut params = Vec::new();
-        for &p in &sig.params {
-            match self.mark(p) {
-                Ok(s) => params.push(s.base),
-                Err(u) => return DeclTy::Untyped(u),
-            }
-        }
-        let result = match sig.result {
-            Some(r) => match self.mark(r) {
-                Ok(s) => Some(s.base),
-                Err(u) => return DeclTy::Untyped(u),
-            },
-            None => None,
+        let wanted = match self.signature_bases(sig) {
+            Ok(s) => s,
+            Err(u) => return DeclTy::Untyped(u),
         };
-        let wanted = Signature { params, result };
         let name = self.tree().decl(d).target.as_ref().and_then(|t| {
             t.path.as_ref().and_then(|p| match p.last() {
                 Some(hir::Seg::Name(n)) => Some(n.clone()),
