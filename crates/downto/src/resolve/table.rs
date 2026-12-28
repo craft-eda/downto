@@ -2,7 +2,7 @@
 //! position, and the stable key of every declaration.
 use super::data::{Items, items, stub};
 use super::{Arena, DeclKey, Homograph, Pos};
-use crate::base::{FastMap, FastSet, Name};
+use crate::base::{FastMap, Name};
 use crate::db::{Db, SourceFile};
 use crate::hir::{
     BodyId, BodyKey, DeclId, DeclKind, Entities, EntryKind, ItemTree, ListKind, Mark, Owner,
@@ -133,9 +133,6 @@ pub struct Table {
     /// and by entity designator, or `None` for `others` and `all`: the
     /// earliest position among them (LRM 7.2).
     pub attribute_specs: FastMap<(RegionId, Name, Option<Name>), Pos>,
-    /// Per designator: the subprogram bodies that declare it, in
-    /// declaration order.
-    pub bodies: FastMap<Name, Vec<DeclId>>,
 }
 
 impl Table {
@@ -390,13 +387,6 @@ pub fn table_query(
     }
     let mut t = build(arena, &items, stub_kind, unit_name, standard, context_items);
     t.attribute_specs = attribute_specs(items.tree(), &t.at);
-    for (d, s) in &t.shapes {
-        if s.body
-            && let Some(k) = t.keys.get(d.0 as usize).and_then(Option::as_ref)
-        {
-            t.bodies.entry(k.name.clone()).or_default().push(*d);
-        }
-    }
     if key.is_some() {
         t.context_end = Pos::START;
     }
@@ -463,7 +453,6 @@ fn build(
         region_paths: Vec::new(),
         homographs: FastMap::with_capacity_and_hasher(n_decls, Default::default()),
         attribute_specs: FastMap::default(),
-        bodies: FastMap::default(),
         context_end: Pos::START,
     };
     // Lookup regions: interface lists belong to their owner, transitively.
@@ -678,22 +667,26 @@ fn build(
     // another homograph of it.
     // Specifications by the region standing for their path.
     let spec_at = |d: DeclId| canon[home[d.0 as usize].0 as usize];
-    type Spec<'s> = (RegionId, &'s Name, bool, &'s [Option<Name>]);
-    let specs: FastSet<Spec> = t
-        .shapes
-        .iter()
-        .filter(|(_, s)| !s.body)
-        .filter_map(|(d, s)| {
-            let k = t.keys[d.0 as usize].as_ref()?;
-            Some((spec_at(*d), &k.name, s.function, s.params.as_slice()))
-        })
-        .collect();
+    // Each completes one, and only one with its type marks: any other body is
+    // a subprogram of its own.
+    type Spec<'s> = (RegionId, &'s Name, &'s str, &'s [Option<Name>]);
+    let mut specs: FastMap<Spec, usize> = FastMap::default();
+    for (d, s) in t.shapes.iter().filter(|(_, s)| !s.body) {
+        if let Some(k) = t.keys[d.0 as usize].as_ref() {
+            let spec = (spec_at(*d), &k.name, &*k.which.profile, s.params.as_slice());
+            *specs.entry(spec).or_default() += 1;
+        }
+    }
     let mut completing: Vec<(RegionId, Name)> = Vec::new();
     for (d, s) in &t.shapes {
         let Some(k) = t.keys[d.0 as usize].as_ref() else {
             continue;
         };
-        if s.body && specs.contains(&(spec_at(*d), &k.name, s.function, s.params.as_slice())) {
+        let spec = (spec_at(*d), &k.name, &*k.which.profile, s.params.as_slice());
+        if s.body
+            && let Some(open @ 1..) = specs.get_mut(&spec)
+        {
+            *open -= 1;
             completing.push((spec_at(*d), k.name.clone()));
         }
     }

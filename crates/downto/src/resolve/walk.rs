@@ -7,9 +7,9 @@ use super::scope::{
 use super::table::{ItemDef, Table, join, overloadable, table};
 use super::through::seen_with;
 use super::visible::{
-    Denoted, Selected, Visible, alias_target, base_declaration, component_of, container_of,
-    decl_kind, decl_of, denoted_component, item_def, may_be_one, needs_signature, resolve_name,
-    resolve_overloads, resolve_path, select, what,
+    Denoted, FEW, Selected, Visible, alias_target, alike, base_declaration, component_of,
+    container_of, decl_kind, decl_of, denoted_component, item_def, mark_bases, may_be_one,
+    needs_signature, resolve_name, resolve_overloads, resolve_path, select, what,
 };
 use super::{Arena, Def, Defer, Issue, NameUse, Pos, Res, Resolved, ScopeId, Site, code};
 use crate::base::{FastMap, FastSet, Name};
@@ -602,6 +602,8 @@ impl<'a> Walker<'a> {
             }
         }
         let mut used: FastSet<DeclId> = FastSet::default();
+        // The base types of each body that is one of many of its designator.
+        let mut bases = FastMap::default();
         for e in &st.region(spec_region).entries {
             let EntryKind::Decl(s) = e.kind else { continue };
             if arena == self.arena && self.duplicated.contains(&s) {
@@ -637,6 +639,23 @@ impl<'a> Walker<'a> {
                         .filter(kind)
                         .filter(|&b| shape(tree, b) == wanted)
                         .collect();
+                    let (db, project) = (self.db, self.project);
+                    let ours = (same_shape.len() > FEW)
+                        .then(|| mark_bases(db, project, arena, s))
+                        .flatten();
+                    let same_shape: Vec<DeclId> = same_shape
+                        .into_iter()
+                        .filter(|&b| {
+                            let theirs = ours.as_ref().and_then(|_| {
+                                let of = || mark_bases(db, project, self.arena, b);
+                                bases.entry(b).or_insert_with(of).as_ref()
+                            });
+                            match (&ours, theirs) {
+                                (Some(x), Some(y)) => x == y,
+                                _ => alike(db, project, &self.key(b), &spec_key),
+                            }
+                        })
+                        .collect();
                     // Prefer a body that conforms: of two specifications
                     // with one shape, each takes its own body.
                     let free: Vec<DeclId> = same_shape
@@ -647,7 +666,7 @@ impl<'a> Walker<'a> {
                     let body = free
                         .iter()
                         .copied()
-                        .find(|&b| self.conforming(b, &spec_key))
+                        .find(|&b| conforming(self.db, &self.key(b), &spec_key))
                         .or_else(|| free.first().copied())
                         .or_else(|| {
                             // A body whose marks are spelled differently but
@@ -657,14 +676,17 @@ impl<'a> Walker<'a> {
                             if !same_shape.is_empty() {
                                 return None;
                             }
-                            let ours = self.mark_bases(arena, s)?;
+                            let ours = mark_bases(self.db, self.project, arena, s)?;
                             bodies
                                 .iter()
                                 .copied()
                                 .filter(named)
                                 .filter(kind)
                                 .filter(|b| !used.contains(b))
-                                .find(|&b| self.mark_bases(self.arena, b).as_ref() == Some(&ours))
+                                .find(|&b| {
+                                    mark_bases(self.db, self.project, self.arena, b).as_ref()
+                                        == Some(&ours)
+                                })
                         });
                     match body {
                         // Already the body of an earlier specification of
@@ -1003,48 +1025,6 @@ impl<'a> Walker<'a> {
             DeclData::Object { subtype, .. } => same(m, *subtype, p),
             _ => true,
         }) && (g.result.zip(*result)).is_none_or(|(m, r)| same(m, r, s))
-    }
-
-    /// Whether a completion `b` of this arena conforms to `spec`.
-    fn conforming(&self, b: DeclId, spec: &super::DeclKey) -> bool {
-        let key = self.key(b);
-        let (ours, theirs) = (spec_tokens(self.db, &key), spec_tokens(self.db, spec));
-        match (&ours, &theirs) {
-            (Some(a), Some(b)) => same_but_pure(a, b),
-            _ => ours == theirs,
-        }
-    }
-
-    /// The base types the parameter and result type marks of subprogram
-    /// `d` of `arena` denote, following subtypes; None when one does not
-    /// resolve.
-    fn mark_bases(&self, arena: Arena, d: DeclId) -> Option<Vec<Def>> {
-        let it = items(self.db, arena);
-        let tree = it.tree();
-        let t = table(self.db, arena);
-        let base = |m: &Option<crate::hir::Mark>, at: DeclId| -> Option<Def> {
-            let path: Vec<Name> = m
-                .as_ref()?
-                .path
-                .as_ref()?
-                .iter()
-                .map(|s| match s {
-                    crate::hir::Seg::Name(n) => Some(n.clone()),
-                    crate::hir::Seg::All => None,
-                })
-                .collect::<Option<_>>()?;
-            let (region, pos) = t.at.get(at.0 as usize).copied()?;
-            let def = resolve_path(self.db, self.project, Frame::new(arena, region, pos), &path)?;
-            Some(super::visible::base_of(self.db, self.project, def))
-        };
-        let mut out = Vec::new();
-        for p in tree.parameters(d) {
-            out.push(base(&tree.decl(p).mark, p)?);
-        }
-        if tree.decl(d).mark.is_some() {
-            out.push(base(&tree.decl(d).mark, d)?);
-        }
-        Some(out)
     }
 
     /// Report a completion `b` of this arena that does not conform to the
@@ -4013,6 +3993,16 @@ fn same_but_pure(a: &[String], b: &[String]) -> bool {
             .collect::<Vec<_>>()
     };
     a == b || plain(a) == plain(b)
+}
+
+/// Whether the specification of the subprogram `body` conforms to `spec`
+/// (LRM 4.10), apart from the reserved word `pure`.
+pub(super) fn conforming(db: &dyn Db, body: &super::DeclKey, spec: &super::DeclKey) -> bool {
+    let (ours, theirs) = (spec_tokens(db, body), spec_tokens(db, spec));
+    match (&ours, &theirs) {
+        (Some(a), Some(b)) => same_but_pure(a, b),
+        _ => ours == theirs,
+    }
 }
 
 /// The specification tokens the HIR records for a declaration.

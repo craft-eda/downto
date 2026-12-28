@@ -20,7 +20,6 @@
 //! The rules that read the summaries run per body in a query of their own,
 //! after the body is typed, so that typing a body never waits on the
 //! summaries of the procedures it calls.
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::code;
@@ -29,8 +28,8 @@ use super::stmt::{self, Denotes, ObjClass, Origin};
 use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{self, BodyId, BodyKey, DeclKind, Expr, ExprId, Purity, StmtKind, SubprogramForm};
-use crate::index::{Expect, FileAstId, UnitKind, UnitLookup, UnitSource};
-use crate::resolve::{Arena, DeclKey, Def, RegionSeg, Res};
+use crate::index::{FileAstId, UnitSource};
+use crate::resolve::{Arena, DeclKey, Def, Res};
 use crate::ty::Overload;
 
 /// What a procedure body references that a pure function, as a parent of
@@ -100,86 +99,15 @@ pub fn procedure_body_query(db: &dyn Db, project: Project, key: DeclKey) -> Opti
         let generic = uninstantiated_procedure(db, project, &key)?;
         return procedure_body_query(db, project, generic);
     }
-    let mut arenas = vec![key.arena];
-    if form == SubprogramForm::Declaration
-        && let Arena::Unit(u) = key.arena
-        && let Some(id) = crate::resolve::unit_id(db, u)
-        && id.kind == UnitKind::Package
-        && let UnitLookup::Found(_, body) = crate::index::lookup_unit(
-            db,
-            project,
-            id.library.clone(),
-            Expect::PackageBody,
-            id.primary.clone(),
-            None,
-        )
-    {
-        arenas.push(Arena::Unit(body));
-    }
-    let wanted = (
-        key.region.clone(),
-        key.name.clone(),
-        key.which.profile.clone(),
-    );
-    arenas.into_iter().find_map(|arena| {
-        let (file, ast, k) = super::split(arena);
-        procedure_bodies_query(db, file, ast, k)
-            .get(&wanted)
-            .copied()
-    })
+    // A method, whose body is in another region than its declaration, has none
+    // here.
+    crate::resolve::subprogram_body(db, project, &key)
+        .filter(|(body, _)| body.region == key.region)
+        .map(|(_, body)| body)
 }
 
 fn body_cycle(_db: &dyn Db, _id: salsa::Id, _project: Project, _key: DeclKey) -> Option<BodyId> {
     None
-}
-
-/// Where a procedure body is found: its region, designator and profile.
-type BodyAt = (Arc<[RegionSeg]>, Name, Arc<str>);
-
-/// The procedure bodies declared in an arena, by region, designator and
-/// profile, so that a declaration finds its body with one lookup. A body
-/// that completes a specification shares its region, designator and
-/// profile.
-#[salsa::tracked(returns(clone))]
-pub fn procedure_bodies_query(
-    db: &dyn Db,
-    file: SourceFile,
-    unit_ast: FileAstId,
-    key: Option<BodyKey>,
-) -> Arc<HashMap<BodyAt, BodyId>> {
-    let arena = super::join(file, unit_ast, key);
-    let tree = stmt::arena_tree(db, arena);
-    let table = crate::resolve::table_query(db, file, unit_ast, key);
-    let mut out = HashMap::new();
-    for (i, decl) in tree.decls.iter().enumerate() {
-        let d = hir::DeclId(i as u32);
-        let (
-            DeclKind::Subprogram {
-                function: false,
-                form: SubprogramForm::Body,
-                ..
-            },
-            hir::Src::Ast(ast),
-        ) = (&decl.kind, &decl.src)
-        else {
-            continue;
-        };
-        let Some(found) = table.key(d) else {
-            continue;
-        };
-        let id = BodyId::Subprogram(arena.unit(), *ast);
-        let scope = hir::body_scope(db, id);
-        let parent = scope.parent.map_or(Arena::Unit(id.unit()), Arena::Body);
-        if parent == arena && scope.decl == Some(d) {
-            out.entry((
-                found.region.clone(),
-                found.name.clone(),
-                found.which.profile.clone(),
-            ))
-            .or_insert(id);
-        }
-    }
-    Arc::new(out)
 }
 
 /// The uninstantiated procedure a procedure instance names (LRM 4.4), as

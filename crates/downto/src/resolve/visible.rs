@@ -624,33 +624,53 @@ fn import_candidates(
 }
 
 /// Drop subprogram bodies whose specification is also a candidate: a body
-/// completes its declaration rather than overloading it.
-pub(crate) fn drop_completions(db: &dyn Db, defs: &mut Vec<Def>) {
+/// completes its declaration rather than overloading it. One whose parameters
+/// or result have other types is a subprogram of its own, also where its
+/// parameter names are those of a specification (LRM 4.2, 4.5.1, 4.10).
+pub(crate) fn drop_completions(db: &dyn Db, project: Project, defs: &mut Vec<Def>) {
     if defs.len() < 2 {
         return;
     }
-    let shapes: Vec<Option<super::table::Shape>> = defs
+    let tables: Vec<Option<(Arc<Table>, DeclId)>> = defs
         .iter()
         .map(|d| match d {
             Def::Decl(k) => {
                 let t = table(db, k.arena);
-                t.find(k).and_then(|id| t.shapes.get(&id).cloned())
+                let id = t.find(k)?;
+                Some((t, id))
             }
             _ => None,
         })
         .collect();
-    // Specifications by kind and parameter names.
-    let specs: FastSet<(bool, &[Option<Name>])> = shapes
+    let shapes: Vec<Option<&super::table::Shape>> = tables
         .iter()
-        .flatten()
-        .filter(|s| !s.body)
-        .map(|s| (s.function, s.params.as_slice()))
+        .map(|t| t.as_ref().and_then(|(t, d)| t.shapes.get(d)))
         .collect();
-    let keep: Vec<bool> = shapes
+    let bodies = shapes.iter().flatten().filter(|s| s.body).count();
+    if bodies == 0 {
+        return;
+    }
+    db.note_steps("body candidate", bodies);
+    // The specifications by kind and parameter names.
+    type Specs<'s> = FastMap<(bool, &'s [Option<Name>]), Group<'s>>;
+    let mut specs: Specs = FastMap::default();
+    for (d, s) in defs.iter().zip(&shapes) {
+        if let (Def::Decl(k), Some(s)) = (d, s)
+            && !s.body
+        {
+            let group = specs.entry((s.function, s.params.as_slice())).or_default();
+            group.all.push(k);
+            group.written.entry(&k.which.profile).or_default().push(k);
+        }
+    }
+    let keep: Vec<bool> = defs
         .iter()
-        .map(|s| {
-            !s.as_ref()
-                .is_some_and(|s| s.body && specs.contains(&(s.function, s.params.as_slice())))
+        .zip(&shapes)
+        .map(|(d, s)| match (d, s) {
+            (Def::Decl(k), Some(s)) if s.body => specs
+                .get_mut(&(s.function, s.params.as_slice()))
+                .is_none_or(|g| !g.completed_by(db, project, k)),
+            _ => true,
         })
         .collect();
     let mut i = 0;
@@ -658,6 +678,230 @@ pub(crate) fn drop_completions(db: &dyn Db, defs: &mut Vec<Def>) {
         i += 1;
         keep[i - 1]
     });
+}
+
+/// The specifications of one kind and with one list of parameter names among
+/// the candidates of a name.
+#[derive(Default)]
+struct Group<'s> {
+    all: Vec<&'s DeclKey>,
+    /// By the final names of their type marks.
+    written: FastMap<&'s str, Vec<&'s DeclKey>>,
+    /// The base types of each, once a body is compared with them, and those
+    /// whose marks do not all resolve.
+    bases: Option<(FastSet<Vec<Base>>, Vec<&'s DeclKey>)>,
+}
+
+/// With more subprograms than this of one designator whose type marks end in
+/// the same names, their base types are found once each and compared, instead
+/// of each declaration with each body.
+pub(super) const FEW: usize = 4;
+
+impl Group<'_> {
+    /// Whether `body` completes one of them: its specification conforms to
+    /// that one (LRM 4.10), or its type marks are written otherwise but denote
+    /// the same base types, an error that name resolution reports.
+    fn completed_by(&mut self, db: &dyn Db, project: Project, body: &DeclKey) -> bool {
+        let written = self.written.get(&*body.which.profile);
+        let written = written.map_or(&[][..], Vec::as_slice);
+        let any_alike = |l: &[&DeclKey]| l.iter().any(|s| alike(db, project, body, s));
+        if written.len() <= FEW && any_alike(written) {
+            return true;
+        }
+        let all = &self.all;
+        let (bases, unknown) = self.bases.get_or_insert_with(|| {
+            db.note_steps("completion bases", all.len());
+            let (mut bases, mut unknown) = (FastSet::default(), Vec::new());
+            for s in all {
+                match decl_bases(db, project, s) {
+                    Some(b) => drop(bases.insert(b)),
+                    None => unknown.push(*s),
+                }
+            }
+            (bases, unknown)
+        });
+        if bases.is_empty() && written.len() <= FEW {
+            return false;
+        }
+        match decl_bases(db, project, body) {
+            Some(b) if bases.contains(&b) => true,
+            _ if written.len() <= FEW => false,
+            Some(_) => unknown
+                .iter()
+                .any(|s| s.which.profile == body.which.profile && alike(db, project, body, s)),
+            None => any_alike(written),
+        }
+    }
+}
+
+/// Whether the subprograms `body` and `spec`, whose type marks end in the
+/// same names, have parameters and results of the same types, as far as name
+/// resolution tells.
+pub(super) fn alike(db: &dyn Db, project: Project, body: &DeclKey, spec: &DeclKey) -> bool {
+    db.note_steps("completion compared", 1);
+    let (Some((bi, b)), Some((si, s))) = (decl_of(db, body), decl_of(db, spec)) else {
+        return true;
+    };
+    let (bt, st) = (bi.tree(), si.tree());
+    let marks = |t: &ItemTree, d: DeclId| {
+        let mut out = t.parameters(d);
+        out.push(d);
+        out
+    };
+    let (tb, ts) = (table(db, body.arena), table(db, spec.arena));
+    let (gb, gs) = (own_generics(bt, b), own_generics(st, s));
+    let place = |t: &Table, d: DeclId| {
+        t.at.get(d.0 as usize)
+            .copied()
+            .unwrap_or((ItemTree::ROOT, Pos::END))
+    };
+    let ((rb, pb), (rs, ps)) = (place(&tb, b), place(&ts, s));
+    let same_region = body.arena == spec.arena && rb == rs;
+    // Whether `name` denotes at the body what it denotes at the
+    // specification: no declaration between the two hides it.
+    let steady = |name: &Name| {
+        // A generic of the subprogram hides what is declared around it, and
+        // the generic at its place in the other list is the same one.
+        match (position(bt, &gb, name), position(st, &gs, name)) {
+            (None, None) => {}
+            (x, y) => return x == y,
+        }
+        let within = |t: &Table, r: RegionId, from: Pos, to: Pos| {
+            let mut items = t.region(r).names.get(name).into_iter().flatten();
+            items.any(|i| i.pos > from && i.pos < to)
+        };
+        if same_region {
+            !within(&tb, rb, ps, pb)
+        } else {
+            rb == ItemTree::ROOT
+                && rs == ItemTree::ROOT
+                && !within(&tb, rb, Pos::START, pb)
+                && !within(&ts, rs, ps, Pos::END)
+        }
+    };
+    marks(bt, b).into_iter().zip(marks(st, s)).all(|(x, y)| {
+        let (mx, my) = (&bt.decl(x).mark, &st.decl(y).mark);
+        let paths = [mx, my].map(|m| m.as_ref().and_then(|m| m.path.as_ref()));
+        match paths.into() {
+            (Some(p), Some(q)) => {
+                let first = match p.first() {
+                    Some(crate::hir::Seg::Name(n)) => Some(n),
+                    _ => None,
+                };
+                (p == q && first.is_some_and(steady))
+                    || match (
+                        mark_base(db, project, body.arena, &tb, &gb, mx, x),
+                        mark_base(db, project, spec.arena, &ts, &gs, my, y),
+                    ) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => true,
+                    }
+            }
+            // An attribute name, which only typing reads: the two
+            // specifications conform only as written.
+            (None, None) if mx.is_some() && my.is_some() => super::walk::conforming(db, body, spec),
+            (None, None) => mx.is_some() == my.is_some(),
+            _ => false,
+        }
+    })
+}
+
+/// The generics that the subprogram `d` declares, in order.
+fn own_generics(tree: &ItemTree, d: DeclId) -> Vec<DeclId> {
+    tree.interface_decls(d, crate::hir::ListKind::Generic)
+}
+
+/// The place of the generic named `name` in `generics`.
+fn position(tree: &ItemTree, generics: &[DeclId], name: &Name) -> Option<usize> {
+    let named = |g: &DeclId| tree.decl(*g).name.as_ref() == Some(name);
+    generics.iter().position(named)
+}
+
+/// A base type as the declaration and the body of one subprogram both have
+/// it. Each has a generic list of its own, which declares the same generics
+/// (LRM 4.10), so a generic is its place in the list.
+#[derive(PartialEq, Eq, Hash)]
+pub(super) struct Base {
+    /// The type, seen through no generic of the subprogram; None for a
+    /// generic type of the subprogram.
+    def: Option<Def>,
+    /// The generic it is, or the generic package it is seen through.
+    generic: Option<usize>,
+}
+
+/// The base type that the type mark `mark` of the declaration `at` of `arena`
+/// denotes, following subtypes and aliases, in a subprogram that declares
+/// `generics`. None where it does not resolve to one declaration.
+fn mark_base(
+    db: &dyn Db,
+    project: Project,
+    arena: Arena,
+    t: &Table,
+    generics: &[DeclId],
+    mark: &Option<crate::hir::Mark>,
+    at: DeclId,
+) -> Option<Base> {
+    let path: Vec<Name> = mark
+        .as_ref()?
+        .path
+        .as_ref()?
+        .iter()
+        .map(|s| match s {
+            crate::hir::Seg::Name(n) => Some(n.clone()),
+            crate::hir::Seg::All => None,
+        })
+        .collect::<Option<_>>()?;
+    let (region, pos) = t.at.get(at.0 as usize).copied()?;
+    let def = resolve_path(db, project, Frame::new(arena, region, pos), &path)?;
+    let mut def = base_of(db, project, def);
+    let place = |k: &DeclKey| generics.iter().position(|g| t.key(*g) == Some(k));
+    let mut generic = None;
+    if let Def::Decl(k) = &mut def {
+        if let Some(i) = place(k) {
+            return Some(Base {
+                def: None,
+                generic: Some(i),
+            });
+        }
+        if let Some(i) = &k.instance
+            && let Container::Decl(package) = &i.container
+            && let Some(i) = place(package)
+        {
+            generic = Some(i);
+            k.instance = None;
+        }
+    }
+    Some(Base {
+        def: Some(def),
+        generic,
+    })
+}
+
+/// [`mark_bases`] of the subprogram `k`.
+fn decl_bases(db: &dyn Db, project: Project, k: &DeclKey) -> Option<Vec<Base>> {
+    mark_bases(db, project, k.arena, table(db, k.arena).find(k)?)
+}
+
+/// The base types the parameter and result type marks of subprogram `d` of
+/// `arena` denote; None when one does not resolve.
+pub(super) fn mark_bases(
+    db: &dyn Db,
+    project: Project,
+    arena: Arena,
+    d: DeclId,
+) -> Option<Vec<Base>> {
+    let it = items(db, arena);
+    let tree = it.tree();
+    let t = table(db, arena);
+    let generics = own_generics(tree, d);
+    let mut marked = tree.parameters(d);
+    if tree.decl(d).mark.is_some() {
+        marked.push(d);
+    }
+    let bases = marked
+        .into_iter()
+        .map(|p| mark_base(db, project, arena, &t, &generics, &tree.decl(p).mark, p));
+    bases.collect()
 }
 
 /// Whether `next` is the declaration whose region `frame` completes or
@@ -1005,7 +1249,7 @@ pub(crate) fn lookup(
                     many.iter().flat_map(|i| i.plain.iter().cloned()).collect();
                 dedup(&mut over);
                 dedup(&mut plain);
-                drop_completions(db, &mut over);
+                drop_completions(db, project, &mut over);
                 (over, plain)
             }
         };
@@ -1045,13 +1289,13 @@ pub(crate) fn lookup(
         }
         for (_, mut defs) in by_group {
             dedup(&mut defs);
-            drop_completions(db, &mut defs);
+            drop_completions(db, project, &mut defs);
             v.direct.extend(defs);
         }
         dedup(&mut v.direct);
     } else {
         dedup(&mut v.direct);
-        drop_completions(db, &mut v.direct);
+        drop_completions(db, project, &mut v.direct);
     }
     dedup(&mut v.via_use);
     dedup(&mut v.implicit_from);
@@ -1258,7 +1502,7 @@ fn scan_imports<'i>(
     dedup(&mut defs);
     let (mut over, plain): (Vec<Def>, Vec<Def>) =
         defs.into_iter().partition(|d| is_overloadable(db, d));
-    drop_completions(db, &mut over);
+    drop_completions(db, project, &mut over);
     out.over = over;
     out.plain = plain;
     out
@@ -1544,7 +1788,7 @@ fn enclosed_frames(db: &dyn Db, frames: &[Frame], def: &Def) -> Vec<Frame> {
 
 /// Look a suffix up among the declarations immediately within the regions
 /// of an enclosing construct (an expanded name).
-fn within(db: &dyn Db, regions: &[Frame], suffix: &Name) -> Vec<Def> {
+fn within(db: &dyn Db, project: Project, regions: &[Frame], suffix: &Name) -> Vec<Def> {
     let mut over = Vec::new();
     let mut plain: Vec<(Pos, Def)> = Vec::new();
     let mut slot: Option<Held> = None;
@@ -1574,7 +1818,7 @@ fn within(db: &dyn Db, regions: &[Frame], suffix: &Name) -> Vec<Def> {
     let mut defs: Vec<Def> = over;
     defs.extend(plain.into_iter().map(|(_, d)| d));
     dedup(&mut defs);
-    drop_completions(db, &mut defs);
+    drop_completions(db, project, &mut defs);
     defs
 }
 
@@ -1598,7 +1842,7 @@ fn own_package(
     if regions.is_empty() {
         return None;
     }
-    let mut defs = within(db, &regions, suffix);
+    let mut defs = within(db, project, &regions, suffix);
     let mut slot: Option<Held> = None;
     for f in &regions {
         let held = Held::of(db, &mut slot, f.scope.arena);
@@ -1703,7 +1947,7 @@ fn select_depth(
                             what(db, def)
                         ))
                     } else {
-                        found(within(db, &regions, suffix), what(db, def))
+                        found(within(db, project, &regions, suffix), what(db, def))
                     }
                 }
                 _ => Selected::NotSelectable(format!("{} cannot be selected from", what(db, def))),
@@ -1741,7 +1985,10 @@ fn select_depth(
                                 k.name
                             ))
                         } else {
-                            found(within(db, &regions, suffix), format!("label {}", k.name))
+                            found(
+                                within(db, project, &regions, suffix),
+                                format!("label {}", k.name),
+                            )
                         }
                     }
                     DeclKind::Subprogram { .. } | DeclKind::InterfaceSubprogram { .. } => {
@@ -1749,7 +1996,7 @@ fn select_depth(
                         if regions.is_empty() {
                             Selected::Deferred
                         } else {
-                            found(within(db, &regions, suffix), what(db, def))
+                            found(within(db, project, &regions, suffix), what(db, def))
                         }
                     }
                     DeclKind::Alias {
@@ -1783,7 +2030,7 @@ fn select_depth(
                 ) {
                     let regions = enclosed_frames(db, frames, def);
                     if !regions.is_empty() {
-                        return found(within(db, &regions, suffix), what(db, def));
+                        return found(within(db, project, &regions, suffix), what(db, def));
                     }
                 }
             }

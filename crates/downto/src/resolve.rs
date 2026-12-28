@@ -47,8 +47,10 @@ mod through;
 mod visible;
 mod walk;
 
-pub(crate) use bodies::spec_region;
-pub use bodies::{PackageBodies, package_bodies_in_query};
+pub use bodies::{
+    PackageBodies, completing_bodies_query, declared_generics_query, package_bodies_in_query,
+};
+pub(crate) use bodies::{declared_generic, generic_pairs, spec_region, subprogram_body};
 pub(crate) use bound::{default_entity, generate_parameter};
 pub(crate) use cycles::{CHAIN, components, mutual};
 pub use cycles::{
@@ -86,7 +88,7 @@ pub use visible::{
     imported_query, providers_index_query, providers_query, resolve_name_at_query,
     resolve_name_query, subtype_mark_query, text_name_query,
 };
-pub(crate) use visible::{canonical_frame, component_of, container_of, name_chain};
+pub(crate) use visible::{canonical_frame, component_of, container_of};
 pub(crate) use walk::own_list_issue;
 pub(crate) use walk::predefined_attribute;
 pub use walk::{alias_attribute_specs_query, resolve_body_query, resolve_unit_query};

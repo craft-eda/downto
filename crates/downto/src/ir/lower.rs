@@ -77,6 +77,52 @@ fn arena_exprs(db: &dyn Db, arena: Arena) -> Arc<[Expr]> {
     }
 }
 
+/// The parameters of the subprogram that `spec` of `tree` declares.
+fn parameters(tree: &ItemTree, table: &crate::resolve::Table, spec: DeclId) -> Vec<Param> {
+    let of = tree.parameters(spec).into_iter();
+    of.filter_map(|p| {
+        let (class, mode) = match tree.decl(p).kind {
+            DeclKind::InterfaceObject { class, mode, .. } => (class, mode),
+            _ => (ObjectClass::Constant, Mode::In),
+        };
+        Some(Param {
+            key: table.key(p)?.clone(),
+            decl: p,
+            class,
+            mode,
+        })
+    })
+    .collect()
+}
+
+/// The subprogram that `key` declares without its body, for the association
+/// of the parameters of a foreign one (LRM 4.3, 14.6): it has no operations.
+pub fn declared(db: &dyn Db, key: &DeclKey) -> Option<IrBody> {
+    let (file, ast, k) = split(key.arena);
+    let table = crate::resolve::table_query(db, file, ast, k);
+    let spec = table.find(key)?;
+    let tree = arena_tree(db, key.arena);
+    let DeclKind::Subprogram { function, .. } = tree.decl(spec).kind else {
+        return None;
+    };
+    let params = parameters(&tree, &table, spec);
+    Some(IrBody {
+        arena: key.arena,
+        name: key.name.clone(),
+        function,
+        parent: key.arena,
+        spec: Some(spec),
+        enclosing: match key.arena {
+            Arena::Body(b) => Some(b),
+            Arena::Unit(_) => None,
+        },
+        slots: params.iter().map(|p| p.key.clone()).collect(),
+        params,
+        slot_of: super::FastMap::default(),
+        code: Vec::new(),
+    })
+}
+
 fn lower_body(db: &dyn Db, project: Project, id: BodyId) -> IrBody {
     let arena = Arena::Body(id);
     let body = hir::body(db, id);
@@ -94,26 +140,11 @@ fn lower_body(db: &dyn Db, project: Project, id: BodyId) -> IrBody {
         ),
         None => (Name::new("?"), false),
     };
-    let mut params = Vec::new();
-    let mut slots = Vec::new();
-    if let Some(spec) = scope.decl {
-        for p in parent_tree.parameters(spec) {
-            let Some(key) = parent_table.key(p).cloned() else {
-                continue;
-            };
-            let (class, mode) = match parent_tree.decl(p).kind {
-                DeclKind::InterfaceObject { class, mode, .. } => (class, mode),
-                _ => (ObjectClass::Constant, Mode::In),
-            };
-            slots.push(key.clone());
-            params.push(Param {
-                key,
-                decl: p,
-                class,
-                mode,
-            });
-        }
-    }
+    let params = match scope.decl {
+        Some(spec) => parameters(&parent_tree, &parent_table, spec),
+        None => Vec::new(),
+    };
+    let mut slots: Vec<DeclKey> = params.iter().map(|p| p.key.clone()).collect();
     let first_local = slots.len() as u32;
     let mut slot_of = super::FastMap::default();
     for (i, k) in slots.iter().enumerate() {

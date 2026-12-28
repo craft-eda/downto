@@ -800,19 +800,18 @@ impl<'a> Build<'a> {
             if self.subprograms.weights.contains_key(&b) {
                 continue;
             }
-            let (file, ast, key) = crate::infer::split(Arena::Body(b));
             let inner = match inner {
                 Some(list) => list,
                 None => {
-                    let list = crate::ir::subprogram_bodies_query(self.db, file, ast, key);
+                    let list = hir::nested_bodies(&hir::body(self.db, b), b.unit());
                     todo.push((b, Some(list.clone())));
-                    todo.extend(list.values().map(|b| (*b, None)));
+                    todo.extend(list.into_iter().map(|b| (b, None)));
                     continue;
                 }
             };
             let weights = &mut self.subprograms.weights;
-            let of = |b| weights.get(b).copied().unwrap_or(0);
-            let all = 1 + inner.values().map(of).sum::<u64>();
+            let of = |b: &BodyId| weights.get(b).copied().unwrap_or(0);
+            let all = 1 + inner.iter().map(of).sum::<u64>();
             weights.insert(b, all);
         }
         self.subprograms.weights.get(&b).copied().unwrap_or(1)
