@@ -111,6 +111,7 @@ pub fn check_report(report: &WordReport) -> Counts<'static> {
         }
         let mut next = 0;
         let mut refused = 0;
+        let mut states = 0;
         for (i, p) in w.processes.iter().enumerate() {
             let list = match &p.outcome {
                 Outcome::Refused(r) => {
@@ -154,15 +155,29 @@ pub fn check_report(report: &WordReport) -> Counts<'static> {
                             assert!(sets.iter().all(|s| !s.is_empty() && s.is_sorted()));
                         }
                     }
+                    ItemKind::Latch { data, .. } => values.push(*data),
                     k => panic!("an item that this version has not: {k:?}"),
                 }
-                // What is stored is read in the data of a clock branch alone.
+                // What is stored is read in the values that are stored alone,
+                // and a variable reads itself by it.
                 let mut todo = match &item.kind {
                     ItemKind::Register { asynchronous, .. } => {
-                        asynchronous.iter().flat_map(|a| [a.condition, a.value]).collect()
+                        asynchronous.iter().map(|a| a.condition).collect()
                     }
+                    ItemKind::Latch { enable, .. } => vec![*enable],
                     _ => values.clone(),
                 };
+                if let (Driven::State(s), false) = (item.target.of, matches!(item.kind, ItemKind::Assign { .. })) {
+                    let mut todo = values.clone();
+                    let mut seen = HashSet::new();
+                    while let Some(x) = todo.pop() {
+                        if seen.insert(x) {
+                            let kind = &w.exprs[x.index()].kind;
+                            assert!(*kind != ExprKind::State(s), "a state reads itself: {item:?}");
+                            kind.operands(&mut todo);
+                        }
+                    }
+                }
                 let mut seen = HashSet::new();
                 while let Some(x) = todo.pop() {
                     if seen.insert(x) {
@@ -179,7 +194,21 @@ pub fn check_report(report: &WordReport) -> Counts<'static> {
                 let kind = match item.target.of {
                     Driven::Object(o) => &u.objects[o.index()].kind,
                     Driven::Global(g) => &u.globals[g.index()].kind,
-                    Driven::State(s) => panic!("state {}", s.0),
+                    Driven::State(s) => {
+                        assert_eq!(s.index(), states, "states out of order");
+                        states += 1;
+                        assert!(targets.iter().all(|t: &(Driven, _)| matches!(t.0, Driven::State(_))));
+                        assert!(!matches!(item.kind, ItemKind::Assign { .. }));
+                        assert!(item.target.part.is_empty() && item.delay.is_none());
+                        let of = &w.states[s.index()];
+                        assert_eq!((of.process.index(), of.ty), (i, item.ty));
+                        assert!(matches!(
+                            u.objects[of.variable.index()].kind,
+                            ObjectKind::Variable { shared: false }
+                        ));
+                        targets.push((item.target.of, Vec::new()));
+                        continue;
+                    }
                 };
                 assert!(matches!(
                     kind,
@@ -187,7 +216,7 @@ pub fn check_report(report: &WordReport) -> Counts<'static> {
                 ));
                 targets.push((item.target.of, item.target.part.clone()));
             }
-            assert!(targets.is_sorted_by_key(|t| t.0));
+            assert!(targets.is_sorted_by_key(|t| (!matches!(t.0, Driven::State(_)), t.0)));
             if targets.len() <= 64 {
                 for (i, a) in targets.iter().enumerate() {
                     for b in &targets[..i] {
@@ -198,6 +227,10 @@ pub fn check_report(report: &WordReport) -> Counts<'static> {
         }
         assert_eq!(next, w.items.len());
         assert_eq!(refused, w.refusals.len());
+        assert_eq!(states, w.states.len());
+        for e in &w.exprs {
+            assert!(!matches!(e.kind, ExprKind::State(s) if s.index() >= states));
+        }
         assert!(used.iter().all(|u| *u), "an expression without a user");
         let own = u.types.len();
         let mut named: HashSet<TypeId> = w.exprs.iter().map(|e| e.ty).collect();
@@ -419,6 +452,7 @@ struct Eval<'a> {
     known: RefCell<HashMap<ExprId, Option<V>>>,
     /// What the item has stored.
     hold: Option<V>,
+    states: &'a [V],
 }
 
 impl Eval<'_> {
@@ -499,12 +533,12 @@ impl Eval<'_> {
                 return self.expr(a.expect("one alternative is chosen").value);
             }
             ExprKind::Hold => self.hold.clone().expect("a stored value"),
+            ExprKind::State(s) => self.states[s.index()].clone(),
             ExprKind::Update { base, part, value } => {
                 let v = self.expr(*value)?;
                 let whole = self.expr(*base)?;
                 self.updated(self.w.exprs[base.index()].ty, None, whole, part, v)?
             }
-            k => panic!("{k:?}"),
         };
         if let (V::List(v), Some(r)) = (&v, static_range(self.d, self.w, x.ty)) {
             assert_eq!(v.len(), values(&r).len(), "the length of {x:?}");
@@ -1401,7 +1435,7 @@ fn items_have_the_values_of_the_source() {
                 w,
                 signals: &signals,
                 known: RefCell::default(),
-                hold: None,
+                hold: None, states: &[]
             };
             for (k, (a, b)) in block(0).iter().zip(block(n + 1)).enumerate() {
                 let (Outcome::Items(a), Outcome::Items(b)) = (&a.1.outcome, &b.1.outcome) else {
@@ -1447,18 +1481,16 @@ fn items_have_the_values_of_the_source() {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Gives {
     Items(usize),
-    /// One item where `n` is above 2. Where not, the driver keeps the initial
-    /// value, which is no value to assign.
-    Above2,
     Refused(Reason),
 }
 
 /// Concurrent statements with what becomes of them. Each stands in a block
 /// with the signals of [`LOCALS`].
 const SHAPES: &[(&str, Gives)] = {
-    use Gives::{Above2, Items, Refused};
+    use Gives::{Items, Refused};
     use Reason::{
-        Activity, Attribute, Clock, Delay, Force, Postponed, Sensitivity, StoredOff, Type, Unknown, Wait,
+        Activity, Attribute, Clock, Delay, Force, Postponed, Sensitivity, StateMix, StoredOff, Type, Unknown,
+        Unsettled, Wait,
     };
     &[
         ("y <= a and c;", Items(1)),
@@ -1479,14 +1511,17 @@ const SHAPES: &[(&str, Gives)] = {
         ("with v select y <= a when \"1111\", c when others;", Items(1)),
         ("m(0) <= m(n);", Items(1)),
         ("y <= unaffected;", Items(0)),
-        ("y <= a when n > 2 else unaffected;", Above2),
-        ("y <= a when c = '1';", Refused(Unknown)),
-        ("y <= a when c = '1' else y;", Refused(Unknown)),
+        ("y <= a when n > 2 else unaffected;", Items(1)),
+        ("y <= a when c = '1';", Items(1)),
+        ("y <= a when c = '1' else y;", Items(1)),
         ("(y, z) <= std_logic_vector'(a & z);", Refused(Unknown)),
         ("z(i) <= a;", Refused(Unknown)),
+        ("with c select y <= a when '1', y when others;", Refused(Unknown)),
+        ("y <= y;", Items(1)),
+        ("y <= a when c = '1' else 'Z' when a = '0';", Refused(StoredOff)),
         ("y <= a when rising_edge(c) else c;", Refused(Clock)),
         ("y <= '0' when a = '1' else c when rising_edge(c);", Items(1)),
-        ("z <= v when rising_edge(c) and n > 2;", Above2),
+        ("z <= v when rising_edge(c) and n > 2;", Items(1)),
         ("y <= 'Z' when c = '1' else a;", Refused(Unknown)),
         ("z <= (0 => 'Z', others => a);", Refused(Unknown)),
         ("process (a) begin y <= a; end process;", Items(1)),
@@ -1498,11 +1533,30 @@ const SHAPES: &[(&str, Gives)] = {
         ("process (all) variable x : std_logic; begin x := a; x := x and c; y <= x; end process;",
             Items(1)),
         ("process (all) variable x : pairs(0 to n); begin x := m; x(i).g(1) := a; m <= x; end process;",
-            Refused(Unknown)),
+            Items(1)),
         ("process (all) variable x : pairs(0 to n); begin x := (others => (a, \"00\")); \
              x(i).g(1) := c; m <= x; end process;", Items(1)),
-        ("process (all) begin if n > 2 then y <= a; end if; end process;", Above2),
-        ("process (all) begin if c then y <= a; end if; end process;", Refused(Unknown)),
+        ("process (all) begin if n > 2 then y <= a; end if; end process;", Items(1)),
+        ("process (all) begin if c then y <= a; end if; end process;", Items(1)),
+        ("process (all) begin if c then z <= v; z(i) <= a; end if; end process;", Items(1)),
+        ("process (c) begin if c then y <= a; end if; end process;", Refused(Sensitivity)),
+        ("process (all) variable x : std_logic; begin if c then x := a; end if; y <= x; end process;",
+            Items(1)),
+        ("process (all) variable x : std_logic; begin if c then x := a; end if; y <= x and v(0); \
+             end process;", Items(2)),
+        ("process (all) variable x : std_logic; begin y <= x; if c then x := a; end if; end process;",
+            Refused(Unsettled)),
+        ("process (all) variable x : integer := 0; begin if c then x := x + 1; end if; k <= x; \
+             end process;", Refused(Unsettled)),
+        ("process (all) variable x : real; begin if c then x := 1.0; end if; r <= x; end process;",
+            Refused(Type)),
+        ("process (c) variable x : std_logic; begin if rising_edge(c) then x := a; end if; y <= x; \
+             end process;", Items(1)),
+        ("process (all) variable x : std_logic; begin if rising_edge(c) then x := a; end if; \
+             y <= x and v(0); end process;", Refused(StateMix)),
+        ("process (all) variable x : std_logic; begin if rising_edge(c) then x := v(0); end if; \
+             if rising_edge(a) then y <= x; end if; end process;", Refused(Clock)),
+        ("process begin wait on c, a until c = '1' and a = '1'; y <= a; end process;", Items(1)),
         ("process (all) begin if rising_edge(c) then y <= a; end if; end process;", Items(1)),
         ("process (c, a) begin if a then y <= '0'; z <= v; elsif c'event and c = '1' then y <= v(i); \
              z <= z(0) & z(n - 1 downto 1); end if; end process;", Refused(Sensitivity)),
@@ -1521,7 +1575,7 @@ const SHAPES: &[(&str, Gives)] = {
         ("process (all) begin if rising_edge(c) then r <= 1.0; end if; end process;", Refused(Type)),
         ("process (all) begin if rising_edge(c) then watched <= a; end if; end process;", Refused(Activity)),
         ("process (all) variable x : std_logic; begin if rising_edge(c) then y <= x; x := a; end if; \
-             end process;", Refused(Unknown)),
+             end process;", Items(2)),
         ("process begin wait until rising_edge(c); y <= a; z <= v; end process;", Items(2)),
         ("process begin wait on c until c = '1' and a = '1'; m(i).f <= a; end process;", Items(1)),
         ("process begin wait until a = '1' or rising_edge(c); if a = '1' then y <= '0'; else y <= v(i); \
@@ -1530,7 +1584,7 @@ const SHAPES: &[(&str, Gives)] = {
         ("process begin y <= a; wait for 1 ns; end process;", Refused(Wait)),
         ("process begin wait until rising_edge(c); y <= a; wait until rising_edge(c); end process;",
             Refused(Wait)),
-        ("process (all) variable x : std_logic; begin y <= x; x := a; end process;", Refused(Unknown)),
+        ("process (all) variable x : std_logic; begin y <= x; x := a; end process;", Refused(Unsettled)),
         ("process (all) begin y <= f(a); end process;", Refused(Unknown)),
         ("process (all) begin for j in z'range loop z(j) <= a; end loop; end process;",
             Refused(Unknown)),
@@ -1684,13 +1738,6 @@ fn shapes_have_items_or_their_reason_in_every_place() {
         assert_eq!(render(&report), render(&other), "{files:#?}");
         let mut seen = vec![0usize; SHAPES.len()];
         for (d, w) in report.design.units.iter().zip(&report.units) {
-            let n = d.unit.generics.iter().find_map(|g| match &g.kind {
-                design::GenericKind::Constant(o) => match d.unit.objects[o.index()].init {
-                    Some(Init::Value(Known::Known(Value::Integer(n)))) => Some(n),
-                    _ => None,
-                },
-                _ => None,
-            });
             for (p, o) in d.unit.processes.iter().zip(&w.processes) {
                 let label = p.label.as_ref().map_or("", |l| l.as_str());
                 let Some(shape) = label.strip_prefix('x').and_then(|l| l.split('_').next()) else {
@@ -1702,11 +1749,7 @@ fn shapes_have_items_or_their_reason_in_every_place() {
                     Outcome::Items(v) => Gives::Items(v.len()),
                     Outcome::Refused(r) => Gives::Refused(w.refusals[r.index()].reason),
                 };
-                let expected = match SHAPES[shape].1 {
-                    Gives::Above2 if n.unwrap() > 2 => Gives::Items(1),
-                    Gives::Above2 => Gives::Refused(Reason::Unknown),
-                    e => e,
-                };
+                let expected = SHAPES[shape].1;
                 assert_eq!(gives, expected, "{label} {}: {}", SHAPES[shape].0, d.name());
             }
         }
@@ -2294,6 +2337,51 @@ fn registers_are_linear_and_need_no_stack() {
             assert_eq!(counts, Counts::from([("items", 4)]), "{:?}", report.diagnostics.last());
             let w = &report.units[0];
             assert_eq!(w.items.len(), n + 4);
+            w.exprs.len() + w.items.len() + dump::word(&report).len() / 40
+        };
+        let (a, b) = (count(n), count(4 * n));
+        assert!(a > 6 * n && b < 5 * a, "{a} entries and {b}");
+    };
+    let thread = std::thread::Builder::new().stack_size(2 << 20);
+    thread.spawn(run).unwrap().join().unwrap();
+}
+
+/// Many latches and states of one process, a driver that reads all of them, a
+/// chain of variables behind an edge, and many signals that are assigned their
+/// own value give entries that grow with the source and not faster (WS-8,
+/// WS-15).
+#[test]
+fn latches_and_states_are_linear_and_need_no_stack() {
+    let n = if cfg!(debug_assertions) { 150 } else { 2_000 };
+    let run = move || {
+        let count = |n: usize| {
+            let mut list = [(); 5].map(|()| String::new());
+            for k in 1..=n {
+                let _ = writeln!(list[0], "if i = {k} then w({k}) <= a; end if;");
+                let _ = writeln!(list[1], "if a then x({k}) := t({k}); end if;");
+                let _ = writeln!(list[2], "{} i = {k} then y <= t({k});", ["elsif", "if"][usize::from(k == 1)]);
+                let _ = writeln!(list[3], "x({}) := x({});", n + 1 - k, n - k);
+                let _ = writeln!(list[4], "s({k}) <= a when b else s({k});");
+            }
+            let [latches, stores, chain, shift, own] = list;
+            let nested = "if a then\nif b then\nv := c;\n".repeat(30) + &"end if;\nend if;\n".repeat(30);
+            let text = format!(
+                "entity top is port (a, b, c : in bit; i : in natural; t : in bit_vector(1 to {n})); \
+                 end entity;\narchitecture rtl of top is\nsignal y, z, q : bit; \
+                 signal w, u, s : bit_vector(1 to {n});\nbegin\n\
+                 process (all) begin\n{latches}end process;\n\
+                 process (all) variable x : bit_vector(1 to {n}); begin\n{stores}u <= x xor t;\nend process;\n\
+                 process (all) begin\n{chain}end if;\nend process;\n\
+                 process (c) variable x : bit_vector(0 to {n}); begin\nif rising_edge(c) then\n\
+                 z <= x({n});\n{shift}x(0) := a;\nend if;\nend process;\n\
+                 process (all) variable v : bit; begin\n{nested}q <= v xor a;\nend process;\n\
+                 {own}end architecture;\n"
+            );
+            let report = words(&text);
+            let counts = check_report(&report);
+            assert_eq!(counts, Counts::from([("items", n + 5)]), "{:?}", report.diagnostics.last());
+            let w = &report.units[0];
+            assert_eq!((w.items.len(), w.states.len()), (4 * n + 6, 2 * n + 2));
             w.exprs.len() + w.items.len() + dump::word(&report).len() / 40
         };
         let (a, b) = (count(n), count(4 * n));

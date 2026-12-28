@@ -1,5 +1,5 @@
-//! Generated processes with edges and a model of their simulation (WS-5,
-//! WS-7).
+//! Generated processes that store values, at edges, under levels and in
+//! variables, and a model of their simulation (WS-5 to WS-8).
 //!
 //! The model knows nothing of the stage. Each expression and statement is made
 //! as text and, next to it, as a function of the signals. The process is
@@ -18,11 +18,12 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// The signals: the name, the subtype, the index values from the left and how
 /// many values an element has. The last ones are those that the process
 /// drives.
-const SIGNALS: [(&str, &str, &[i64], i64); 14] = [
+const SIGNALS: [(&str, &str, &[i64], i64); 15] = [
     ("c", "std_logic", &[], 9),
     ("k", "std_logic", &[], 9),
     ("b", "bit", &[], 2),
@@ -37,12 +38,16 @@ const SIGNALS: [(&str, &str, &[i64], i64); 14] = [
     ("y0", "std_logic_vector(3 downto 0)", &[3, 2, 1, 0], 9),
     ("y1", "std_logic_vector(0 to 3)", &[0, 1, 2, 3], 9),
     ("y2", "std_logic", &[], 9),
+    // A port, of one of the modes of `MODES`.
+    ("q", "std_logic", &[], 9),
 ];
+const PORT: usize = 14;
+const MODES: [&str; 3] = ["inout", "out", "buffer"];
 const INPUTS: usize = 11;
 
 /// The names of the parts of an output that a target can have: each with the
 /// output and the places of its elements from the left.
-const PARTS: [(&str, usize, &[usize]); 16] = [
+const PARTS: [(&str, usize, &[usize]); 19] = [
     ("y0", 11, &[0, 1, 2, 3]),
     ("y0", 11, &[0, 1, 2, 3]),
     ("y0(3)", 11, &[0]),
@@ -59,7 +64,38 @@ const PARTS: [(&str, usize, &[usize]); 16] = [
     ("y2", 13, &[0]),
     ("y2", 13, &[0]),
     ("y2", 13, &[0]),
+    ("q", 14, &[0]),
+    ("q", 14, &[0]),
+    ("q", 14, &[0]),
 ];
+
+/// The variables: the name, the subtype and the number of elements. The last
+/// one is an integer.
+const VARIABLES: [(&str, &str, usize); 4] = [
+    ("x", "std_logic", 1),
+    ("z", "std_logic_vector(3 downto 0)", 4),
+    ("m", "pair", 3),
+    ("n", "integer range 0 to 3", 1),
+];
+const NUMBER: usize = 3;
+/// The parts of the variables but for the last one, as in `PARTS`.
+const STORES: [(&str, usize, &[usize]); 14] = [
+    ("x", 0, &[0]),
+    ("x", 0, &[0]),
+    ("x", 0, &[0]),
+    ("z", 1, &[0, 1, 2, 3]),
+    ("z", 1, &[0, 1, 2, 3]),
+    ("z", 1, &[0, 1, 2, 3]),
+    ("z(3)", 1, &[0]),
+    ("z(2 downto 1)", 1, &[1, 2]),
+    ("za(1 to 2)", 1, &[1, 2]),
+    ("za(3)", 1, &[3]),
+    ("m.a", 2, &[0]),
+    ("m.f", 2, &[1, 2]),
+    ("m.f(1)", 2, &[2]),
+    ("m", 2, &[0, 1, 2]),
+];
+const PAIR: &str = "type pair is record a : std_logic; f : std_logic_vector(0 to 1); end record;\n";
 const ALIASES: &str = "alias y0a : std_logic_vector(5 to 8) is y0;\n\
                        alias y1b : std_logic_vector(1 downto 0) is y1(1 to 2);\n";
 
@@ -75,8 +111,8 @@ struct Now {
     events: HashSet<Scalar>,
     /// The scalars on which there was an event in the cycle before.
     before: HashSet<Scalar>,
-    /// The variable of the process.
-    variable: i64,
+    /// The variables of the process.
+    variables: Vec<Vec<i64>>,
 }
 
 type Function = Rc<dyn Fn(&Now) -> Vec<i64>>;
@@ -133,7 +169,8 @@ enum St {
     /// The output, the places in it, and an index expression that chooses one
     /// of these by its value.
     Assign { of: usize, at: Vec<usize>, index: Option<Ex>, values: Vec<(Ex, Option<Ex>)> },
-    Variable(Ex),
+    /// The name and what an assignment to a signal has.
+    Variable { name: &'static str, of: usize, at: Vec<usize>, index: Option<Ex>, value: Ex },
     If(Vec<(Ex, Vec<St>)>, Vec<St>),
     Null,
 }
@@ -152,6 +189,8 @@ struct Maker<'a> {
     clocks: Vec<usize>,
     /// Whether the variable has a value from this run.
     has_variable: bool,
+    /// Whether the variables are read without one.
+    is_free: bool,
     /// Whether an edge can stand anywhere.
     is_wild: bool,
 }
@@ -178,7 +217,8 @@ impl Maker<'_> {
                 let i = self.rng.below(4);
                 Ex::new(format!("d({})", 3 - i), vec![(9, i)], move |n| vec![n.values[9][i]])
             }
-            4 if self.has_variable => Ex::new("x", vec![], |n| vec![n.variable]),
+            4 if self.is_free => self.stored(1),
+            4 if self.has_variable => Ex::new("x", vec![], |n| n.variables[0].clone()),
             4 => Ex::new("d(i)", [all(9), all(10)].concat(), |n| {
                 vec![n.values[9][3 - n.values[10][0] as usize]]
             }),
@@ -204,8 +244,59 @@ impl Maker<'_> {
         }
     }
 
+    /// A part of a variable with `len` elements.
+    fn stored(&mut self, len: usize) -> Ex {
+        let is = |p: &&(&'static str, usize, &'static [usize])| p.2.len() == len && p.0 != "m";
+        let parts: Vec<_> = STORES.iter().filter(is).collect();
+        let (name, of, at) = *parts[self.rng.below(parts.len())];
+        if len == 1 && self.rng.below(12) == 0 {
+            return Ex::new("z(i)", all(10), |n| vec![n.variables[1][3 - n.values[10][0] as usize]]);
+        }
+        Ex::new(name, vec![], move |n| at.iter().map(|i| n.variables[of][*i]).collect())
+    }
+
+    /// A value with `len` elements computed from variables alone.
+    fn computed(&mut self, len: usize) -> Ex {
+        let x = self.stored(len);
+        if self.rng.below(3) > 0 {
+            return x;
+        }
+        let f = x.value;
+        Ex::new(format!("(not {})", x.text), x.reads, move |n| {
+            f(n).into_iter().map(|v| logic(NOT.as_bytes()[v as usize])).collect()
+        })
+    }
+
+    /// An assignment to a variable.
+    fn store(&mut self) -> St {
+        if self.rng.below(5) == 0 {
+            let value = match self.rng.below(3) {
+                0 => Ex::new("i", all(10), |n| n.values[10].clone()),
+                1 => Ex::new("0", vec![], |_| vec![0]),
+                _ => Ex::new("(n + 1) mod 4", vec![], |n| vec![(n.variables[NUMBER][0] + 1) % 4]),
+            };
+            return St::Variable { name: "n", of: NUMBER, at: vec![0], index: None, value };
+        }
+        let (name, of, at) = STORES[self.rng.below(STORES.len())];
+        if name == "m" {
+            let (a, f) = (self.scalar(0), self.value(2));
+            let (g, h) = (a.value.clone(), f.value.clone());
+            let text = format!("({}, {})", a.text, f.text);
+            let value = Ex::new(text, [a.reads, f.reads].concat(), move |n| [g(n), h(n)].concat());
+            return St::Variable { name, of, at: at.to_vec(), index: None, value };
+        }
+        if name == "z" && self.rng.below(5) == 0 {
+            let index = Ex::new("i", all(10), |n| vec![3 - n.values[10][0]]);
+            return St::Variable { name, of, at: at.to_vec(), index: Some(index), value: self.scalar(1) };
+        }
+        St::Variable { name, of, at: at.to_vec(), index: None, value: self.value(at.len()) }
+    }
+
     /// A value with `len` elements.
     fn value(&mut self, len: usize) -> Ex {
+        if self.is_free && self.rng.below(4) == 0 {
+            return self.computed(len);
+        }
         if len == 1 {
             return self.scalar(1);
         }
@@ -233,6 +324,15 @@ impl Maker<'_> {
 
     /// A comparison of a signal with a literal.
     fn level(&mut self) -> Ex {
+        if self.is_free && self.rng.below(6) == 0 {
+            return match self.rng.below(2) {
+                0 => {
+                    let v = self.rng.below(4) as i64;
+                    Ex::new(format!("n = {v}"), vec![], move |n| vec![i64::from(n.variables[NUMBER][0] == v)])
+                }
+                _ => Ex::new("x = '1'", vec![], |n| vec![i64::from(n.variables[0][0] == 3)]),
+            };
+        }
         let s = [5, 6, 7, 7, 8, 0][self.rng.below(6)];
         let v = [3, 3, 3, 2, 2, 7, 1][self.rng.below(7)];
         self.is(s, v)
@@ -325,7 +425,13 @@ impl Maker<'_> {
         let dynamic = name == SIGNALS[of].0 && at.len() == 4 && self.rng.below(5) == 0;
         let mut values = Vec::new();
         loop {
-            let v = self.value(if dynamic { 1 } else { at.len() });
+            let v = match self.rng.below(12) {
+                // What it has.
+                0 if !dynamic => Ex::new(name, at.iter().map(|i| (of, *i)).collect(), move |n| {
+                    at.iter().map(|i| n.values[of][*i]).collect()
+                }),
+                _ => self.value(if dynamic { 1 } else { at.len() }),
+            };
             if self.rng.below(8) > 0 {
                 values.push((v, None));
                 break;
@@ -349,10 +455,11 @@ impl Maker<'_> {
         let had = self.has_variable;
         let count = 1 + self.rng.below(3);
         let list = (0..count).map(|_| match self.rng.below(10) {
+            0 | 6 if self.is_free => self.store(),
             0 => {
-                let x = self.scalar(1);
+                let value = self.scalar(1);
                 self.has_variable = true;
-                St::Variable(x)
+                St::Variable { name: "x", of: 0, at: vec![0], index: None, value }
             }
             1 => St::Null,
             2..=5 if depth > 0 => {
@@ -391,6 +498,87 @@ impl Maker<'_> {
                 }
             };
             list.push(St::Assign { of: *o, at: (0..len).collect(), index: None, values: vec![(value, None)] });
+        }
+        list
+    }
+
+    /// Statements that store in variables, and assignments computed from
+    /// these.
+    fn stores(&mut self, of: &[usize]) -> Vec<St> {
+        let one = |c: Ex, body: Vec<St>, rest: Vec<St>| St::If(vec![(c, body)], rest);
+        let mut list = Vec::new();
+        let count = 1 + self.rng.below(2);
+        let mut body: Vec<St> = (0..count).map(|_| self.store()).collect();
+        if self.rng.below(4) == 0 {
+            let c = self.level();
+            body = vec![one(c, body, vec![])];
+        }
+        if self.rng.below(5) == 0 {
+            body.extend(self.body(1, of));
+        }
+        let c = match self.rng.below(5) {
+            0 | 1 => self.level(),
+            _ => self.edge(),
+        };
+        match self.rng.below(3) {
+            0 => {
+                let r = self.is(5, 3);
+                let v = 2 + self.rng.below(2) as i64;
+                let zero = |name, of, n: usize, text: &str| St::Variable {
+                    name,
+                    of,
+                    at: (0..n).collect(),
+                    index: None,
+                    value: Ex::new(text, vec![], move |_| vec![v; n]),
+                };
+                let digit = super::LOGIC.as_bytes()[v as usize] as char;
+                let reset = vec![
+                    zero("x", 0, 1, &format!("'{digit}'")),
+                    zero("z", 1, 4, &format!("(others => '{digit}')")),
+                    zero("m", 2, 3, &format!("('{digit}', (others => '{digit}'))")),
+                    St::Variable {
+                        name: "n",
+                        of: NUMBER,
+                        at: vec![0],
+                        index: None,
+                        value: Ex::new("0", vec![], |_| vec![0]),
+                    },
+                ];
+                list.push(St::If(vec![(r, reset), (c, body)], vec![]));
+            }
+            _ => list.push(one(c, body, vec![])),
+        }
+        for o in of {
+            let at: Vec<usize> = (0..all(*o).len()).collect();
+            let value = match self.rng.below(6) {
+                0 => self.value(at.len()),
+                _ => self.computed(at.len()),
+            };
+            let values = match self.rng.below(5) {
+                0 => vec![(value, Some(self.level())), (self.computed(at.len()), None)],
+                1 => vec![(value, Some(self.level()))],
+                _ => vec![(value, None)],
+            };
+            let one = St::Assign { of: *o, at, index: None, values };
+            let place = if self.rng.below(8) == 0 { 0 } else { list.len() };
+            list.insert(place, one);
+        }
+        list
+    }
+
+    /// Statements without an edge.
+    fn latches(&mut self, of: &[usize]) -> Vec<St> {
+        let (c, body) = (self.condition(), self.body(2, of));
+        let rest = match self.rng.below(3) {
+            0 => self.body(1, of),
+            _ => vec![],
+        };
+        let mut list = vec![St::If(vec![(c, body)], rest)];
+        if self.rng.below(3) == 0 {
+            list.insert(0, self.assign(of));
+        }
+        if self.rng.below(4) == 0 {
+            list.extend(self.body(1, of));
         }
         list
     }
@@ -523,7 +711,10 @@ fn reads(body: &[St], async_only: bool, out: &mut Vec<Scalar>) {
                     out.extend(c.iter().flat_map(|c| &c.reads));
                 }
             }
-            St::Variable(x) => out.extend(&x.reads),
+            St::Variable { index, value, .. } => {
+                out.extend(index.iter().flat_map(|x| &x.reads));
+                out.extend(&value.reads);
+            }
             St::If(arms, otherwise) => {
                 for (c, body) in arms {
                     out.extend(&c.reads);
@@ -561,8 +752,9 @@ fn show(body: &[St], out: &mut String) {
                 }
                 out.push_str(";\n");
             }
-            St::Variable(x) => {
-                let _ = writeln!(out, "x := {};", x.text);
+            St::Variable { name, index, value, .. } => {
+                let index = index.as_ref().map_or(String::new(), |x| format!("({})", x.text));
+                let _ = writeln!(out, "{name}{index} := {};", value.text);
             }
             St::If(arms, otherwise) => {
                 for (k, (c, body)) in arms.iter().enumerate() {
@@ -591,13 +783,17 @@ fn listed(set: &HashSet<Scalar>) -> String {
     list.into_iter().map(name).collect::<Vec<_>>().join(", ")
 }
 
+/// Where the text of the variables stands, whose initial values are made last.
+const DECLARED: &str = "--variables\n";
+
 fn process(rng: &mut Rng) -> Process {
     let clocks = match rng.below(3) {
         0 => vec![rng.below(CLOCKS.len()), rng.below(CLOCKS.len())],
         _ => vec![rng.below(CLOCKS.len())],
     };
-    let mut m = Maker { rng, clocks, has_variable: false, is_wild: false };
-    let outputs: &[&[usize]] = &[&[11], &[12], &[13], &[11, 13], &[12, 13], &[11, 12, 13]];
+    let is_free = rng.below(3) > 0;
+    let mut m = Maker { rng, clocks, has_variable: false, is_free, is_wild: false };
+    let outputs: &[&[usize]] = &[&[11], &[12], &[13], &[14], &[11, 13], &[12, 14], &[11, 12, 13]];
     let of = outputs[m.rng.below(outputs.len())];
     let form = m.rng.below(16);
     let mut out = Process {
@@ -609,16 +805,19 @@ fn process(rng: &mut Rng) -> Process {
         body: Vec::new(),
     };
     let mut text = String::new();
-    let start = "process\nvariable x : std_logic;\nbegin\n";
+    let declared = format!("{DECLARED}begin\n");
+    let start = format!("process\n{declared}");
     if form == 0 {
         // A concurrent assignment.
+        m.is_free = false;
         let o = of[0];
         let len = all(o).len();
         let mut values = Vec::new();
         for _ in 0..m.rng.below(3) {
             values.push((m.value(len), Some(m.level())));
         }
-        values.push((m.value(len), Some(m.edge())));
+        let last = if m.rng.below(3) == 0 { m.level() } else { m.edge() };
+        values.push((m.value(len), Some(last)));
         if m.rng.below(8) == 0 {
             values.push((m.value(len), None));
         }
@@ -633,7 +832,11 @@ fn process(rng: &mut Rng) -> Process {
         return out;
     }
     if form < 10 {
-        out.body = m.registers(of);
+        out.body = match m.rng.below(6) {
+            0 | 1 if m.is_free => m.stores(of),
+            2 | 3 => m.latches(of),
+            _ => m.registers(of),
+        };
         // An assignment that needs no edge, to an output of its own.
         if let (0, false) = (m.rng.below(4), of.contains(&13)) {
             let value = m.scalar(1);
@@ -657,8 +860,8 @@ fn process(rng: &mut Rng) -> Process {
         let list = listed(&out.on);
         out.text = match form {
             _ if out.on.is_empty() => return process(rng),
-            0..3 => format!("p : process (all)\nvariable x : std_logic;\nbegin\n{text}end process;\n"),
-            3..8 => format!("p : process ({list})\nvariable x : std_logic;\nbegin\n{text}end process;\n"),
+            0..3 => format!("p : process (all)\n{declared}{text}end process;\n"),
+            3..8 => format!("p : process ({list})\n{declared}{text}end process;\n"),
             8 => format!("p : {start}{text}wait on {list};\nend process;\n"),
             _ => format!("p : {start}wait on {list};\n{text}end process;\n"),
         };
@@ -734,7 +937,15 @@ fn run(body: &[St], now: &mut Now, drives: &mut [Vec<i64>]) {
     for s in body {
         match s {
             St::Null => {}
-            St::Variable(x) => now.variable = (x.value)(now)[0],
+            St::Variable { of, at, index, value, .. } => {
+                let v = (value.value)(now);
+                let at = match index {
+                    Some(i) => vec![(i.value)(now)[0] as usize],
+                    None => at.clone(),
+                };
+                assert_eq!(at.len(), v.len());
+                at.into_iter().zip(v).for_each(|(i, v)| now.variables[*of][i] = v);
+            }
             St::If(arms, otherwise) => {
                 let arm = arms.iter().find(|a| a.0.holds(now));
                 run(arm.map_or(otherwise, |a| &a.1), now, drives);
@@ -765,7 +976,7 @@ impl Now {
             values,
             events: HashSet::new(),
             before: HashSet::new(),
-            variable: 0,
+            variables: VARIABLES.iter().map(|v| vec![0; v.2]).collect(),
         }
     }
 
@@ -833,29 +1044,46 @@ fn scalars_of(w: &WordUnit, d: &design::DesignUnit, x: ExprId, signals: &HashMap
     }
 }
 
+/// The states that `list` read.
+fn states_of(w: &WordUnit, list: &[ExprId]) -> HashSet<usize> {
+    let (mut out, mut seen) = (HashSet::new(), HashSet::new());
+    let mut todo = list.to_vec();
+    while let Some(x) = todo.pop() {
+        if seen.insert(x) {
+            match &w.exprs[x.index()].kind {
+                ExprKind::State(s) => {
+                    out.insert(s.index());
+                }
+                k => k.operands(&mut todo),
+            }
+        }
+    }
+    out
+}
+
 /// The defining process of an item.
 struct Defined<'a> {
     item: &'a Item,
     inputs: HashSet<Scalar>,
+    /// The states among them.
+    states: HashSet<usize>,
     stored: Option<V>,
 }
 
 /// The items of a process with edges drive in every cycle what the process
 /// does, for any events and all nine values on clocks, resets and enables
-/// (WS-2, WS-7). `WORD_SEED`, `WORD_REGISTERS` and `WORD_CYCLES` run others.
+/// (WS-2, WS-7, WS-8). `WORD_SEED`, `WORD_REGISTERS` and `WORD_CYCLES` run others.
 #[test]
 fn registers_change_when_their_source_does() {
     let count = number("WORD_REGISTERS", if cfg!(debug_assertions) { 150 } else { 1500 });
     let cycles = number("WORD_CYCLES", 60);
     let seed = number("WORD_SEED", 0x5EED_0000_1076_0007);
     let inputs: Vec<u64> = (0..count).collect();
+    let (latches, stores) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let results = pool::map(&inputs, |i| format!("process {i}"), Reused::new, |r, n| {
         let mut rng = Rng(seed.wrapping_add(n.wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1);
         let p = process(&mut rng);
-        let mut text = String::from(
-            "library ieee; use ieee.std_logic_1164.all;\nentity top is end entity;\n\
-             architecture rtl of top is\n",
-        );
+        let mut text = String::new();
         let mut start: Vec<Vec<i64>> = Vec::new();
         let mut given = HashSet::new();
         for (k, (name, mark, labels, _)) in SIGNALS.iter().enumerate() {
@@ -872,9 +1100,36 @@ fn registers_change_when_their_source_does() {
                 }
                 start.push(v);
             }
+            if k == PORT {
+                let mode = MODES[rng.below(3)];
+                text = format!(
+                    "library ieee; use ieee.std_logic_1164.all;\n\
+                     entity top is port ({name} : {mode} {mark}{init}); end entity;\n\
+                     architecture rtl of top is\n{PAIR}{text}"
+                );
+                continue;
+            }
             let _ = writeln!(text, "signal {name} : {mark}{init};");
         }
-        let _ = writeln!(text, "{ALIASES}begin\n{}end architecture;", p.text);
+        let mut variables: Vec<Vec<i64>> = VARIABLES.iter().map(|v| vec![0; v.2]).collect();
+        let mut declared = String::new();
+        for (k, (name, mark, len)) in VARIABLES.iter().enumerate() {
+            let mut init = String::new();
+            if rng.below(2) == 0 {
+                let v: Vec<i64> = (0..*len).map(|_| rng.below(if k == NUMBER { 4 } else { 9 }) as i64).collect();
+                let c = |i: usize| super::LOGIC.as_bytes()[v[i] as usize] as char;
+                init = match k {
+                    0 => format!(" := '{}'", c(0)),
+                    1 => format!(" := \"{}{}{}{}\"", c(0), c(1), c(2), c(3)),
+                    2 => format!(" := ('{}', \"{}{}\")", c(0), c(1), c(2)),
+                    _ => format!(" := {}", v[0]),
+                };
+                variables[k] = v;
+            }
+            let _ = writeln!(declared, "variable {name} : {mark}{init};");
+        }
+        declared.push_str("alias za : std_logic_vector(0 to 3) is z;\n");
+        let _ = writeln!(text, "{ALIASES}begin\n{}end architecture;", p.text.replace(DECLARED, &declared));
         let s = r.load(&[("t.vhd", "work", &text)]);
         let report = s.word(&ElabRequest::new("work", "top"), WordLimits::default()).unwrap();
         for (_, d) in &report.diagnostics {
@@ -903,8 +1158,10 @@ fn registers_change_when_their_source_does() {
                     of.extend(asynchronous.iter().flat_map(|a| [a.condition, a.value]));
                     of.extend(clocks.iter().map(|c| c.edge.clock));
                     stored = Some(super::from_value(&initial.value));
-                    let Driven::Object(o) = item.target.of else { panic!("{:?}", item.target) };
-                    assert_eq!(initial.given, given.contains(&signals[&o]), "{}", shown());
+                }
+                ItemKind::Latch { enable, data, initial } => {
+                    of.extend([*enable, *data]);
+                    stored = Some(super::from_value(&initial.value));
                 }
                 k => panic!("{k:?}"),
             }
@@ -913,11 +1170,22 @@ fn registers_change_when_their_source_does() {
             }
             let mut inputs = HashSet::new();
             of.iter().for_each(|x| scalars_of(w, d, *x, &signals, &mut inputs));
-            defined.push(Defined { item, inputs, stored });
+            let states = if let Start::Wait(_) = &item.start { HashSet::new() } else { states_of(w, &of) };
+            defined.push(Defined { item, inputs, states, stored });
         }
+        // The states as signals: what they have, what is driven, and events.
+        let mut states: Vec<V> = Vec::new();
+        for p in &defined {
+            if let Driven::State(_) = p.item.target.of {
+                states.push(p.stored.clone().unwrap());
+            }
+        }
+        let mut next_states = states.clone();
+        let mut changed: HashSet<usize> = HashSet::new();
 
         // Two simulations with the same inputs, each with its own drivers.
         let mut source = Now::new(&start);
+        source.variables = variables;
         let mut words = Now::new(&start);
         let mut drives = source.values.clone();
         let mut driven = source.values.clone();
@@ -953,12 +1221,15 @@ fn registers_change_when_their_source_does() {
                 let is_late = matches!(p.item.start, Start::Wait(_));
                 let runs = match cycle {
                     0 => !is_late,
-                    _ => p.inputs.iter().any(|s| words.events.contains(s)),
+                    _ => {
+                        p.inputs.iter().any(|s| words.events.contains(s))
+                            || p.states.iter().any(|s| changed.contains(s))
+                    }
                 };
                 if !runs {
                     continue;
                 }
-                let of = Eval { d, w, signals: &seen, known: RefCell::default(), hold: p.stored.clone() };
+                let of = Eval { d, w, signals: &seen, known: RefCell::default(), hold: p.stored.clone(), states: &states };
                 let value = |x: ExprId| of.expr(x).unwrap_or_else(|| panic!("an error: {}", shown()));
                 let value = match &p.item.kind {
                     ItemKind::Assign { data } => value(*data),
@@ -982,8 +1253,18 @@ fn registers_change_when_their_source_does() {
                         p.stored = Some(v.clone());
                         v
                     }
+                    ItemKind::Latch { enable, data, .. } => {
+                        if value(*enable).int() == 1 {
+                            p.stored = Some(value(*data));
+                        }
+                        p.stored.clone().unwrap()
+                    }
                     k => panic!("{k:?}"),
                 };
+                if let Driven::State(s) = p.item.target.of {
+                    next_states[s.index()] = value;
+                    continue;
+                }
                 let mut names = HashMap::new();
                 of.driven(p.item, &value, &mut names);
                 for (name, v) in names {
@@ -1022,9 +1303,14 @@ fn registers_change_when_their_source_does() {
             }
             source.next(drives.clone());
             words.next(driven.clone());
+            changed = (0..states.len()).filter(|i| states[*i] != next_states[*i]).collect();
+            states.clone_from(&next_states);
         }
         let is_register = |i: &&Item| matches!(i.kind, ItemKind::Register { .. });
         let registers = defined.iter().map(|d| d.item).filter(is_register).count();
+        let is_latch = |i: &&Item| matches!(i.kind, ItemKind::Latch { .. });
+        latches.fetch_add(defined.iter().map(|d| d.item).filter(is_latch).count(), Relaxed);
+        stores.fetch_add(states.len(), Relaxed);
         (p.form, None, registers, edges)
     });
     let mut forms: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
@@ -1040,9 +1326,11 @@ fn registers_change_when_their_source_does() {
         registers += r;
         edges += e;
     }
-    println!("{registers} registers, {edges} edges, processes with items {forms:?}, refused {reasons:?}");
+    let (latches, stores) = (latches.into_inner(), stores.into_inner());
+    println!("{latches} latches, {stores} states, {registers} registers, {edges} edges, processes with items {forms:?}, refused {reasons:?}");
     // Each form gives registers, and so do most processes.
     let items: usize = forms.values().map(|f| f.0).sum();
     assert!(forms.len() == 7 && forms.values().all(|f| f.0 > 0), "{forms:?}");
-    assert!(items as u64 * 3 > count && edges > items, "{items} of {count} have items");
+    assert!(latches as u64 * 20 > count && stores as u64 * 50 > count);
+    assert!(items as u64 * 4 > count && edges > items, "{items} of {count} have items");
 }

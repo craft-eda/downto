@@ -1,16 +1,18 @@
 //! The words of a unit: the items of its processes, and the refusals of those
 //! that have none.
 //!
-//! [`process`] lowers process statements, assertions and conditional signal
-//! assignments with an edge. Any other concurrent signal assignment is looked
+//! [`process`] lowers process statements, assertions and the concurrent signal
+//! assignments that can keep the value of their target or have an edge. Any other concurrent signal assignment is looked
 //! at first and lowered after. [`Lower::plan`] executes
 //! its statement and finds the reasons against items for it. Only where there
 //! is none are its expressions copied and its items made, so nothing is left
 //! of a process that is refused.
 mod edges;
+mod owners;
 mod parts;
 mod process;
 mod register;
+mod stored;
 
 use super::activity::{Observed, Reader, is_edge};
 use super::expr::{operands, renamed};
@@ -24,13 +26,14 @@ use super::names::{
 use super::sources::Drivers;
 use crate::base::{FastHasher, FastMap, FastSet};
 use crate::design::{
-    self, BaseType, Body, Bounds, Call, Callee, Choice, DeclarationId, DesignUnit, Elements,
-    ExprId, GlobalOrigin, IndexRange, Init, Known, Mode, ObjectId, ObjectKind, Operation,
+    self, BaseType, Body, Bounds, Call, Callee, Choice, DeclarationId, Design, DesignUnit,
+    Elements, ExprId, GlobalOrigin, IndexRange, Init, Known, Mode, ObjectId, ObjectKind, Operation,
     ParameterClass, ProcessId, ProcessOrigin, Range, RegionKind, Scope, Segment, Selector,
     Sensitivity, SpanId, StmtId, StmtKind, Type, TypeId, TypeKind, Unit, UnknownId, Value,
 };
 use parts::{Assigned, Atoms, Part as Place, joined};
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::hash::{Hash as _, Hasher as _};
 
 /// The most parts of one signal in an aggregate target that are compared one
@@ -219,6 +222,7 @@ struct Off {
 }
 
 pub(super) struct Lower<'a> {
+    design: &'a Design,
     of: &'a DesignUnit,
     unit: &'a Unit,
     number: usize,
@@ -226,6 +230,11 @@ pub(super) struct Lower<'a> {
     hidden: &'a Drivers<'a>,
     /// Why no statement of the unit has items, if that is so.
     without: Option<(Reason, &'static str)>,
+    /// Whether an external name can be the source of any signal.
+    external: bool,
+    /// The sources of its signals, and its type BOOLEAN, once they are needed.
+    owners: OnceCell<owners::Owners>,
+    boolean: OnceCell<Option<TypeId>>,
     max_steps: u64,
     types: Types<'a>,
     classes: Vec<Class>,
@@ -296,13 +305,14 @@ impl Entries {
 
 /// The words of the unit `number` of a design.
 pub(super) fn unit(
-    of: &DesignUnit,
+    design: &Design,
     number: usize,
     observed: &Observed,
     hidden: &Drivers<'_>,
     without: Option<(Reason, &'static str)>,
     max_steps: u64,
 ) -> WordUnit {
+    let of = &design.units[number];
     let unit = &*of.unit;
     let mut modes = FastMap::default();
     let mut guards = FastSet::default();
@@ -314,12 +324,16 @@ pub(super) fn unit(
         }
     }
     let mut lower = Lower {
+        design,
         of,
         unit,
         number,
         observed,
         hidden,
         without,
+        external: observed.external,
+        owners: OnceCell::new(),
+        boolean: OnceCell::new(),
         max_steps,
         types: Types::new(&unit.types),
         classes: classes(&unit.types),
@@ -424,7 +438,17 @@ impl<'a> Lower<'a> {
                 }
                 None
             }
-            None => self.plan(p, &mut faults),
+            None => {
+                let mut keeps = false;
+                let plan = self.plan(p, &mut keeps, &mut faults);
+                if keeps {
+                    // It can be a latch, whatever else was found.
+                    faults.first = None;
+                    let waits = self.waits(p, &mut faults);
+                    done = waits.and_then(|w| self.run(id, &w, &mut faults));
+                }
+                plan.filter(|_| !keeps)
+            }
         };
         let outcome = match (faults.first, plan) {
             (None, Some(plan)) => match self.items(id, &plan) {
@@ -463,7 +487,8 @@ impl<'a> Lower<'a> {
     }
 
     /// Whether [`Lower::run`] looks at the process: it has statements of its
-    /// own, is an assertion, or is a conditional assignment with an edge.
+    /// own, is an assertion, or is a conditional assignment with an edge or with
+    /// a path that assigns nothing.
     fn is_run(&self, p: &design::Process) -> bool {
         let kind = |s: &StmtId| &self.unit.stmts[s.index()].kind;
         let origin = match p.origin {
@@ -476,8 +501,12 @@ impl<'a> Lower<'a> {
                         .any(|s| matches!(kind(s), StmtKind::Unknown(_)))
             }
             ProcessOrigin::Assignment => p.body.iter().any(|s| match kind(s) {
-                StmtKind::If { branches, .. } => {
+                StmtKind::If {
+                    branches,
+                    otherwise,
+                } => {
                     branches.iter().any(|b| self.has_edge(b.condition))
+                        || self.leaves_out(branches.iter().map(|b| &b.body).chain([otherwise]))
                 }
                 _ => false,
             }),
@@ -486,10 +515,34 @@ impl<'a> Lower<'a> {
         origin && !p.postponed
     }
 
+    /// Whether one of the branches `bodies` of a conditional assignment assigns
+    /// nothing and another one does. A guarded assignment is none of these.
+    fn leaves_out<'s>(&self, bodies: impl Iterator<Item = &'s Vec<StmtId>>) -> bool {
+        let (mut some, mut none) = (false, false);
+        for b in bodies {
+            match b.as_slice() {
+                [] => none = true,
+                [s] => match &self.unit.stmts[s.index()].kind {
+                    StmtKind::SignalAssign { waveform, .. } if waveform.is_empty() => none = true,
+                    StmtKind::SignalAssign { .. } => some = true,
+                    _ => return false,
+                },
+                _ => return false,
+            }
+        }
+        some && none
+    }
+
     /// How the process waits, if it does in one place that is the first or
     /// last of its statements (LRM 10.2, 11.3, RTL 6.1.3.2).
     fn waits(&self, p: &'a design::Process, faults: &mut Faults<'_>) -> Option<Waits<'a>> {
-        if let Sensitivity::List(on) | Sensitivity::Inferred(on) = &p.sensitivity {
+        let on = match &p.sensitivity {
+            Sensitivity::List(on) | Sensitivity::Inferred(on) => Some(on.as_slice()),
+            // An assignment without a signal to read runs once (LRM 11.6, note 1).
+            Sensitivity::None if p.origin == ProcessOrigin::Assignment => Some(&[][..]),
+            Sensitivity::None => None,
+        };
+        if let Some(on) = on {
             return Some(Waits {
                 on,
                 condition: None,
@@ -620,8 +673,14 @@ impl<'a> Lower<'a> {
     }
 
     /// Execute the process, if it is of a form that has items. None where it
-    /// drives nothing, or where there is a fault.
-    fn plan(&mut self, p: &'a design::Process, faults: &mut Faults<'_>) -> Option<Plan<'a>> {
+    /// drives nothing, or where there is a fault. `keeps` tells that a simple or
+    /// conditional assignment can give its target what it has.
+    fn plan(
+        &mut self,
+        p: &'a design::Process,
+        keeps: &mut bool,
+        faults: &mut Faults<'_>,
+    ) -> Option<Plan<'a>> {
         if p.postponed {
             let message = "the process is postponed, and runs in the last delta cycle of a time \
                            alone (LRM 11.3, 14.7.5.3)";
@@ -672,7 +731,14 @@ impl<'a> Lower<'a> {
             self.check(l.value, Some(&mut reads), false, faults);
         }
         self.numeric(&paths, faults);
-        self.kept(target, &pieces, &paths, faults);
+        let kept = self.kept(target, &pieces, &paths);
+        match (kept, &paths.form) {
+            (Some(at), Form::Case { .. }) => {
+                let what = "a selected assignment that can keep the value of its target";
+                later(faults, self.unit.exprs[at.index()].span, what);
+            }
+            (kept, _) => *keeps = kept.is_some() && !p.postponed,
+        }
         self.switched_off(&paths, faults);
         if let Sensitivity::List(on) | Sensitivity::Inferred(on) = &p.sensitivity {
             self.waits_for(on, reads, faults);
@@ -1357,7 +1423,14 @@ impl<'a> Lower<'a> {
             let message = format!("{} has no driver that can be assigned", shown());
             faults.add(Reason::Unknown, span, message);
         }
-        let observed = match n.of {
+        self.unobserved(n.of, &n.part, span, faults);
+    }
+
+    /// Look for something that reads the activity of a signal that is driven
+    /// (WS-2).
+    fn unobserved(&self, of: Driven, part: &[Selector], span: SpanId, faults: &mut Faults<'_>) {
+        let shown = || shown(self.unit, of, part);
+        let observed = match of {
             Driven::Object(o) => self.observed.object(self.number, o),
             Driven::Global(g) => self.observed.global(self.unit, g),
             Driven::State(_) => None,
@@ -1396,11 +1469,11 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// Look for a path that assigns an element of a target what it has.
+    /// The value of a path that assigns an element of a target what it has.
     /// Whether that is a store or a read of a signal that others drive too is
-    /// for the slice that lowers latches to decide (WS-6). A delay, and a port
-    /// of mode `inout`, settle it: the signal is read.
-    fn kept(&self, whole: ExprId, pieces: &[Piece], paths: &Paths<'_>, faults: &mut Faults<'_>) {
+    /// for [`Lower::is_own`] to decide (WS-6). A delay, and a port of mode
+    /// `inout`, settle it: the signal is read.
+    fn kept(&self, whole: ExprId, pieces: &[Piece], paths: &Paths<'_>) -> Option<ExprId> {
         let range =
             (self.unit.exprs[whole.index()].ty.known()).and_then(|t| self.types.range((*t).into()));
         // The parts by object, and those that are at known steps of the value
@@ -1436,7 +1509,7 @@ impl<'a> Lower<'a> {
             }
         }
         if parts.is_empty() {
-            return;
+            return None;
         }
         placed.values_mut().for_each(|v| v.sort_unstable());
         for l in paths.leaves.iter().filter(|l| l.delay == Some(None)) {
@@ -1460,15 +1533,11 @@ impl<'a> Lower<'a> {
                     _ => parts.len() > PARTS || parts.iter().any(|p| overlap(p, &n.part)),
                 };
                 if keeps {
-                    let message = format!(
-                        "{} can keep its value on a path of the assignment, which is not lowered \
-                         by this version of the stage",
-                        shown(self.unit, n.of, &n.part)
-                    );
-                    faults.add(Reason::Unknown, self.unit.exprs[e.index()].span, message);
+                    return Some(e);
                 }
             }
         }
+        None
     }
 
     /// How many elements an array has; one for any other subtype.
