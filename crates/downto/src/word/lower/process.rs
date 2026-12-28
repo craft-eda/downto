@@ -11,11 +11,13 @@
 //! expressions stand behind those of the unit until the end. Then only those
 //! stay that an item uses, and none if the process is refused.
 use super::parts::{Assigned, Atom, Atoms, Missing, Part, joined};
-use super::{Data, Entries, Fault, Faults, Lower, Off, Piece, insert, later, place, twice};
+use super::{
+    Data, Entries, Fault, Faults, Lost, Lower, Off, Piece, Why, insert, later, place, twice,
+};
 use crate::base::{FastMap, FastSet};
 use crate::design::{
-    self, Association, Choice, ExprId, Init, Known, Mode, ObjectKind, ProcessId, Selector, SpanId,
-    StmtId, StmtKind, TypeId, Value,
+    self, Association, Choice, ExprId, GlobalOrigin, Init, Known, Mode, ObjectKind, ProcessId,
+    Selector, SpanId, StmtId, StmtKind, TypeId, Value,
 };
 use crate::word::expr::operands;
 use crate::word::model::{
@@ -222,8 +224,8 @@ impl<'a> Lower<'a> {
     pub(super) fn run(&mut self, id: ProcessId, faults: &mut Faults<'_>) -> Option<Done> {
         let (first, types) = (self.out.exprs.len(), self.types.added.len());
         let mut spare = std::mem::take(&mut self.spare);
-        let mut driven = Vec::new();
-        let atoms = self.atoms(id, &mut spare.values, &mut driven, faults);
+        let (mut driven, mut lost) = (Vec::new(), Vec::new());
+        let atoms = self.atoms(id, &mut spare.values, &mut driven, &mut lost);
         let before = Slot {
             held: Held::Before,
             delay: None,
@@ -249,6 +251,14 @@ impl<'a> Lower<'a> {
             true => self.results(&mut run, id, first, faults),
             false => Vec::new(),
         };
+        // An execution has looked at those that it reached.
+        for (span, why) in lost {
+            match why {
+                Why::Unknown(u) => faults.unknown(u, span),
+                Why::Force => faults.add(Reason::Force, span, FORCED),
+                Why::Form(what) => later(faults, span, what),
+            }
+        }
         run.entries.clear();
         self.spare = Spare {
             entries: run.entries,
@@ -271,19 +281,20 @@ impl<'a> Lower<'a> {
 
     /// The parts that the statements of the process assign, those that are not
     /// executed included: each of them has a driver (LRM 14.7.2). The signals
-    /// among them are added to `driven`.
+    /// among them are added to `driven`, and what can assign to one that has
+    /// no name here to `lost`.
     fn atoms(
         &self,
         id: ProcessId,
         seen: &mut Values,
         driven: &mut Vec<Target>,
-        faults: &mut Faults<'_>,
+        lost: &mut Vec<Lost>,
     ) -> Atoms {
         seen.forget(self.unit.exprs.len());
         let mut names: Vec<(Driven, Shape, Vec<Assigned>)> = Vec::new();
         let mut at: FastMap<Driven, usize> = FastMap::default();
         let mut todo: Vec<ExprId> = Vec::new();
-        for target in self.targets(id) {
+        for (target, is_signal) in self.targets(id, lost) {
             todo.push(target);
             while let Some(e) = todo.pop() {
                 if seen.has(e) {
@@ -295,19 +306,33 @@ impl<'a> Lower<'a> {
                     todo.extend(list.iter().rev().map(|a| a.value));
                     continue;
                 }
+                // A variable has no driver, so one that no execution reaches
+                // does not matter.
+                let mut lose = |why| {
+                    if is_signal {
+                        lost.push((x.span, why));
+                    }
+                };
                 let Some(n) = name(self.unit, &self.types, e) else {
-                    // A parameter of a subprogram is none either.
+                    lose(match &x.kind {
+                        design::ExprKind::Unknown(u) => Why::Unknown(*u),
+                        _ => Why::Form("a target that is no name of an object"),
+                    });
                     continue;
                 };
-                let is_variable = matches!(
-                    n.of,
-                    Driven::Object(o) if self.unit.objects[o.index()].kind
-                        == ObjectKind::Variable { shared: false }
-                );
-                if !is_variable {
-                    if !self.is_signal(n.of) {
-                        continue;
-                    }
+                let is_right = match is_signal {
+                    true => self.is_signal(n.of),
+                    false => matches!(
+                        n.of,
+                        Driven::Object(o) if self.unit.objects[o.index()].kind
+                            == ObjectKind::Variable { shared: false }
+                    ),
+                };
+                if !is_right {
+                    lose(Why::Form("a target that is no signal of the design"));
+                    continue;
+                }
+                if is_signal {
                     driven.push(Target {
                         of: n.of,
                         part: n.part.clone(),
@@ -315,17 +340,29 @@ impl<'a> Lower<'a> {
                 }
                 let whole = match (n.of, n.end) {
                     (_, Some(End::Unknown(u))) => {
-                        faults.unknown(u, x.span);
+                        lose(Why::Unknown(u));
                         continue;
                     }
-                    // Nothing is denoted there.
-                    (_, Some(End::Outside)) => continue,
+                    (_, Some(End::Outside)) => {
+                        lose(Why::Form("a target with an index outside the index range"));
+                        continue;
+                    }
                     (Driven::Object(o), _) => self.unit.objects[o.index()].ty,
-                    (Driven::Global(g), _) => self.unit.globals[g.index()].ty,
+                    (Driven::Global(g), _) => {
+                        let g = &self.unit.globals[g.index()];
+                        if let GlobalOrigin::External(_) = g.origin {
+                            lose(Why::Form("an external name"));
+                        }
+                        g.ty
+                    }
                     (Driven::State(_), _) => continue,
                 };
-                let Known::Known(whole) = whole else {
-                    continue;
+                let whole = match whole {
+                    Known::Known(whole) => whole,
+                    Known::Unknown(u) => {
+                        lose(Why::Unknown(u));
+                        continue;
+                    }
                 };
                 if n.is_null() {
                     continue;
@@ -462,8 +499,7 @@ impl<'a> Lower<'a> {
                 StmtKind::Call(_) => later(faults, s.span, "a procedure call"),
                 StmtKind::Wait { .. } => later(faults, s.span, "a wait statement"),
                 StmtKind::Force { .. } | StmtKind::Release { .. } => {
-                    let message = "a signal is forced or released (LRM 10.5.2.1)";
-                    faults.add(Reason::Force, s.span, message);
+                    faults.add(Reason::Force, s.span, FORCED);
                 }
                 StmtKind::Next { .. } | StmtKind::Exit { .. } | StmtKind::Return { .. } => {
                     later(faults, s.span, "a statement of this form");
@@ -1044,6 +1080,10 @@ impl<'a> Lower<'a> {
             Some(End::Dynamic) => self.steps(run, n, new.span, faults),
             Some(_) => None,
         };
+        // The part of the value that is for this name, where it has to be taken
+        // apart: with the index values of the object, which an alias or an
+        // aggregate can see with others.
+        let mut own: Option<Option<ExprId>> = None;
         for i in atoms {
             let old = run.slots[i];
             let atom = &run.atoms.list[i];
@@ -1073,15 +1113,35 @@ impl<'a> Lower<'a> {
                         true => Cow::Borrowed(&atom.part),
                         false => Cow::Owned(atom.part.common(&part)),
                     };
-                    let mut way = p.path.clone();
-                    way.extend(part.way(&common));
+                    let inner = part.way(&common);
                     let into = atom.part.way(&common);
                     let mut shape = atom.shape;
                     let whole = self.types.of(shape);
                     let at = self.out.exprs[x.index()].span;
                     let entries = &mut run.entries;
+                    let (x, way) = match (inner.as_slice(), n.shape) {
+                        ([_, ..], Some(shape)) => {
+                            let own = *own.get_or_insert_with(|| {
+                                let ty = self.types.of(shape);
+                                let v = self.taken(entries, x, &p.path, ty, at);
+                                self.or_fault(v, faults)
+                            });
+                            (own, inner.as_slice())
+                        }
+                        _ => (Some(x), p.path.as_slice()),
+                    };
+                    let Some(x) = x else {
+                        run.set(
+                            i,
+                            Slot {
+                                held: Held::Fault,
+                                ..old
+                            },
+                        );
+                        continue;
+                    };
                     if all {
-                        let v = self.taken(entries, x, &way, whole, at);
+                        let v = self.taken(entries, x, way, whole, at);
                         self.or_fault(v, faults).map_or(Held::Fault, Held::Value)
                     } else if let Held::Value(base) = base {
                         let mut steps = Vec::with_capacity(into.len() + rest.len());
@@ -1096,7 +1156,7 @@ impl<'a> Lower<'a> {
                             false => self.out.exprs[x.index()].ty,
                         };
                         steps.extend(rest.iter().cloned());
-                        let v = self.taken(entries, x, &way, to, at);
+                        let v = self.taken(entries, x, way, to, at);
                         match self.or_fault(v, faults) {
                             Some(value) => {
                                 let kind = ExprKind::Update {
@@ -1601,6 +1661,8 @@ fn select(conditions: &[Option<ExprId>], slots: &[Slot]) -> Option<ExprKind> {
         otherwise: value(otherwise)?,
     })
 }
+
+const FORCED: &str = "a signal is forced or released (LRM 10.5.2.1)";
 
 /// What an assignment gives to its target.
 struct New {

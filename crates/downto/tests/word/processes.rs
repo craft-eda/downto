@@ -112,6 +112,113 @@ struct Object {
     ty: Option<Ty>,
     form: Form,
     is_signal: bool,
+    views: Vec<View>,
+}
+
+/// An alias of an object or of a part of it (LRM 6.6.2).
+#[derive(Clone)]
+struct View {
+    name: String,
+    /// Its declaration, without the last semicolon.
+    text: String,
+    /// The way to the object or array that it is of, or is of a slice of.
+    way: Vec<Way>,
+    /// How far from the left of that array it begins, and its length, if it is
+    /// not of the whole.
+    slice: Option<(usize, usize)>,
+    /// With its own index values.
+    form: Form,
+    /// Whether the elements have the index values of the object.
+    is_same: bool,
+}
+
+impl View {
+    /// The object under its own name.
+    fn of(o: &Object) -> Self {
+        Self {
+            name: o.name.clone(),
+            text: String::new(),
+            way: Vec::new(),
+            slice: None,
+            form: o.form.clone(),
+            is_same: true,
+        }
+    }
+
+    /// Whether it is of the whole object.
+    fn is_whole(&self) -> bool {
+        self.way.is_empty() && self.slice.is_none()
+    }
+}
+
+/// Aliases of an object and of its aliases.
+fn views(o: &Object, rng: &mut Rng) -> Vec<View> {
+    let mut out: Vec<View> = Vec::new();
+    for k in 0..rng.below(4) {
+        let of = match out.len() {
+            n if n > 0 && rng.below(2) == 0 => out[rng.below(n)].clone(),
+            _ => View::of(o),
+        };
+        let name = format!("{}_z{k}", o.name);
+        let mut view = View { name: name.clone(), ..of.clone() };
+        match &of.form {
+            Form::Array { labels, element, mark: Some(mark) } => {
+                let mut denoted = of.name.clone();
+                let mut len = labels.len();
+                let mut start = 0;
+                if len > 2 && rng.below(2) == 0 {
+                    len = 2 + rng.below(len - 2);
+                    start = rng.below(labels.len() - len + 1);
+                    let word = if labels[0] < labels[1] { "to" } else { "downto" };
+                    let _ = write!(denoted, "({} {word} {})", labels[start], labels[start + len - 1]);
+                    view.slice = Some((of.slice.map_or(0, |s| s.0) + start, len));
+                }
+                let part = &labels[start..start + len];
+                if rng.below(5) == 0 {
+                    // Without a subtype it has the index values it is of.
+                    view.text = format!("alias {name} is {denoted}");
+                    view.form = Form::Array {
+                        labels: part.to_vec(),
+                        element: element.clone(),
+                        mark: Some(*mark),
+                    };
+                    out.push(view);
+                    continue;
+                }
+                let least = match *mark {
+                    "low" => rng.below(9) as i64 - 4,
+                    _ => rng.below(5) as i64,
+                };
+                let mut own: Vec<i64> = (least..least + len as i64).collect();
+                let mut word = "to";
+                if rng.below(2) == 0 {
+                    own.reverse();
+                    word = "downto";
+                }
+                view.text = format!(
+                    "alias {name} : {mark}({} {word} {}) is {denoted}",
+                    own[0],
+                    own[len - 1]
+                );
+                view.is_same &= own == part;
+                view.form = Form::Array { labels: own, element: element.clone(), mark: Some(*mark) };
+            }
+            Form::Array { labels, element, mark: None } if o.ty == Some(Ty::Rows) && of.way.is_empty() => {
+                let i = rng.below(labels.len());
+                view.text = format!("alias {name} is {}({})", of.name, labels[i]);
+                view.way.push(Way::At(i));
+                view.form = (**element).clone();
+            }
+            Form::Pair => {
+                view.text = format!("alias {name} is {}.h", of.name);
+                view.way.push(Way::At(1));
+                view.form = of.form.element(1);
+            }
+            _ => view.text = format!("alias {name} is {}", of.name),
+        }
+        out.push(view);
+    }
+    out
 }
 
 /// A step into an object, by place from the left.
@@ -119,20 +226,23 @@ struct Object {
 enum Way {
     At(usize),
     Slice(usize, usize),
-    /// The value of the expression is the index value.
-    Index(usize),
+    /// The value of the expression is the index value, which selects from the
+    /// elements from a place on that have these.
+    Index { value: usize, start: usize, labels: Vec<i64>, is_same: bool },
 }
 
 #[derive(Clone)]
 struct To {
     object: usize,
     way: Vec<Way>,
+    /// In an aggregate, the length of a slice; none for an element.
+    slice: Option<usize>,
 }
 
 /// A sequential statement. Expressions are numbers in [`Process::exprs`].
 enum St {
     /// The values with their conditions, the last one without, and the names
-    /// that get an element each if there are several.
+    /// that get an element or slice each if there are several.
     Assign(Vec<To>, Vec<(usize, Option<usize>)>),
     If(Vec<(usize, Vec<St>)>, Vec<St>),
     /// It leaves everything as it is, and reads what it names.
@@ -190,14 +300,23 @@ impl Maker<'_> {
     fn add(&mut self, text: &str, mark: &str) -> (usize, String) {
         let mut out = String::new();
         let mut names = Vec::new();
-        for (is_name, piece) in pieces(text) {
+        let mut list = pieces(text).into_iter().peekable();
+        while let Some((is_name, piece)) = list.next() {
             let twin = format!("{piece}_v");
             let of = self.of.objects.iter().position(|o| is_name && o.name == twin);
             let of = of.filter(|v| self.ready.contains(v) || self.rng.below(60) == 0);
             match of.filter(|_| self.rng.below(3) > 0) {
                 Some(v) => {
                     names.push(v);
-                    out += &twin;
+                    // The name of an element has the index values of the
+                    // object.
+                    let is_all = !list.peek().is_some_and(|n| n.1.starts_with(['(', '\'', '.']));
+                    let views = self.of.objects[v].views.iter();
+                    let views: Vec<_> = views.filter(|v| is_all && v.is_whole()).collect();
+                    match views.is_empty() || self.rng.below(2) == 0 {
+                        true => out += &twin,
+                        false => out += &views[self.rng.below(views.len())].name,
+                    }
                 }
                 None => out += &piece,
             }
@@ -224,9 +343,13 @@ impl Maker<'_> {
     /// A random name of a part of an object, with its text and form, and the
     /// mark of its type if it is a slice.
     fn target(&mut self, object: usize, whole: bool) -> (To, String, Form) {
-        let mut form = self.of.objects[object].form.clone();
-        let mut text = self.of.objects[object].name.clone();
-        let mut way = Vec::new();
+        let of = &self.of.objects[object];
+        let views: Vec<&View> = of.views.iter().filter(|v| !whole || v.is_whole()).collect();
+        let view = match views.is_empty() || self.rng.below(2) == 0 {
+            true => View::of(of),
+            false => views[self.rng.below(views.len())].clone(),
+        };
+        let View { mut form, name: mut text, mut way, mut is_same, mut slice, .. } = view;
         while !whole && form.len() > 0 && self.rng.below(5) > 0 {
             let i = self.rng.below(form.len());
             match &form {
@@ -243,7 +366,7 @@ impl Maker<'_> {
                                 labels[start],
                                 labels[start + len - 1]
                             );
-                            way.push(Way::Slice(start, len));
+                            slice = Some((slice.map_or(0, |s| s.0) + start, len));
                             form = Form::Array {
                                 labels: (0..len as i64).collect(),
                                 element: Box::new(form.element(0)),
@@ -264,16 +387,22 @@ impl Maker<'_> {
                             };
                             let (e, shown) = self.add(&e, mark);
                             let _ = write!(text, "({shown})");
-                            way.push(Way::Index(e));
+                            way.push(Way::Index {
+                                value: e,
+                                start: slice.take().map_or(0, |s| s.0),
+                                labels: labels.clone(),
+                                is_same,
+                            });
                         }
                         _ => {
                             match is_color {
                                 true => text += &format!("({})", COLORS[i]),
                                 false => text += &format!("({})", labels[i]),
                             }
-                            way.push(Way::At(i));
+                            way.push(Way::At(slice.take().map_or(0, |s| s.0) + i));
                         }
                     }
+                    is_same = true;
                     form = form.element(i);
                 }
                 Form::Pair => {
@@ -284,7 +413,8 @@ impl Maker<'_> {
                 Form::Scalar(_) => unreachable!("it has no elements"),
             }
         }
-        (To { object, way }, text, form)
+        way.extend(slice.map(|(start, len)| Way::Slice(start, len)));
+        (To { object, way, slice: None }, text, form)
     }
 
     /// A value for a target.
@@ -342,13 +472,25 @@ impl Maker<'_> {
         let (to, mut text, form) = self.target(object, whole);
         let mut targets = vec![to];
         // The names in an aggregate are static (LRM 10.5.2.1, 10.6.2.1).
-        let is_static = |to: &To| !to.way.iter().any(|w| matches!(w, Way::Index(_)));
-        if matches!(form, Form::Scalar(Ty::Logic)) && !whole && is_static(&targets[0]) {
+        let is_static = |to: &To| !to.way.iter().any(|w| matches!(w, Way::Index { .. }));
+        // An element, or a slice with its length.
+        let part = |form: &Form| match form {
+            Form::Scalar(Ty::Logic) => Some(None),
+            Form::Array { labels, mark: Some("std_logic_vector"), .. } => Some(Some(labels.len())),
+            _ => None,
+        };
+        let mut count = 0;
+        if let (Some(first), false, true) = (part(&form), whole, is_static(&targets[0])) {
             let other = self.any(is_signal);
-            let (to, shown, form) = self.target(other, false);
-            if matches!(form, Form::Scalar(Ty::Logic)) && other != object && is_static(&to) {
+            let (mut to, shown, form) = self.target(other, false);
+            if let Some(second) = part(&form)
+                && other != object
+                && is_static(&to)
+            {
                 text = format!("({text}, {shown})");
+                (targets[0].slice, to.slice) = (first, second);
                 targets.push(to);
+                count = first.unwrap_or(1) + second.unwrap_or(1);
             }
         }
         let mut values = Vec::new();
@@ -357,8 +499,11 @@ impl Maker<'_> {
             let (value, text) = match targets.len() {
                 1 => self.value_for(&targets[0], &form),
                 _ => {
-                    let [a, b] = [(); 2].map(|()| expression(Ty::Logic, 1, self.rng));
-                    self.add(&format!("pair_of'({a}, {b})"), "pair_of")
+                    let list: Vec<String> =
+                        (0..count).map(|_| expression(Ty::Logic, 1, self.rng)).collect();
+                    let list = list.join(", ");
+                    let text = format!("std_logic_vector'({list})");
+                    self.add(&text, &format!("std_logic_vector(0 to {})", count - 1))
                 }
             };
             shown += &text;
@@ -422,6 +567,7 @@ fn process(rng: &mut Rng) -> Process {
                 ty: Some(ty),
                 form: form(ty, mark),
                 is_signal: false,
+                views: Vec::new(),
             });
         }
     }
@@ -446,7 +592,11 @@ fn process(rng: &mut Rng) -> Process {
             ty,
             form: ty.map_or(Form::Pair, |t| form(t, mark)),
             is_signal: true,
+            views: Vec::new(),
         });
+    }
+    for o in &mut objects {
+        o.views = views(o, rng);
     }
     if objects.iter().all(|o| o.is_signal) {
         return process(rng);
@@ -474,9 +624,9 @@ fn process(rng: &mut Rng) -> Process {
             // Element by element.
             for i in 0..4 {
                 let (to, name, element) = {
-                    let (mut to, name, _) = m.target(o, true);
+                    let (mut to, name, seen) = m.target(o, true);
                     to.way.push(Way::At(i));
-                    let label = match (&form, m.of.objects[o].ty) {
+                    let label = match (&seen, m.of.objects[o].ty) {
                         (_, Some(Ty::Colors)) => COLORS[i].to_owned(),
                         (Form::Array { labels, .. }, _) => labels[i].to_string(),
                         _ => unreachable!("an array has 4 elements"),
@@ -514,7 +664,9 @@ fn span(form: &Form, way: &[Way]) -> (usize, usize, bool) {
                 form = form.element(*i);
             }
             Way::Slice(i, len) => return (start + before(*i), len * form.element(0).count(), false),
-            Way::Index(_) => return (start, form.count(), true),
+            Way::Index { start: first, labels, .. } => {
+                return (start + before(*first), labels.len() * form.element(0).count(), true);
+            }
         }
     }
     (start, form.count(), false)
@@ -545,9 +697,14 @@ impl Process {
                         return false;
                     }
                     let mut indexes = t.way.iter().filter_map(|w| match w {
-                        Way::Index(e) => Some(*e),
+                        Way::Index { value, .. } => Some(*value),
                         _ => None,
                     });
+                    // An index of an alias with index values of its own.
+                    let other = |w: &Way| matches!(w, Way::Index { is_same: false, .. });
+                    if t.way.iter().any(other) {
+                        return false;
+                    }
                     let known = indexes.all(|e| read(e, at));
                     if !dynamic {
                         at[t.object][start..start + len].fill(true);
@@ -601,10 +758,10 @@ fn fix(body: &mut [St], objects: &[Object], index: &dyn Fn(usize) -> Option<i64>
                 for t in to {
                     let mut form = objects[t.object].form.clone();
                     for w in &mut t.way {
-                        if let (Way::Index(e), Form::Array { labels, .. }) = (&w, &form)
-                            && let Some(i) = index(*e)
+                        if let Way::Index { value, start, labels, .. } = &w
+                            && let Some(i) = index(*value)
                         {
-                            *w = Way::At(labels.iter().position(|l| *l == i).unwrap());
+                            *w = Way::At(start + labels.iter().position(|l| *l == i).unwrap());
                         }
                         form = form.element(if let Way::At(i) = w { *i } else { 0 });
                     }
@@ -665,12 +822,12 @@ impl Machine<'_> {
                         let mut form = self.process.objects[t.object].form.clone();
                         let mut way = Vec::new();
                         for w in &t.way {
-                            let at = match (w, &form) {
-                                (Way::Index(e), Form::Array { labels, .. }) => {
-                                    let i = self.value(*e)?.int();
-                                    Way::At(labels.iter().position(|l| *l == i)?)
+                            let at = match w {
+                                Way::Index { value, start, labels, .. } => {
+                                    let i = self.value(*value)?.int();
+                                    Way::At(start + labels.iter().position(|l| *l == i)?)
                                 }
-                                (w, _) => w.clone(),
+                                w => w.clone(),
                             };
                             if let Way::At(i) = at {
                                 form = form.element(i);
@@ -679,11 +836,14 @@ impl Machine<'_> {
                         }
                         places.push(way);
                     }
-                    for (k, (t, way)) in to.iter().zip(&places).enumerate() {
-                        let v = match to.len() {
-                            1 => v.clone(),
-                            _ => v.list()[k].clone(),
+                    let mut next = 0;
+                    for (t, way) in to.iter().zip(&places) {
+                        let v = match (to.len(), t.slice) {
+                            (1, _) => v.clone(),
+                            (_, None) => v.list()[next].clone(),
+                            (_, Some(len)) => V::List(v.list()[next..next + len].to_vec()),
                         };
+                        next += t.slice.unwrap_or(1);
                         store(&mut self.values[t.object], way, v);
                         let form = &self.process.objects[t.object].form;
                         let (start, len, _) = span(form, way);
@@ -721,7 +881,7 @@ fn store(at: &mut V, way: &[Way], v: V) {
     match w {
         Way::At(i) => store(&mut list[*i], rest, v),
         Way::Slice(i, len) => list[*i..i + len].clone_from_slice(v.list()),
-        Way::Index(_) => unreachable!("it has its place"),
+        Way::Index { .. } => unreachable!("it has its place"),
     }
 }
 
@@ -740,6 +900,7 @@ fn source(p: &Process, missing: usize) -> String {
     let declare = |text: &mut String, class: &str, is_signal: bool| {
         for o in p.objects.iter().filter(|o| o.is_signal == is_signal) {
             let _ = writeln!(text, "{class} {} : {};", o.name, o.mark);
+            o.views.iter().for_each(|v| *text += &format!("{};\n", v.text));
         }
     };
     let list = INPUTS.iter().map(|i| i.0).enumerate();

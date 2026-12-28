@@ -1857,9 +1857,11 @@ impl<'a> Lower<'a> {
     }
 
     /// What the statements of the process `id` and of the subprograms it
-    /// declares assign to, in the order of the source: the target of an
-    /// assignment, or what a call can assign.
-    fn targets(&self, id: ProcessId) -> Vec<ExprId> {
+    /// declares assign to, in the order of the source, executed or not: the
+    /// target of an assignment, or what a call can assign, each with whether
+    /// it is one for a signal. What can assign to a signal that no expression
+    /// tells is added to `lost`.
+    fn targets(&self, id: ProcessId, lost: &mut Vec<Lost>) -> Vec<(ExprId, bool)> {
         let mut names = Vec::new();
         let mut todo: Vec<StmtId> = Vec::new();
         for s in self.declared.get(&id).into_iter().flatten().rev() {
@@ -1869,22 +1871,35 @@ impl<'a> Lower<'a> {
         }
         todo.extend(self.unit.processes[id.index()].body.iter().rev());
         while let Some(s) = todo.pop() {
-            match &self.unit.stmts[s.index()].kind {
+            let stmt = &self.unit.stmts[s.index()];
+            let mut lose = |why| lost.push((stmt.span, why));
+            match &stmt.kind {
+                StmtKind::Unknown(u) => lose(Why::Unknown(*u)),
                 StmtKind::SignalAssign {
                     target, waveform, ..
-                } if !waveform.is_empty() => names.push(*target),
-                StmtKind::VariableAssign { target, .. } => names.push(*target),
-                StmtKind::Call(c) => {
-                    if let Callee::Subprogram(s) = &c.callee {
+                } if !waveform.is_empty() => names.push((*target, true)),
+                StmtKind::VariableAssign { target, .. } => names.push((*target, false)),
+                // These are signal assignments too (LRM 10.5.2.1).
+                StmtKind::Force { .. } | StmtKind::Release { .. } => lose(Why::Force),
+                StmtKind::Call(c) => match &c.callee {
+                    Callee::Unknown(u) => lose(Why::Unknown(*u)),
+                    // A predefined procedure has no parameter of class signal.
+                    Callee::Operation(_) => {}
+                    Callee::Subprogram(s) => {
                         let parameters = &self.unit.subprograms[s.index()].parameters;
                         for (p, x) in parameters.iter().zip(&c.arguments) {
-                            let written = matches!(p.mode, Some(Mode::Out | Mode::Inout));
+                            let written = p.mode != Some(Mode::In);
                             if p.class == ParameterClass::Signal && written {
-                                names.extend(x);
+                                match x {
+                                    Some(x) => names.push((*x, true)),
+                                    None => {
+                                        lose(Why::Form("a call without an actual for a signal"))
+                                    }
+                                }
                             }
                         }
                     }
-                }
+                },
                 StmtKind::If {
                     branches,
                     otherwise,
@@ -1909,7 +1924,7 @@ impl<'a> Lower<'a> {
         let mut out = Vec::new();
         let mut targets: FastSet<ExprId> = FastSet::default();
         let mut names = Vec::new();
-        for target in self.targets(id) {
+        for (target, _) in self.targets(id, &mut Vec::new()) {
             names.push(target);
             while let Some(e) = names.pop() {
                 // The assignments of a conditional assignment share theirs.
@@ -1933,6 +1948,21 @@ impl<'a> Lower<'a> {
         }
         distinct(out)
     }
+}
+
+/// A place at which a process can assign to a signal that the stage cannot
+/// name.
+type Lost = (SpanId, Why);
+
+/// Why it cannot.
+#[derive(Clone, Copy)]
+enum Why {
+    /// The design does not know what it is.
+    Unknown(UnknownId),
+    /// The assignment forces or releases the signal.
+    Force,
+    /// It is of this form.
+    Form(&'static str),
 }
 
 /// The first of those of `list` that are the same.
