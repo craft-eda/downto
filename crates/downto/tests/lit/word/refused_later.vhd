@@ -1,17 +1,18 @@
--- What a later version of the stage lowers is refused with `unknown`: process
--- statements, concurrent calls and assertions, a target that keeps its value,
--- guards, edges, calls of functions with a body, an index of the target that is
--- not static, and a driver that is 'Z' in part (WS-6 to WS-10, WS-12).
+-- What a later version of the stage lowers is refused with `unknown`: concurrent
+-- calls, a target that keeps its value, guards, edges, calls of functions with a
+-- body, an index of the target of a concurrent assignment that is not static, and
+-- a driver that is 'Z' in part (WS-6 to WS-10, WS-12).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
--- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process statement is not lowered by this version of the stage
+-- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: u(1) can keep its value, or a part of it, on a path of the process, which is not lowered by this version of the stage
 -- CHECK-NEXT: without item: s(0), u(1)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a concurrent procedure call is not lowered by this version of the stage
 -- CHECK-NEXT: without item: s(1)
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a concurrent assertion is not lowered by this version of the stage
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: no items
+-- CHECK-NEXT: left out: assertion at t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the target keeps its value where no condition of the assignment holds, which this version of the stage does not lower
 -- CHECK-NEXT: without item: s(2)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the target keeps its value where the waveform is unaffected, which this version of the stage does not lower
@@ -37,9 +38,8 @@
 -- CHECK-NEXT: process in block 1 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a read of the implicit signal GUARD is not lowered by this version of the stage
 -- CHECK-NEXT: without item: s(11)
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the drivers of s(0) and other signals have no items: a process statement is not lowered by this version of the stage (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the drivers of s(0) and other signals have no items: u(1) can keep its value, or a part of it, on a path of the process, which is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(1) has no item: a concurrent procedure call is not lowered by this version of the stage (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the process has no items: a concurrent assertion is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(2) has no item: the target keeps its value where no condition of the assignment holds, which this version of the stage does not lower (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(3) has no item: the target keeps its value where the waveform is unaffected, which this version of the stage does not lower (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(4) has no item: the target keeps its value where the waveform is unaffected, which this version of the stage does not lower (in work.top(rtl))

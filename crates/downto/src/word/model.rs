@@ -187,6 +187,8 @@ pub struct Alternative {
 pub enum Step {
     /// An index per dimension.
     Index(Vec<ExprId>),
+    /// The step after it, if any, selects from the slice, so an index outside
+    /// the slice is an error also where the object has it.
     Slice(Bounds),
     /// A record element by position.
     Field(u32),
@@ -352,7 +354,7 @@ pub enum Source {
 pub struct Process {
     pub outcome: Outcome,
     /// The places of the assertion and report statements that no item stands
-    /// for.
+    /// for; none of a process that is refused.
     pub assertions: Vec<SpanId>,
 }
 

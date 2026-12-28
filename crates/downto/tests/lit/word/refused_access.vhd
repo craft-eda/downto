@@ -23,7 +23,7 @@
 -- CHECK-NEXT: data: '0'
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a call of a function with a body is not lowered by this version of the stage
 -- CHECK-NEXT: without item: q
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process statement is not lowered by this version of the stage
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: x can be read before it is assigned, so that it has a value from an earlier run, which is not lowered by this version of the stage
 -- CHECK-NEXT: without item: t
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 2
 -- CHECK-NEXT: item 2: assign u : type 0, start run, from t.vhd:{{[0-9.]+}}
@@ -37,7 +37,7 @@
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: a part of a condition of the assignment reads or makes an access value, which is not lowered (in work.allocates(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of o has no item: the design has something it does not know, which can read the activity of o (in work.allocates(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of q has no item: a call of a function with a body is not lowered by this version of the stage (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of t has no item: a process statement is not lowered by this version of the stage (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of t has no item: x can be read before it is assigned, so that it has a value from an earlier run, which is not lowered by this version of the stage (in work.top(rtl))
 -- FILE: t.vhd
 package p is
   type int_ptr is access integer;

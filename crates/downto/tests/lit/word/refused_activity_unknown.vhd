@@ -10,7 +10,7 @@
 -- CHECK: unit 0: work.callee(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design has something it does not know, which can read the activity of s
 -- CHECK-NEXT: without item: s
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process statement is not lowered by this version of the stage
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a procedure call is not lowered by this version of the stage
 -- CHECK-NEXT: without item: c
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK: unit 1: work.named(rtl)
@@ -18,13 +18,13 @@
 -- CHECK-NEXT: without item: s
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design has something it does not know, which can read the activity of o
 -- CHECK-NEXT: without item: o
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process statement is not lowered by this version of the stage
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process without a sensitivity list is not lowered by this version of the stage
 -- CHECK-NEXT: without item: c
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK: unit 2: work.stated(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design has something it does not know, which can read the activity of s
 -- CHECK-NEXT: without item: s
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process statement is not lowered by this version of the stage
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the design does not know the value assigned
 -- CHECK-NEXT: without item: mn
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK: unit 3: work.below(rtl)
@@ -32,7 +32,7 @@
 -- CHECK-NEXT: without item: o
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK: unit 4: work.parts(rtl)
--- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process statement is not lowered by this version of the stage
+-- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: no items
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK: unit 5: work.clean(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: items 0
@@ -47,18 +47,18 @@
 -- CHECK-NEXT: data: a
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of s has no item: the design has something it does not know, which can read the activity of s (in work.callee(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of c has no item: a process statement is not lowered by this version of the stage (in work.callee(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: subprogram count_bit is an instance of a generic subprogram, which is not lowered (in work.callee(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of c has no item: a procedure call is not lowered by this version of the stage (in work.callee(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of s has no item: the design has something it does not know, which can read the activity of s (in work.named(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of o has no item: the design has something it does not know, which can read the activity of o (in work.named(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of c has no item: a process statement is not lowered by this version of the stage (in work.named(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of c has no item: a process without a sensitivity list is not lowered by this version of the stage (in work.named(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a name of the sensitivity clause is not evaluated (object) (in work.named(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of s has no item: the design has something it does not know, which can read the activity of s (in work.stated(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of mn has no item: a process statement is not lowered by this version of the stage (in work.stated(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the value assigned is an aggregate of several dimensions, which is not lowered (in work.stated(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of mn has no item: the design does not know the value assigned (in work.stated(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: the value assigned is an aggregate of several dimensions, which is not lowered (in work.stated(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of o has no item: the design has something it does not know, which can read the activity of o (in work.below(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the actual of port o of instance x is not lowered where the parts of the port or a conversion of it are associated (in work.parts(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the process has no items: a process statement is not lowered by this version of the stage (in work.parts(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of work.p.common has no item: the design has something it does not know, which can read the activity of work.p.common (in work.clean(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: an index range of port v is open, and no actual gives it (LRM 5.3.2.2, 14.2) (in work.top(rtl))
 -- FILE: t.vhd
