@@ -19,7 +19,7 @@
 -- CHECK-NEXT: data: a
 -- CHECK-NEXT: initial: 0, default
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 1
--- CHECK-NEXT: item 1: latch s(2 downto 1) : type 8, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 1: latch s(2 downto 1) : type 9, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: enable: (en = '1')
 -- CHECK-NEXT: data: (a, en)
 -- CHECK-NEXT: initial: (0, 0) (2 downto 1), default
@@ -37,7 +37,7 @@
 -- CHECK-NEXT: item 4: assign r.g : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: en
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 5
--- CHECK-NEXT: item 5: assign s(5 downto 4) : type 9, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 5: assign s(5 downto 4) : type 10, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: select (en = '1'): (a, en), else s(5 downto 4)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 6
 -- CHECK-NEXT: item 6: latch s(6) : type 2, start run, from t.vhd:{{[0-9.]+}}
@@ -48,7 +48,7 @@
 -- CHECK-NEXT: item 7: assign s(7) : type 2, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: select (en = '1'): a, else s(7)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 8
--- CHECK-NEXT: item 8: assign t(2 downto 1) : type 8, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 8: assign t(2 downto 1) : type 9, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: select (en = '1'): (a, en), else t(2 downto 1)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 9
 -- CHECK-NEXT: item 9: assign t(1) : type 2, start run, from t.vhd:{{[0-9.]+}}
@@ -65,10 +65,16 @@
 -- CHECK-NEXT: item 12: assign w : type 0, start run, reject 1000000 fs inertial after 1000000 fs, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: select (en = '1'): a, else w
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 13
--- CHECK-NEXT: item 13: assign b : type 0, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 13: assign io(0) : type 2, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: select (en = '1'): a, else io(0)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 14
+-- CHECK-NEXT: item 14: assign io(1) : type 2, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: select (en = '1'): a, else io(1)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 15
+-- CHECK-NEXT: item 15: assign b : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: select (en = '1'): a, else b
--- CHECK-NEXT: process in block 1 at t.vhd:{{[0-9.]+}}: items 14
--- CHECK-NEXT: item 14: latch y : type 0, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: process in block 1 at t.vhd:{{[0-9.]+}}: items 16
+-- CHECK-NEXT: item 16: latch y : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: enable: (en = '1')
 -- CHECK-NEXT: data: a
 -- CHECK-NEXT: initial: 0, default
@@ -86,7 +92,7 @@ end architecture;
 library ieee;
 use ieee.std_logic_1164.all;
 entity top is
-  port (a, en : in std_logic; q : out std_logic);
+  port (a, en : in std_logic; q : out std_logic; io : inout std_logic_vector(0 to 1));
 end entity;
 architecture rtl of top is
   function any (list : std_ulogic_vector) return std_ulogic is
@@ -121,6 +127,14 @@ begin
   -- The value of the signal is not yet that of the driver.
   process (all) begin
     if en = '1' then w <= a after 1 ns; else w <= w after 1 ns; end if;
+  end process;
+  -- What is outside can decide about a port of mode `inout`.
+  process (all) begin
+    if en = '1' then io(0) <= a; else io(0) <= io(0); end if;
+  end process;
+  process (all) begin
+    io(1) <= io(1);
+    if en = '1' then io(1) <= a; end if;
   end process;
   k : block
     port (y : out std_logic);

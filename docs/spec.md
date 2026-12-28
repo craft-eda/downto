@@ -953,6 +953,8 @@ A target can be computed from a latched variable `v`, which has the enable `en` 
 
 Neither is `state_mix`: that reason is for variables stored by an edge. A latch that would store `'Z'` is refused with `stored_off`. A variable that is read first and never kept behind an edge or level is refused with `unsettled`, unless it keeps its value. RTL 6.4 b leaves open what such a variable models.
 
+**In this version.** A latch with a constant as its enable is refused with `unknown` in a unit whose design has no use of the type BOOLEAN. WS-7 lists the values at the start that are.
+
 ## WS-9 • Loops, case statements and calls
 
 - **For loops** with a range the design knows (RTL 8.8.9) are unrolled from left to right, with the parameter as a constant (LRM 10.10). `next`, `exit` and `return` guard the statements that they skip (LRM 10.11 to 10.13). A loop whose range is not known is refused (`loop`). So is a `while` loop, which RTL 8.8.9 does not support, and a loop without an iteration scheme, unless static values show that it ends.

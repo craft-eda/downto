@@ -1086,6 +1086,7 @@ fn registers_change_when_their_source_does() {
         let mut text = String::new();
         let mut start: Vec<Vec<i64>> = Vec::new();
         let mut given = HashSet::new();
+        let mut is_inout = false;
         for (k, (name, mark, labels, _)) in SIGNALS.iter().enumerate() {
             let mut init = String::new();
             if k >= INPUTS {
@@ -1102,6 +1103,7 @@ fn registers_change_when_their_source_does() {
             }
             if k == PORT {
                 let mode = MODES[rng.below(3)];
+                is_inout = mode == "inout";
                 text = format!(
                     "library ieee; use ieee.std_logic_1164.all;\n\
                      entity top is port ({name} : {mode} {mark}{init}); end entity;\n\
@@ -1190,6 +1192,7 @@ fn registers_change_when_their_source_does() {
         let mut drives = source.values.clone();
         let mut driven = source.values.clone();
         let mut edges = 0;
+        let mut outside = None;
         for cycle in 0..=cycles {
             let runs = match (&p.wait, cycle) {
                 (Wait::First(_), 0) => false,
@@ -1301,8 +1304,20 @@ fn registers_change_when_their_source_does() {
                     }
                 }
             }
-            source.next(drives.clone());
-            words.next(driven.clone());
+            let (mut of_source, mut of_words) = (drives.clone(), driven.clone());
+            // The actual of a port of mode `inout` can have a value that others
+            // decide, and the port has it then (LRM 14.7.3.3).
+            if is_inout {
+                if rng.below(3) == 0 {
+                    outside = (rng.below(2) == 0).then(|| rng.below(9) as i64);
+                }
+                if let Some(v) = outside {
+                    of_source[PORT][0] = v;
+                    of_words[PORT][0] = v;
+                }
+            }
+            source.next(of_source);
+            words.next(of_words);
             changed = (0..states.len()).filter(|i| states[*i] != next_states[*i]).collect();
             states.clone_from(&next_states);
         }
