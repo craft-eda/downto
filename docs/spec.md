@@ -1000,7 +1000,7 @@ An external name (LRM 8.7) that an item reads or drives refers to an object by i
 
 ## WS-12 • Refusals
 
-A process is lowered as a whole or refused as a whole. A refusal has the process or signal, the place of the construct that causes it, a reason of the list, a message that names the signals or variables concerned, and the drivers that are left without an item. It is reported as a warning, as the source is legal; one with the reason `unknown` cites the diagnostic of the design where there is one. If several reasons apply, the one that stands first in the table is given, and for that reason the first place in the order of the source. Execution ends where a limit is passed, and the reasons found until then are compared.
+A process is lowered as a whole or refused as a whole. A refusal has the process or signal, the place of the construct that causes it, a reason of the list, a message that names the signals or variables concerned, and the drivers that are left without an item. It is reported as a warning, as the source is legal; one with the reason `unknown` cites the diagnostic of the design where there is one. If several reasons apply, the one that stands first in the table is given, and for that reason the first place in the order of the source. Execution ends where a limit is passed, and a loop ends with the iteration in which the reason `unknown` is found, or any reason for a loop that is not a `for` loop. The reasons found until then are compared.
 
 | Reason | Meaning | In RTL |
 |---|---|---|

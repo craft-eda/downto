@@ -637,7 +637,11 @@ impl<'a> Lower<'a> {
         let is_same = l.changes == run.changes && l.start == run.frames.len();
         l.changes = run.changes;
         l.start = run.frames.len();
+        // No reason comes before this one, so nothing is won by going on.
+        let is_refused = run.written.is_none()
+            && (faults.first.as_ref()).is_some_and(|f| f.reason == Reason::Unknown);
         let goes_on = match l.pace {
+            Pace::For(..) if is_refused => false,
             Pace::For(range, steps) => match at(&range, steps) {
                 Some(i) if steps < length(&range) => {
                     l.parameter = l.parameter.map(|p| (p.0, i));
