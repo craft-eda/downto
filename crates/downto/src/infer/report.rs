@@ -162,7 +162,9 @@ pub(crate) fn report_with(
                 } else {
                     Arc::default()
                 };
-                let expr_issues = inferred.issues.iter().chain(literal.iter()).map(|i| {
+                let rules = super::static_rules(db, project, arena);
+                let expr_issues = inferred.issues.iter().chain(&rules.issues);
+                let expr_issues = expr_issues.chain(literal.iter()).map(|i| {
                     let related = related_sites(db, &nodes, &i.related);
                     (i.code, r.span(&map, i.expr), &i.message, related)
                 });
@@ -400,7 +402,9 @@ pub fn unit_diagnostics(
         } else {
             Arc::default()
         };
-        for i in inferred.issues.iter().chain(literal.iter()) {
+        let rules = super::static_rules(db, project, arena);
+        let issues = inferred.issues.iter().chain(&rules.issues);
+        for i in issues.chain(literal.iter()) {
             let mut d = Diagnostic::error(i.code, span(&map, i.expr), i.message.clone());
             d.related = related_sites(db, &nodes, &i.related);
             out.push((d, true));

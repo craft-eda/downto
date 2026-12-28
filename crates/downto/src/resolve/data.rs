@@ -336,6 +336,31 @@ pub fn instantiations_query(
     Arc::new(out)
 }
 
+/// The generic map of each block statement of a unit, by the region of the
+/// block: read once for all generic packages of its blocks.
+#[salsa::tracked(returns(clone))]
+pub fn block_maps_query(
+    db: &dyn Db,
+    file: crate::db::SourceFile,
+    unit_ast: crate::index::FileAstId,
+) -> Arc<FastMap<RegionId, Vec<hir::Assoc>>> {
+    db.note_execution("block maps");
+    let unit = UnitSource {
+        file,
+        ast: unit_ast,
+    };
+    let body = hir::body(db, BodyId::Concurrent(unit));
+    let maps = body.stmts.iter().filter_map(|s| match &s.kind {
+        hir::StmtKind::Block {
+            region,
+            generic_map: Some(map),
+            ..
+        } => Some((*region, map.clone())),
+        _ => None,
+    });
+    Arc::new(maps.collect())
+}
+
 fn instantiated_by(exprs: &Exprs, stmt: &hir::StmtKind) -> Instantiated {
     match stmt {
         hir::StmtKind::Instance {

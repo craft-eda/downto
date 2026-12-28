@@ -29,7 +29,7 @@ use crate::db::{Db, Project};
 use crate::hir::{self, Actual as HirActual, DeclData, DeclId, DeclKind, ExprId};
 use crate::index::UnitKind;
 use crate::resolve::{Arena, Container, DeclKey, Instance};
-use crate::ty::{self, Shape, association, generic_map};
+use crate::ty::{self, Associated, Shape, association, generic_map, unknown_formal};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -1076,7 +1076,7 @@ impl<'a> Ev<'a> {
             return None;
         }
         let (arena, name, map) = generic_map(db, site)?;
-        if arena != self.arena() {
+        if arena != self.arena() || unknown_formal(|f| self.cx.formal_of(f), &map) {
             return None;
         }
         db.note_steps("elab package instance", 1);
@@ -1122,8 +1122,10 @@ impl<'a> Ev<'a> {
             }
             let actual = {
                 let cx = &self.cx;
-                match association(|f| cx.res_of(f).cloned(), &map, i, &f.key) {
-                    Some(HirActual::Expr(x)) => Some(*x),
+                match association(|f| cx.formal_of(f), &map, i, &f.key) {
+                    Associated::Whole(HirActual::Expr(x)) => Some(*x),
+                    // The actuals of its elements are not put together.
+                    Associated::Parts => continue,
                     _ => None,
                 }
             };

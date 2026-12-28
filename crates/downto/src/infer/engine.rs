@@ -348,7 +348,7 @@ pub(super) struct Engine<'a> {
     pub project: Project,
     pub arena: Arena,
     pub src: Src,
-    pub res: HashMap<ExprId, Res>,
+    pub res: crate::base::FastMap<ExprId, Res>,
     pub lang: Arc<LangItems>,
     pub table: Arc<Table>,
     defs: HashMap<Ty, Option<Arc<TypeDef>>>,
@@ -409,7 +409,7 @@ impl<'a> Engine<'a> {
         project: Project,
         arena: Arena,
         src: Src,
-        res: HashMap<ExprId, Res>,
+        res: crate::base::FastMap<ExprId, Res>,
         table: Arc<Table>,
     ) -> Self {
         let n = src.len();

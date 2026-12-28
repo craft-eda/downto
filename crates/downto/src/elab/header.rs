@@ -40,6 +40,7 @@ use super::block::{Generic, mode_word};
 use super::show::Show;
 use super::typed::{Names, Scope, SubActual, TypeActual, TypeScope};
 use super::{ElabIssue, code};
+use crate::base::FastSet;
 use crate::db::{Db, Project};
 use crate::eval::subtype::Pairs;
 use crate::eval::{Const, DeclVal, Ev, PackageActual, Severity, Stop, Sub, Why, fill};
@@ -50,6 +51,7 @@ use crate::hir::{
 use crate::index::UnitSource;
 use crate::ir::FastMap;
 use crate::resolve::{Arena, Container, DeclKey, Def, Res, Table};
+use crate::ty;
 use std::sync::Arc;
 
 type R<T> = Result<T, Stop>;
@@ -258,8 +260,48 @@ pub(super) fn names_no_formal(
     })
 }
 
+/// The names that several generic subprograms of `formals` share, as those of
+/// different profiles can (LRM 12.3).
+pub(super) fn shared_names(
+    db: &dyn Db,
+    formals: &[(DeclId, DeclKey)],
+) -> FastSet<crate::base::Name> {
+    let mut met = FastSet::default();
+    let mut out = FastSet::default();
+    for (_, k) in formals {
+        if !met.insert(&k.name)
+            && matches!(
+                ty::decl_kind(db, k),
+                Some(DeclKind::InterfaceSubprogram { .. })
+            )
+        {
+            out.insert(k.name.clone());
+        }
+    }
+    out
+}
+
+/// Whether every association of the map `map` that names one of the generic
+/// subprograms `same`, which have one designator, is known to be for one of
+/// them: typing chose it by the profile of the actual (LRM 12.5).
+fn told(
+    exprs: &[Expr],
+    res: &FastMap<ExprId, Res>,
+    same: &[&DeclKey],
+    map: Option<&[Assoc]>,
+    scope: Scope<'_>,
+) -> bool {
+    let given = map.unwrap_or(&[]).iter().filter(|a| {
+        let named = a.formal.and_then(|f| whole_formal(exprs, res, f));
+        !matches!(a.actual, Actual::Open) && named.is_some_and(|k| same.contains(&&k))
+    });
+    let chosen = |k: &&&DeclKey| scope.chosen.contains_key(&(scope.at, (**k).clone()));
+    given.count() <= same.iter().filter(chosen).count()
+}
+
 /// The association of each formal with the map, by position or by name
-/// (LRM 6.5.7.1). A fault in the map was reported by typing; a formal it
+/// (LRM 6.5.7.1). A name of `shared`, which generic subprograms have in common,
+/// leaves them unknown. A fault in the map was reported by typing; a formal it
 /// touches is left unknown. With `local`, the actuals of a binding
 /// indication: an actual that names one of `locals` as a whole is
 /// associated with that local, and any other is the whole actual, which
@@ -270,6 +312,7 @@ pub(super) fn associate(
     formals: &[(DeclId, DeclKey)],
     map: Option<&[Assoc]>,
     locals: Option<&[Local]>,
+    shared: &FastSet<crate::base::Name>,
 ) -> Vec<Slot> {
     let mut slots = vec![Slot::Open; formals.len()];
     let Some(map) = map else {
@@ -303,6 +346,17 @@ pub(super) fn associate(
         let Some((j, whole)) = at else {
             continue;
         };
+        let name = &formals[j].1.name;
+        if a.formal.is_some() && whole && shared.contains(name) {
+            if actual.is_some() {
+                for (slot, (_, k)) in slots.iter_mut().zip(formals) {
+                    if k.name == *name && matches!(slot, Slot::Open) {
+                        *slot = Slot::Parts;
+                    }
+                }
+            }
+            continue;
+        }
         let local = |x: ExprId| -> Slot {
             let named = match (exprs.get(x.0 as usize), res.get(&x)) {
                 (Some(Expr::Name(_)), Some(Res::Def(Def::Decl(k)))) => Some(k),
@@ -507,8 +561,15 @@ pub(super) fn elaborate(
                     + port_map.map_or(0, <[Assoc]>::len),
             );
             (
-                associate(exprs, res, &generics, *generic_map, None),
-                associate(exprs, res, &ports, *port_map, None),
+                associate(
+                    exprs,
+                    res,
+                    &generics,
+                    *generic_map,
+                    None,
+                    &shared_names(db, &generics),
+                ),
+                associate(exprs, res, &ports, *port_map, None, &FastSet::default()),
             )
         }
         Actuals::Host(_) => (
@@ -571,7 +632,25 @@ pub(super) fn elaborate(
                     (Slot::Open, _) if default == SubprogramDefault::Name => {
                         default_subprogram(db, project, k, &out_generics, &out_types)
                     }
-                    (_, Actuals::Map { scope, .. }) => scope.chosen(db, project, k),
+                    (
+                        _,
+                        Actuals::Map {
+                            scope,
+                            exprs,
+                            res,
+                            generic_map,
+                            ..
+                        },
+                    ) => scope.chosen(db, project, k).or_else(|| {
+                        let same = generics.iter().map(|(_, k)| k);
+                        let same: Vec<_> = same.filter(|x| x.name == k.name).collect();
+                        let open = matches!(slot, Slot::Parts)
+                            && default == SubprogramDefault::Name
+                            && !scope.chosen.contains_key(&(scope.at, k.clone()))
+                            && told(exprs, res, &same, *generic_map, *scope);
+                        open.then(|| default_subprogram(db, project, k, &out_generics, &out_types))
+                            .flatten()
+                    }),
                     _ => None,
                 };
                 let actual = actual.map_or(Generic::Other, Generic::Subprogram);

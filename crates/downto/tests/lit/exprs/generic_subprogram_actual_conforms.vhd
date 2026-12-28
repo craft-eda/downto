@@ -1,11 +1,10 @@
 -- Each subprogram actual conforms to its formal once the default class
 -- and mode of the formal's parameters are applied (LRM 4.2.2.1, 4.10),
--- and to_string and the alias plus are found by profile. The alias
--- actual is deferred. NVC 1.23.1 accepts it; GHDL 6.1.0 counts the
+-- and to_string and the alias plus are found by profile, plus for the
+-- formal that the map names by its operator symbol (LRM 6.5.7.1). NVC 1.23.1 accepts it; GHDL 6.1.0 counts the
 -- interface "+" and the predefined one as an overload and rejects it.
 -- RUN: downto exprs --unit work.u t.vhd | FileCheck %s
 -- CHECK: work.u package t.vhd
--- CHECK-NEXT: 947..951 plus : deferred (association)
 -- CHECK-NEXT: 1047..1064 i1.g(1) + i2.g(2) : std.standard.integer via implicit "+" [std.standard.integer, std.standard.integer] of std.standard.integer
 -- CHECK-NEXT: 1047..1054 i1.g(1) : std.standard.integer via work.u.i1.g
 -- CHECK-NEXT: 1052..1053 1 : std.standard.integer (from universal_integer)

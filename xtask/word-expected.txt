@@ -112,9 +112,9 @@ context_lib 3 lowered 1 unknown 6
 traffic_fsm 1 lowered 0 unknown 10 activity 2
 traffic_fsm 2 lowered 0 unknown 10 activity 2
 traffic_fsm 3 lowered 0 unknown 8 activity 1
-bitonic_sorter 1 lowered 3 unknown 13 activity 3
-bitonic_sorter 2 lowered 3 unknown 15 activity 3
-bitonic_sorter 3 lowered 1 unknown 3 activity 3
+bitonic_sorter 1 lowered 6 unknown 13
+bitonic_sorter 2 lowered 6 unknown 15
+bitonic_sorter 3 lowered 4 unknown 3
 pwm_timer 1 lowered 9 unknown 8
 pwm_timer 2 lowered 9 unknown 8
 pwm_timer 3 lowered 3 unknown 5
@@ -439,4 +439,4 @@ seq_forms_2008 1 lowered 3 unknown 6
 seq_forms_2008 2 lowered 3 unknown 6
 seq_forms_2008 3 lowered 3 unknown 6
 seq_forms_2008 4 lowered 1 unknown 2
-total tops 438 complete 1 lowered 3557 unknown 5032 postponed 36 attribute 19 delay 22 activity 342
+total tops 438 complete 1 lowered 3566 unknown 5032 postponed 36 attribute 19 delay 22 activity 333

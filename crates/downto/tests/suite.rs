@@ -33,6 +33,7 @@ modules!(
     elaboration = "elaboration.rs",
     evaluation = "evaluation.rs",
     expressions = "expressions.rs",
+    generic_maps = "generic_maps.rs",
     hir = "hir.rs",
     hir_facts = "hir_facts.rs",
     hir_literals = "hir_literals.rs",

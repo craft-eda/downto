@@ -2249,7 +2249,7 @@ impl<'a> Lower<'a> {
         {
             let formal = child(&e, K::Formal).map(|f| {
                 let inner = f.children().next();
-                self.expr_opt(inner.as_ref())
+                self.formal_part(inner.as_ref())
             });
             if formal.is_some() {
                 named = true;
@@ -2276,6 +2276,19 @@ impl<'a> Lower<'a> {
             out.push(Assoc { formal, actual });
         }
         out
+    }
+
+    /// The formal part of an association. A string literal there is the
+    /// operator symbol that names a generic function (LRM 6.5.7.1).
+    fn formal_part(&mut self, node: Option<&SyntaxNode>) -> ExprId {
+        let symbol = node
+            .filter(|n| n.kind() == K::Literal)
+            .and_then(first_token)
+            .filter(|t| t.kind() == Kind::StringLiteral);
+        match symbol.as_ref().and_then(designator) {
+            Some(n) => self.alloc(Expr::Name(n), node),
+            None => self.expr_opt(node),
+        }
     }
 
     fn map_aspect(&mut self, aspect: &SyntaxNode) -> Vec<Assoc> {

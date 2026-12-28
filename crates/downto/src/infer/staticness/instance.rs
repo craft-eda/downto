@@ -23,11 +23,12 @@ use super::{DeclStatic, Elements, Open, Shape, Stat, Static};
 use crate::base::FastSet;
 use crate::db::{Db, Project};
 use crate::hir::{Actual as HirActual, DeclData, DeclKind, ObjectClass};
-use crate::resolve::{Container, DeclKey, Def, Res};
+use crate::resolve::{Container, DeclKey};
 use crate::ty;
 use crate::ty::{
-    Shape as InstanceShape, association as instance_association, decl_kind as instance_decl_kind,
-    generic_map as instance_generic_map, shape as instance_shape,
+    Associated, Shape as InstanceShape, association as instance_association,
+    decl_kind as instance_decl_kind, generic_map as instance_generic_map, named_formal,
+    shape as instance_shape, unknown_formal,
 };
 use std::sync::Arc;
 
@@ -291,10 +292,7 @@ fn classify_generics(db: &dyn Db, project: Project, site: &Container) -> Option<
     {
         at.inst = Some(instance_static(db, project, o.container.clone()));
     }
-    if map.iter().any(|a| {
-        a.formal
-            .is_some_and(|f| !matches!(at.res(f), Some(Res::Formal(Some(Def::Decl(_))))))
-    }) {
+    if unknown_formal(|f| named_formal(|e| at.src.expr(e), |e| at.res(e), f), &map) {
         return Some(out);
     }
     out.known = true;
@@ -302,7 +300,12 @@ fn classify_generics(db: &dyn Db, project: Project, site: &Container) -> Option<
     // where they may name the formals before them.
     let mut formals = Stat::lazy(db, project, shape.spec);
     for (i, f) in types.formals.iter().enumerate() {
-        let actual = instance_association(|e| at.res(e).cloned(), &map, i, &f.key).cloned();
+        let named = |f| named_formal(|e| at.src.expr(e), |e| at.res(e), f);
+        let (actual, parts) = match instance_association(named, &map, i, &f.key) {
+            Associated::Whole(a) => (Some(a.clone()), false),
+            Associated::Parts => (None, true),
+            Associated::Default => (None, false),
+        };
         let class = match &f.kind {
             DeclKind::InterfaceType => {
                 let shape = match actual {
@@ -361,6 +364,8 @@ fn classify_generics(db: &dyn Db, project: Project, site: &Container) -> Option<
                             have.min(Static::Global)
                         }
                     }
+                    // The actuals of its elements are not followed here.
+                    _ if parts && have == Static::Local => Static::Unknown,
                     _ => have.min(Static::Global),
                 };
                 DeclStatic {
