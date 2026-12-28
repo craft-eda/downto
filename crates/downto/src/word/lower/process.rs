@@ -4,10 +4,11 @@
 //! The statements are executed for a run without an edge, and once more for
 //! each set of edges that can occur in one cycle ([`super::edges`]), with
 //! expressions for values. What these runs leave in a driver makes its item
-//! ([`super::register`], [`super::stored`]). Each part of a signal or variable that is assigned on its own has a slot
-//! ([`super::parts`]), and the last assignment to it counts. An if statement
-//! executes each of its branches from the same slots and joins what they
-//! leave there. A variable is replaced by its value where it is read.
+//! ([`super::register`], [`super::stored`]). Each part of a signal or variable
+//! that is assigned on its own has a slot ([`super::parts`]), and the last
+//! assignment to it counts. An if statement executes each of its branches from
+//! the same slots and joins what they leave there. A variable is replaced by its
+//! value where it is read.
 //!
 //! What a process reads and does is looked at as it is executed. Its
 //! expressions stand behind those of the unit until the end. Then only those

@@ -12,6 +12,8 @@
 -- CHECK-NEXT: without item: q(0)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (state_mix) at t.vhd:{{[0-9.]+}}: q(1) depends outside an edge on a variable that an edge stores and on what is present, so that it changes at the edge and between edges
 -- CHECK-NEXT: without item: q(1)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (state_mix) at t.vhd:{{[0-9.]+}}: q(5) depends outside an edge on a variable that an edge stores and on what is present, so that it changes at the edge and between edges
+-- CHECK-NEXT: without item: q(5)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (stored_off) at t.vhd:{{[0-9.]+}}: q(2) stores 'Z', which a latch does not drive
 -- CHECK-NEXT: without item: q(2)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (stored_off) at t.vhd:{{[0-9.]+}}: q(3) stores 'Z', which a latch does not drive
@@ -25,6 +27,7 @@
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0712]: the driver of q(0) has no item: q(0) gets a value from edges that occur in one cycle that no order of clock branches gives (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0715]: the driver of q(1) has no item: q(1) depends outside an edge on a variable that an edge stores and on what is present, so that it changes at the edge and between edges (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0715]: the driver of q(5) has no item: q(5) depends outside an edge on a variable that an edge stores and on what is present, so that it changes at the edge and between edges (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0716]: the driver of q(2) has no item: q(2) stores 'Z', which a latch does not drive (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0716]: the driver of q(3) has no item: q(3) stores 'Z', which a latch does not drive (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0713]: the driver of q(4) has no item: the process does not wait for a (in work.top(rtl))
@@ -45,6 +48,11 @@ begin
   process (all) variable v : std_logic; begin
     if rising_edge(c) then v := a; end if;
     q(1) <= v and b;
+  end process;
+  -- The same under a condition, as in an asynchronous branch.
+  process (all) variable v : std_logic; begin
+    if rising_edge(c) then v := a; end if;
+    if en = '1' then q(5) <= v and b; elsif rising_edge(c) then q(5) <= d; end if;
   end process;
   process (all) variable v : std_logic; begin
     if en = '1' then v := 'Z'; end if;

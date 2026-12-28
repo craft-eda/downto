@@ -1435,7 +1435,8 @@ fn items_have_the_values_of_the_source() {
                 w,
                 signals: &signals,
                 known: RefCell::default(),
-                hold: None, states: &[]
+                hold: None,
+                states: &[],
             };
             for (k, (a, b)) in block(0).iter().zip(block(n + 1)).enumerate() {
                 let (Outcome::Items(a), Outcome::Items(b)) = (&a.1.outcome, &b.1.outcome) else {

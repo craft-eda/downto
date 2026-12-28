@@ -12,9 +12,9 @@
 -- CHECK-NEXT: state 2: variable x of process 3 : type 0 at t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: state 3: variable x of process 4 : type 0 at t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: state 4: variable n of process 5 : type 4 at t.vhd:{{[0-9.]+}}
--- CHECK-NEXT: expr 11 : type 8 = (en = '1')
--- CHECK-NEXT: expr 19 : type 8 = (en = '1')
--- CHECK-NEXT: expr 27 : type 8 = (r = '1')
+-- CHECK-NEXT: expr 11 : type 9 = (en = '1')
+-- CHECK-NEXT: expr 19 : type 9 = (en = '1')
+-- CHECK-NEXT: expr 27 : type 9 = (r = '1')
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 0
 -- CHECK-NEXT: item 0: register q(0) : type 2, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: rising c from '0' 'L' to '1' 'H': a
@@ -66,12 +66,16 @@
 -- CHECK-NEXT: enable: (en = '1')
 -- CHECK-NEXT: data: a
 -- CHECK-NEXT: initial: 0, default
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 13
+-- CHECK-NEXT: item 13: assign p : type 5, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: (0 => a, 1 to 1 => "1" (1 to 1))
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;
 entity top is
-  port (a, b, c, r, en : in std_logic; q : out std_logic_vector(0 to 6); k : out integer range 0 to 7);
+  port (a, b, c, r, en : in std_logic; q : out std_logic_vector(0 to 6); k : out integer range 0 to 7;
+        p : out std_logic_vector(0 to 1));
 end entity;
 architecture rtl of top is
 begin
@@ -117,5 +121,10 @@ begin
   -- What a run gives before each read is no state.
   process (all) variable x : std_logic; begin
     if en = '1' then x := a; q(6) <= x; else x := b; end if;
+  end process;
+  -- A part that no statement assigns has its initial value and is no state.
+  process (all) variable x : std_logic_vector(0 to 1) := "01"; begin
+    x(0) := a;
+    p <= x;
   end process;
 end architecture;

@@ -1,7 +1,8 @@
 -- A signal that is assigned its own value keeps it only if no other source can
 -- decide about it: another process, a port of an instance or of a block, or a
 -- resolution function of the user. The parts of a signal count apart. Where there
--- can be one, the item reads the signal (WS-6, LRM 14.7.3.2, 14.7.3.3).
+-- can be one, or a delay, the item reads the signal (WS-6, LRM 14.7.3.2,
+-- 14.7.3.3).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
 -- CHECK-NEXT: downto-design 5
@@ -61,10 +62,13 @@
 -- CHECK-NEXT: item 11: assign u : type 2, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: select (en = '1'): a, else u
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 12
--- CHECK-NEXT: item 12: assign b : type 0, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 12: assign w : type 0, start run, reject 1000000 fs inertial after 1000000 fs, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: select (en = '1'): a, else w
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 13
+-- CHECK-NEXT: item 13: assign b : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: select (en = '1'): a, else b
--- CHECK-NEXT: process in block 1 at t.vhd:{{[0-9.]+}}: items 13
--- CHECK-NEXT: item 13: latch y : type 0, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: process in block 1 at t.vhd:{{[0-9.]+}}: items 14
+-- CHECK-NEXT: item 14: latch y : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: enable: (en = '1')
 -- CHECK-NEXT: data: a
 -- CHECK-NEXT: initial: 0, default
@@ -96,7 +100,7 @@ architecture rtl of top is
   signal t : std_logic_vector(3 downto 0);
   signal r : pair;
   signal u : any std_ulogic;
-  signal b : std_logic;
+  signal b, w : std_logic;
 begin
   -- Each has elements of its own.
   s(0) <= a when en = '1' else s(0);
@@ -114,6 +118,10 @@ begin
   t(1) <= a;
   t(3) <= a when en = '1' else t(3);
   u <= a when en = '1' else u;
+  -- The value of the signal is not yet that of the driver.
+  process (all) begin
+    if en = '1' then w <= a after 1 ns; else w <= w after 1 ns; end if;
+  end process;
   k : block
     port (y : out std_logic);
     port map (y => b);
