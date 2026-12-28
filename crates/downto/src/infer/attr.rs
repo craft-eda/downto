@@ -362,7 +362,15 @@ impl Engine<'_> {
             ("subtype", Prefix::Value(_)) => Prefix::Unknown,
             ("subtype", _) => Prefix::Error("the prefix of 'subtype must be an object".into()),
             ("element", Prefix::Type { ty, of, .. }) => self.element_prefix(ty, of),
-            ("element", Prefix::Value(ty)) => self.element_prefix(ty, Of::Full),
+            ("element", Prefix::Value(ty)) => {
+                // An access value stands for the object it designates (LRM
+                // 8.1), as for the other attributes of arrays.
+                let array = match self.def(&ty).map(|d| d.kind) {
+                    Some(TypeKind::Access { designated }) => designated.base,
+                    _ => ty,
+                };
+                self.element_prefix(array, Of::Full)
+            }
             ("element", _) => Prefix::Error("the prefix of 'element must be an array".into()),
             _ => Prefix::Unknown,
         }
@@ -1891,13 +1899,13 @@ impl Engine<'_> {
     /// The base types a signature's type marks denote; None when one is not
     /// known. A generic type of an interface package is a type of its own, no
     /// other declared or generic type (LRM 6.5.3).
-    fn signature_types(&mut self, s: &crate::hir::Signature) -> Option<ty::Signature> {
-        let mut params = Vec::new();
-        for &p in &s.params {
-            params.push(self.signature_mark(p)?);
-        }
-        let result = match s.result {
-            Some(r) => Some(self.signature_mark(r)?),
+    pub(super) fn signature_types(&mut self, s: &crate::hir::Signature) -> Option<ty::Signature> {
+        // Every mark, for its errors, before the first that is not known.
+        let params: Vec<Option<Ty>> = s.params.iter().map(|&p| self.signature_mark(p)).collect();
+        let result = s.result.map(|r| self.signature_mark(r));
+        let params = params.into_iter().collect::<Option<Vec<Ty>>>()?;
+        let result = match result {
+            Some(r) => Some(r?),
             None => None,
         };
         let mut types = params.iter().chain(&result);
@@ -1918,6 +1926,12 @@ impl Engine<'_> {
         } = self.expr(e)
         else {
             return match &*self.meaning(e) {
+                // In a header that also has a generic map, a generic type
+                // denotes its actual (LRM 4.7, 6.5.3).
+                Meaning::Type(Ty::Decl(k)) if k.instance.is_none() => {
+                    let actual = ty::mapped_actual(self.db, self.project, k);
+                    Some(actual.map_or_else(|| Ty::Decl(k.clone()), |s| s.base))
+                }
                 Meaning::Type(t) => Some(t.clone()),
                 _ => None,
             };

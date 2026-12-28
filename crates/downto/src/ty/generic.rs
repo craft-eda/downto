@@ -472,7 +472,7 @@ pub fn is_uninstantiated_subprogram(db: &dyn Db, k: &DeclKey) -> bool {
 /// The actual subtype of the generic type `k` when it is declared by a
 /// package or subprogram whose header also has a generic map: there the
 /// generic type denotes its actual (LRM 4.7, 6.5.3).
-pub(super) fn mapped_actual(db: &dyn Db, project: Project, k: &DeclKey) -> Option<Subtype> {
+pub(crate) fn mapped_actual(db: &dyn Db, project: Project, k: &DeclKey) -> Option<Subtype> {
     let (file, ast, key) = super::arena::split(k.arena);
     let table = crate::resolve::table_query(db, file, ast, key);
     let d = table.find(k)?;

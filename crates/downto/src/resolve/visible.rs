@@ -1454,6 +1454,20 @@ pub(crate) fn resolve_path(
     frame: Frame,
     path: &[Name],
 ) -> Option<Def> {
+    match resolve_overloads(db, project, frame, path)?.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
+}
+
+/// All that a name path denotes at a place, more than one declaration where
+/// it is overloaded. None where a prefix or the name is in error.
+pub(super) fn resolve_overloads(
+    db: &dyn Db,
+    project: Project,
+    frame: Frame,
+    path: &[Name],
+) -> Option<Vec<Def>> {
     let (first, rest) = path.split_first()?;
     let v = resolve_name(db, project, frame, first);
     let mut defs = v.candidates();
@@ -1468,10 +1482,7 @@ pub(crate) fn resolve_path(
             _ => return None,
         }
     }
-    match defs.as_slice() {
-        [one] => Some(one.clone()),
-        _ => None,
-    }
+    Some(defs)
 }
 
 /// The frames of `frames` that belong to the construct `def` names: an
@@ -1862,6 +1873,62 @@ pub(crate) fn base_of(db: &dyn Db, project: Project, mut def: Def) -> Def {
         }
     }
     def
+}
+
+/// The type declaration whose type is the base type of `def`, through
+/// instances of packages too. None where name resolution does not tell and
+/// typing decides: where a mark on the way is an attribute, and for a generic
+/// type that can denote an actual (LRM 6.5.3).
+pub(super) fn base_declaration(db: &dyn Db, project: Project, mut def: Def) -> Option<DeclKey> {
+    let mut seen: FastSet<DeclKey> = FastSet::default();
+    loop {
+        let Def::Decl(k) = def else { return None };
+        if !seen.insert(k.clone()) {
+            return None;
+        }
+        let next = match decl_kind(db, &Def::Decl(k.clone()))? {
+            DeclKind::Type(crate::hir::TypeKind::Incomplete) => return None,
+            DeclKind::Type(_) => return Some(k),
+            DeclKind::InterfaceType if k.instance.is_none() => {
+                let (it, d) = decl_of(db, &k)?;
+                let owner = it.tree().region(it.tree().region_of_decl(d)).parent?;
+                let mapped = it.tree().has_generic_map(owner)
+                    || matches!(it.tree().region(owner).owner, Owner::Block { .. });
+                return (!mapped).then_some(k);
+            }
+            DeclKind::Subtype => subtype_mark_query(db, project, k.arena.unit().file, k.clone())?,
+            DeclKind::Alias {
+                signature: false, ..
+            } => alias_target(db, project, &k)?,
+            _ => return None,
+        };
+        def = seen_with(db, project, next, &k);
+    }
+}
+
+/// Whether the type declarations `a` and `b` can be one: two names of one
+/// declaration can differ where a package on the way is an interface package,
+/// which denotes its actual (LRM 6.5.5).
+pub(super) fn may_be_one(db: &dyn Db, a: &DeclKey, b: &DeclKey) -> bool {
+    let through_interface = |k: &DeclKey| {
+        let mut at = k.instance.as_ref();
+        while let Some(i) = at {
+            let Container::Decl(c) = &i.container else {
+                return false;
+            };
+            if matches!(
+                decl_kind(db, &Def::Decl(c.clone())),
+                Some(DeclKind::InterfacePackage { .. })
+            ) {
+                return true;
+            }
+            at = c.instance.as_ref();
+        }
+        false
+    };
+    a == b
+        || a.uninstantiated() == b.uninstantiated()
+            && (through_interface(a) || through_interface(b))
 }
 
 fn subtype_mark_cycle(

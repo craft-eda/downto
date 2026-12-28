@@ -7,8 +7,9 @@ use super::scope::{
 use super::table::{ItemDef, Table, join, overloadable, table};
 use super::through::seen_with;
 use super::visible::{
-    Denoted, Selected, Visible, alias_target, component_of, container_of, decl_kind, decl_of,
-    denoted_component, item_def, needs_signature, resolve_name, resolve_path, select, what,
+    Denoted, Selected, Visible, alias_target, base_declaration, component_of, container_of,
+    decl_kind, decl_of, denoted_component, item_def, may_be_one, needs_signature, resolve_name,
+    resolve_overloads, resolve_path, select, what,
 };
 use super::{Arena, Def, Defer, Issue, NameUse, Pos, Res, Resolved, ScopeId, Site, code};
 use crate::base::{FastMap, FastSet, Name};
@@ -861,8 +862,10 @@ impl<'a> Walker<'a> {
                 (Entities::Others | Entities::All, _) => true,
                 (Entities::List(list), DeclData::AttributeSpec { signatures, .. }) => {
                     list.iter().zip(signatures).any(|((name, _), signature)| {
-                        *name == subprogram.name
-                            && (signature.as_ref()).is_none_or(|g| self.may_match(arena, d, g, s))
+                        (signature.as_ref())
+                            .is_none_or(|g| self.may_match((arena, d), g, (arena, s)))
+                            && (*name == subprogram.name
+                                || self.names_by_alias(arena, region, (d, name), s))
                     })
                 }
                 _ => false,
@@ -876,16 +879,90 @@ impl<'a> Walker<'a> {
         })
     }
 
+    /// Whether the entity designator `name` of the specification `d` in
+    /// `region` of `arena` is an alias declared there of the subprogram `s`
+    /// of that region, which the specification then decorates (LRM 6.6.1,
+    /// 7.2), of another alias of it or not.
+    fn names_by_alias(
+        &self,
+        arena: Arena,
+        region: RegionId,
+        (d, name): (DeclId, &Option<Name>),
+        s: DeclId,
+    ) -> bool {
+        let held = items(self.db, arena);
+        let tree = held.tree();
+        let t = table(self.db, arena);
+        let subprogram = t.key(s);
+        let mut todo: Vec<super::DeclKey> = (tree.region(region).entries.iter())
+            .filter_map(|e| match e.kind {
+                EntryKind::Decl(a) if tree.decl(a).ordinal < tree.decl(d).ordinal => Some(a),
+                _ => None,
+            })
+            .filter(|&a| {
+                tree.decl(a).name == *name
+                    && matches!(
+                        tree.decl(a).kind,
+                        DeclKind::Alias {
+                            signature: true,
+                            ..
+                        }
+                    )
+            })
+            .filter_map(|a| t.key(a).cloned())
+            .collect();
+        let mut seen: FastSet<super::DeclKey> = FastSet::default();
+        while let Some(k) = todo.pop() {
+            if !seen.insert(k.clone()) {
+                continue;
+            }
+            let Some((_, a)) = decl_of(self.db, &k) else {
+                continue;
+            };
+            let data = exprs(self.db, k.arena);
+            let DeclData::Alias {
+                target,
+                signature: Some(g),
+                ..
+            } = data.decl(a)
+            else {
+                continue;
+            };
+            // What the marks denote in an instance is for typing to say.
+            if k.instance.is_none() && !self.may_match((k.arena, a), g, (arena, s)) {
+                continue;
+            }
+            let Some(&(r, pos)) = table(self.db, k.arena).at.get(a.0 as usize) else {
+                continue;
+            };
+            let at = Frame::new(k.arena, r, pos);
+            let defs = name_path(&data, *target)
+                .and_then(|p| resolve_overloads(self.db, self.project, at, &p));
+            for def in defs.into_iter().flatten() {
+                match seen_with(self.db, self.project, def, &k) {
+                    Def::Decl(x) if Some(&x) == subprogram => return true,
+                    def if self.names_subprogram(&def) => {
+                        if let Def::Decl(x) = def {
+                            todo.push(x);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
+
     /// What `path` denotes at the declaration `d` of `arena`.
     fn resolved_at(&self, arena: Arena, d: DeclId, path: &[Name]) -> Option<Def> {
         let &(region, pos) = table(self.db, arena).at.get(d.0 as usize)?;
         resolve_path(self.db, self.project, Frame::new(arena, region, pos), path)
     }
 
-    /// Whether the signature `g` at the declaration `d` of `arena` matches the
-    /// profile of the subprogram `s` (LRM 4.5.3), as far as names tell: what
-    /// an attribute name denotes is for typing to say.
-    fn may_match(&self, arena: Arena, d: DeclId, g: &crate::hir::Signature, s: DeclId) -> bool {
+    /// Whether the signature `g` at the declaration `at` matches the profile
+    /// of the subprogram `s` (LRM 4.5.3), each with its arena, as far as names
+    /// tell: true where only typing can say what a type mark denotes.
+    fn may_match(&self, at: (Arena, DeclId), g: &Signature, (arena, s): (Arena, DeclId)) -> bool {
         let data = exprs(self.db, arena);
         let it = items(self.db, arena);
         let tree = it.tree();
@@ -896,19 +973,20 @@ impl<'a> Walker<'a> {
         if g.params.len() != parameters.len() || g.result.is_some() != result.is_some() {
             return false;
         }
-        let base = |e: ExprId, at: DeclId| {
+        let base = |data: &Exprs, e: ExprId, (arena, at): (Arena, DeclId)| {
             let mark = match data.expr(e) {
                 Expr::Subtype(si) => si.mark,
                 _ => e,
             };
-            let def = self.resolved_at(arena, at, &name_path(&data, mark)?)?;
-            Some(super::visible::base_of(self.db, self.project, def))
+            let def = self.resolved_at(arena, at, &name_path(data, mark)?)?;
+            base_declaration(self.db, self.project, def)
         };
-        let same = |written: ExprId, declared: ExprId, at: DeclId| match (
-            base(written, d),
-            base(declared, at),
+        let marks = exprs(self.db, at.0);
+        let same = |written: ExprId, declared: ExprId, of: DeclId| match (
+            base(&marks, written, at),
+            base(&data, declared, (arena, of)),
         ) {
-            (Some(a), Some(b)) => a == b,
+            (Some(a), Some(b)) => may_be_one(self.db, &a, &b),
             _ => true,
         };
         let mut parameters = g.params.iter().zip(parameters);
