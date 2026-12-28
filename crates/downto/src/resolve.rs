@@ -47,8 +47,8 @@ mod through;
 mod visible;
 mod walk;
 
-pub(crate) use bodies::spec_region;
-pub use bodies::{PackageBodies, package_bodies_in_query};
+pub use bodies::{PackageBodies, completing_bodies_query, package_bodies_in_query};
+pub(crate) use bodies::{spec_region, subprogram_body};
 pub(crate) use bound::{default_entity, generate_parameter};
 pub(crate) use cycles::{CHAIN, components, mutual};
 pub use cycles::{

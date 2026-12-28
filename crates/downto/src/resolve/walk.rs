@@ -7,9 +7,9 @@ use super::scope::{
 use super::table::{ItemDef, Table, join, overloadable, table};
 use super::through::seen_with;
 use super::visible::{
-    Denoted, Selected, Visible, alias_target, alike, base_declaration, component_of, container_of,
-    decl_kind, decl_of, denoted_component, item_def, mark_bases, may_be_one, needs_signature,
-    resolve_name, resolve_overloads, resolve_path, select, what,
+    Denoted, FEW, Selected, Visible, alias_target, alike, base_declaration, component_of,
+    container_of, decl_kind, decl_of, denoted_component, item_def, mark_bases, may_be_one,
+    needs_signature, resolve_name, resolve_overloads, resolve_path, select, what,
 };
 use super::{Arena, Def, Defer, Issue, NameUse, Pos, Res, Resolved, ScopeId, Site, code};
 use crate::base::{FastMap, FastSet, Name};
@@ -602,6 +602,8 @@ impl<'a> Walker<'a> {
             }
         }
         let mut used: FastSet<DeclId> = FastSet::default();
+        // The base types of each body that is one of many of its designator.
+        let mut bases = FastMap::default();
         for e in &st.region(spec_region).entries {
             let EntryKind::Decl(s) = e.kind else { continue };
             if arena == self.arena && self.duplicated.contains(&s) {
@@ -636,7 +638,23 @@ impl<'a> Walker<'a> {
                         .filter(named)
                         .filter(kind)
                         .filter(|&b| shape(tree, b) == wanted)
-                        .filter(|&b| alike(self.db, self.project, &self.key(b), &spec_key))
+                        .collect();
+                    let (db, project) = (self.db, self.project);
+                    let ours = (same_shape.len() > FEW)
+                        .then(|| mark_bases(db, project, arena, s))
+                        .flatten();
+                    let same_shape: Vec<DeclId> = same_shape
+                        .into_iter()
+                        .filter(|&b| {
+                            let theirs = ours.as_ref().and_then(|_| {
+                                let of = || mark_bases(db, project, self.arena, b);
+                                bases.entry(b).or_insert_with(of).as_ref()
+                            });
+                            match (&ours, theirs) {
+                                (Some(x), Some(y)) => x == y,
+                                _ => alike(db, project, &self.key(b), &spec_key),
+                            }
+                        })
                         .collect();
                     // Prefer a body that conforms: of two specifications
                     // with one shape, each takes its own body.

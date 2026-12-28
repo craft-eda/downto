@@ -48,8 +48,8 @@ pub use strict::strict_static_query;
 
 pub(crate) use crate::resolve::is_standard_foreign;
 pub use effects::{
-    call_rules_query, calls_query, effects_query, own_effects_query, procedure_bodies_query,
-    procedure_body_query, recursions_query,
+    call_rules_query, calls_query, effects_query, own_effects_query, procedure_body_query,
+    recursions_query,
 };
 pub(crate) use engine::children as expr_children;
 pub(crate) use engine::{MAX_DEPTH, MAX_PREFIX_DEPTH};

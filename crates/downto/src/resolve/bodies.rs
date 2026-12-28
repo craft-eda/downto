@@ -1,9 +1,9 @@
 //! The package bodies declared in declarative parts, and the packages they
-//! complete (LRM 1076-2008 4.8).
-use super::{Arena, RegionSeg, Table, arena_tree, table_query};
-use crate::base::Name;
+//! complete (LRM 1076-2008 4.8), and the body of a subprogram (LRM 4.3).
+use super::{Arena, DeclKey, RegionSeg, Table, arena_tree, resolved, table_query};
+use crate::base::{FastMap, Name};
 use crate::db::{Db, Project, SourceFile};
-use crate::hir::{BodyId, BodyKey, DeclId, DeclKind, ItemTree, Owner};
+use crate::hir::{BodyId, BodyKey, DeclId, DeclKind, ItemTree, Owner, Src, SubprogramForm};
 use crate::index::{Expect, FileAstId, UnitKind, UnitLookup, UnitSource};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -146,4 +146,73 @@ pub(crate) fn spec_region(tree: &ItemTree, table: &Table, d: DeclId, region: &Pa
         depth += 1;
     }
     path
+}
+
+/// The body of the subprogram that `key` declares, with its declaration: its
+/// own, or the one that name resolution found to complete it in the same
+/// declarative part, protected type body or package body (LRM 4.3, 4.8,
+/// 5.6.3). Overloads whose types have the same simple names have different
+/// bodies, so the names do not tell which one it is.
+pub(crate) fn subprogram_body(
+    db: &dyn Db,
+    project: Project,
+    key: &DeclKey,
+) -> Option<(DeclKey, BodyId)> {
+    if let Some(own) = body_of(db, key) {
+        return Some((key.clone(), own));
+    }
+    let completing = |arena| {
+        let found = completing_bodies_query(db, project, arena);
+        let body = found.get(key)?;
+        Some((body.clone(), body_of(db, body)?))
+    };
+    completing(key.arena).or_else(|| {
+        let Arena::Unit(u) = key.arena else {
+            return None;
+        };
+        let id = super::unit_id(db, u).filter(|id| id.kind == UnitKind::Package)?;
+        match crate::index::lookup_unit(
+            db,
+            project,
+            id.library.clone(),
+            Expect::PackageBody,
+            id.primary.clone(),
+            None,
+        ) {
+            UnitLookup::Found(_, body) => completing(Arena::Unit(body)),
+            _ => None,
+        }
+    })
+}
+
+/// The body that the subprogram body declaration `key` is.
+fn body_of(db: &dyn Db, key: &DeclKey) -> Option<BodyId> {
+    let (items, d) = super::visible::decl_of(db, key)?;
+    let decl = items.tree().decl(d);
+    match (&decl.kind, &decl.src) {
+        (
+            DeclKind::Subprogram {
+                form: SubprogramForm::Body,
+                ..
+            },
+            Src::Ast(ast),
+        ) => Some(BodyId::Subprogram(key.arena.unit(), *ast)),
+        _ => None,
+    }
+}
+
+/// The declarations that the subprogram bodies, package bodies and protected
+/// type bodies of an arena complete, each with its body.
+#[salsa::tracked(returns(clone))]
+pub fn completing_bodies_query(
+    db: &dyn Db,
+    project: Project,
+    arena: Arena,
+) -> Arc<FastMap<DeclKey, DeclKey>> {
+    let specs = &resolved(db, project, arena).specs;
+    let mut out = FastMap::default();
+    for (body, spec) in specs {
+        out.entry(spec.clone()).or_insert_with(|| body.clone());
+    }
+    Arc::new(out)
 }

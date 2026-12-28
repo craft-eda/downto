@@ -687,10 +687,15 @@ struct Group<'s> {
     all: Vec<&'s DeclKey>,
     /// By the final names of their type marks.
     written: FastMap<&'s str, Vec<&'s DeclKey>>,
-    /// The base types of each, once a body whose marks are written otherwise
-    /// is compared with them.
-    bases: Option<FastSet<Vec<Def>>>,
+    /// The base types of each, once a body is compared with them, and those
+    /// whose marks do not all resolve.
+    bases: Option<(FastSet<Vec<Base>>, Vec<&'s DeclKey>)>,
 }
+
+/// With more subprograms than this of one designator whose type marks end in
+/// the same names, their base types are found once each and compared, instead
+/// of each declaration with each body.
+pub(super) const FEW: usize = 4;
 
 impl Group<'_> {
     /// Whether `body` completes one of them: its specification conforms to
@@ -698,16 +703,34 @@ impl Group<'_> {
     /// the same base types, an error that name resolution reports.
     fn completed_by(&mut self, db: &dyn Db, project: Project, body: &DeclKey) -> bool {
         let written = self.written.get(&*body.which.profile);
-        if written.is_some_and(|l| l.iter().any(|s| alike(db, project, body, s))) {
+        let written = written.map_or(&[][..], Vec::as_slice);
+        let any_alike = |l: &[&DeclKey]| l.iter().any(|s| alike(db, project, body, s));
+        if written.len() <= FEW && any_alike(written) {
             return true;
         }
         let all = &self.all;
-        let bases = self.bases.get_or_insert_with(|| {
+        let (bases, unknown) = self.bases.get_or_insert_with(|| {
             db.note_steps("completion bases", all.len());
-            let bases = all.iter().filter_map(|s| decl_bases(db, project, s));
-            bases.collect()
+            let (mut bases, mut unknown) = (FastSet::default(), Vec::new());
+            for s in all {
+                match decl_bases(db, project, s) {
+                    Some(b) => drop(bases.insert(b)),
+                    None => unknown.push(*s),
+                }
+            }
+            (bases, unknown)
         });
-        !bases.is_empty() && decl_bases(db, project, body).is_some_and(|b| bases.contains(&b))
+        if bases.is_empty() && written.len() <= FEW {
+            return false;
+        }
+        match decl_bases(db, project, body) {
+            Some(b) if bases.contains(&b) => true,
+            _ if written.len() <= FEW => false,
+            Some(_) => unknown
+                .iter()
+                .any(|s| s.which.profile == body.which.profile && alike(db, project, body, s)),
+            None => any_alike(written),
+        }
     }
 }
 
@@ -715,6 +738,7 @@ impl Group<'_> {
 /// same names, have parameters and results of the same types, as far as name
 /// resolution tells.
 pub(super) fn alike(db: &dyn Db, project: Project, body: &DeclKey, spec: &DeclKey) -> bool {
+    db.note_steps("completion compared", 1);
     let (Some((bi, b)), Some((si, s))) = (decl_of(db, body), decl_of(db, spec)) else {
         return true;
     };
@@ -725,6 +749,7 @@ pub(super) fn alike(db: &dyn Db, project: Project, body: &DeclKey, spec: &DeclKe
         out
     };
     let (tb, ts) = (table(db, body.arena), table(db, spec.arena));
+    let (gb, gs) = (own_generics(bt, b), own_generics(st, s));
     let place = |t: &Table, d: DeclId| {
         t.at.get(d.0 as usize)
             .copied()
@@ -735,6 +760,12 @@ pub(super) fn alike(db: &dyn Db, project: Project, body: &DeclKey, spec: &DeclKe
     // Whether `name` denotes at the body what it denotes at the
     // specification: no declaration between the two hides it.
     let steady = |name: &Name| {
+        // A generic of the subprogram hides what is declared around it, and
+        // the generic at its place in the other list is the same one.
+        match (position(bt, &gb, name), position(st, &gs, name)) {
+            (None, None) => {}
+            (x, y) => return x == y,
+        }
         let within = |t: &Table, r: RegionId, from: Pos, to: Pos| {
             let mut items = t.region(r).names.get(name).into_iter().flatten();
             items.any(|i| i.pos > from && i.pos < to)
@@ -759,8 +790,8 @@ pub(super) fn alike(db: &dyn Db, project: Project, body: &DeclKey, spec: &DeclKe
                 };
                 (p == q && first.is_some_and(steady))
                     || match (
-                        mark_base(db, project, body.arena, &tb, mx, x),
-                        mark_base(db, project, spec.arena, &ts, my, y),
+                        mark_base(db, project, body.arena, &tb, &gb, mx, x),
+                        mark_base(db, project, spec.arena, &ts, &gs, my, y),
                     ) {
                         (Some(a), Some(b)) => a == b,
                         _ => true,
@@ -775,17 +806,41 @@ pub(super) fn alike(db: &dyn Db, project: Project, body: &DeclKey, spec: &DeclKe
     })
 }
 
-/// The declaration of the base type that the type mark `mark` of the
-/// declaration `at` of `arena` denotes, following subtypes and aliases. None
-/// where it does not resolve to one declaration.
+/// The generics that the subprogram `d` declares, in order.
+fn own_generics(tree: &ItemTree, d: DeclId) -> Vec<DeclId> {
+    tree.interface_decls(d, crate::hir::ListKind::Generic)
+}
+
+/// The place of the generic named `name` in `generics`.
+fn position(tree: &ItemTree, generics: &[DeclId], name: &Name) -> Option<usize> {
+    let named = |g: &DeclId| tree.decl(*g).name.as_ref() == Some(name);
+    generics.iter().position(named)
+}
+
+/// A base type as the declaration and the body of one subprogram both have
+/// it. Each has a generic list of its own, which declares the same generics
+/// (LRM 4.10), so a generic is its place in the list.
+#[derive(PartialEq, Eq, Hash)]
+pub(super) struct Base {
+    /// The type, seen through no generic of the subprogram; None for a
+    /// generic type of the subprogram.
+    def: Option<Def>,
+    /// The generic it is, or the generic package it is seen through.
+    generic: Option<usize>,
+}
+
+/// The base type that the type mark `mark` of the declaration `at` of `arena`
+/// denotes, following subtypes and aliases, in a subprogram that declares
+/// `generics`. None where it does not resolve to one declaration.
 fn mark_base(
     db: &dyn Db,
     project: Project,
     arena: Arena,
     t: &Table,
+    generics: &[DeclId],
     mark: &Option<crate::hir::Mark>,
     at: DeclId,
-) -> Option<Def> {
+) -> Option<Base> {
     let path: Vec<Name> = mark
         .as_ref()?
         .path
@@ -798,11 +853,32 @@ fn mark_base(
         .collect::<Option<_>>()?;
     let (region, pos) = t.at.get(at.0 as usize).copied()?;
     let def = resolve_path(db, project, Frame::new(arena, region, pos), &path)?;
-    Some(base_of(db, project, def))
+    let mut def = base_of(db, project, def);
+    let place = |k: &DeclKey| generics.iter().position(|g| t.key(*g) == Some(k));
+    let mut generic = None;
+    if let Def::Decl(k) = &mut def {
+        if let Some(i) = place(k) {
+            return Some(Base {
+                def: None,
+                generic: Some(i),
+            });
+        }
+        if let Some(i) = &k.instance
+            && let Container::Decl(package) = &i.container
+            && let Some(i) = place(package)
+        {
+            generic = Some(i);
+            k.instance = None;
+        }
+    }
+    Some(Base {
+        def: Some(def),
+        generic,
+    })
 }
 
 /// [`mark_bases`] of the subprogram `k`.
-fn decl_bases(db: &dyn Db, project: Project, k: &DeclKey) -> Option<Vec<Def>> {
+fn decl_bases(db: &dyn Db, project: Project, k: &DeclKey) -> Option<Vec<Base>> {
     mark_bases(db, project, k.arena, table(db, k.arena).find(k)?)
 }
 
@@ -813,17 +889,18 @@ pub(super) fn mark_bases(
     project: Project,
     arena: Arena,
     d: DeclId,
-) -> Option<Vec<Def>> {
+) -> Option<Vec<Base>> {
     let it = items(db, arena);
     let tree = it.tree();
     let t = table(db, arena);
+    let generics = own_generics(tree, d);
     let mut marked = tree.parameters(d);
     if tree.decl(d).mark.is_some() {
         marked.push(d);
     }
     let bases = marked
         .into_iter()
-        .map(|p| mark_base(db, project, arena, &t, &tree.decl(p).mark, p));
+        .map(|p| mark_base(db, project, arena, &t, &generics, &tree.decl(p).mark, p));
     bases.collect()
 }
 

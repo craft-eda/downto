@@ -121,6 +121,37 @@ fn subprogram_bodies_are_found_by_name() {
     assert_eq!(call_large % 199, 0);
 }
 
+/// Overloads whose types share one simple name are told apart by their types,
+/// which are found once each: no declaration is compared with every body.
+#[test]
+fn overloads_of_types_of_one_name_are_not_compared_pairwise() {
+    for n in [10, 100] {
+        let mut src = String::new();
+        for i in 0..n {
+            src.push_str(&format!("package p{i} is type t is (a{i}); end package;\n"));
+        }
+        src.push_str("package q is\n");
+        for i in 0..n {
+            src.push_str(&format!("  function f (x : work.p{i}.t) return integer;\n"));
+        }
+        src.push_str("end package;\npackage body q is\n");
+        for i in (0..n).rev() {
+            src.push_str(&format!(
+                "  function f (x : work.p{i}.t) return integer is begin return {i}; end function;\n"
+            ));
+        }
+        for i in 0..n {
+            src.push_str(&format!("  constant c{i} : integer := f(work.p{i}.a{i});\n"));
+        }
+        src.push_str("end package body;\n");
+        let s = session(&[("p.vhd", "work", &src)]);
+        let report = s.types(false, &[]);
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let runs = s.take_steps();
+        assert_eq!(runs.get("completion compared"), None, "{n} overloads");
+    }
+}
+
 /// A generic package of 50 constants, `n` instances of it, and an
 /// architecture that selects one constant from each instance.
 fn instances(n: usize) -> String {
