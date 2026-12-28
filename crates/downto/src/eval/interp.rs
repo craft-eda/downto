@@ -48,6 +48,8 @@ pub(super) struct Link {
     pub bscope: u32,
     pub fscope: u32,
     pub formal: Option<Rc<DeclKey>>,
+    /// Whether the subprogram is foreign, so that its body does not run.
+    pub foreign: bool,
 }
 /// The actuals of a call evaluated by its caller, by parameter, each with
 /// its expression; none for a parameter that takes its default.
@@ -216,9 +218,12 @@ pub(crate) struct Run {
     sites: FastMap<(Arena, ExprId, u32), Result<Callee, Stop>>,
     /// The same as `callees`, for calls under an instance.
     scoped_callees: FastMap<(u32, DeclKey), Result<Callee, Stop>>,
+    /// Whether a declaration of an arena can be of a foreign subprogram.
+    may_be_foreign: FastMap<Arena, bool>,
     /// The subtypes of the parameters and results
-    /// of bodies declared in a design unit: they cannot depend on the
-    /// frame of an enclosing call.
+    /// of bodies declared in a design unit, in the block whose environment
+    /// holds, by the instance evaluated: they cannot depend on the frame
+    /// of an enclosing call, but each block elaborates its own (LRM 14.5.3).
     formals: FastMap<(Arena, u32), Rc<Formals>>,
     pub(super) intrinsics: super::intrinsic::Cache,
     /// The objects allocators created, the file objects and the effects
@@ -625,6 +630,15 @@ impl Ev<'_> {
         Ok((b, link))
     }
 
+    /// Whether `key` declares a foreign subprogram, whose body is neither
+    /// elaborated nor executed (LRM 4.3, 14.4.1, 14.6).
+    fn is_foreign(&mut self, key: &DeclKey) -> bool {
+        let db = self.db;
+        let may = self.run.may_be_foreign.entry(key.arena);
+        *may.or_insert_with(|| crate::infer::may_be_foreign(db, key.arena))
+            && crate::infer::is_foreign(db, self.project, key)
+    }
+
     /// The body of the subprogram `key` declares, the declaration of the
     /// root arena that encloses that body, if one does, and whether the
     /// body is in the package body of the root package.
@@ -632,7 +646,9 @@ impl Ev<'_> {
         let t = self.target(key)?;
         let b = super::instance::body_of(self.db, self.project, &t)
             .map_err(|g| Stop::NotStatic(why(g)))?;
+        let foreign = self.is_foreign(key) || self.is_foreign(&t.body);
         let link = Link {
+            foreign,
             bscope: t.bscope,
             fscope: t.fscope,
             formal: (t.formal != *key).then(|| Rc::new(t.formal)),
@@ -1205,6 +1221,12 @@ impl Ev<'_> {
             l = self.run.frames[f].link;
         }
         overlap(&outs, &shared, &reach)?;
+        // The actuals of a foreign subprogram are associated as those of any
+        // other (LRM 14.6), but what it does then is not known, whatever its
+        // body says (4.3): the call is one of a subprogram without a body.
+        if via.foreign {
+            return Err(Stop::NotStatic(Why::Call));
+        }
         Ok(Frame {
             ir,
             names,
@@ -2587,6 +2609,7 @@ impl Ev<'_> {
     fn method_call(&mut self, fi: usize, c: &ir::Call, actuals: &[Actual]) -> R<()> {
         let body =
             ir::method(self.db, self.project, &c.callee).ok_or(Stop::NotStatic(Why::Protected))?;
+        let foreign = self.is_foreign(&c.callee);
         let name = match self.expr(c.e) {
             Expr::Apply { prefix, .. } => prefix,
             _ => c.e,
@@ -2602,6 +2625,7 @@ impl Ev<'_> {
                     return Err(Stop::NotStatic(Why::Protected));
                 };
                 let link = Link {
+                    foreign,
                     bscope: self.inst.cur,
                     fscope: self.inst.cur,
                     formal: None,
@@ -2632,6 +2656,7 @@ impl Ev<'_> {
                     return Err(Stop::NotStatic(Why::Protected));
                 };
                 let link = Link {
+                    foreign,
                     bscope: self.inst.cur,
                     fscope: self.inst.cur,
                     formal: None,

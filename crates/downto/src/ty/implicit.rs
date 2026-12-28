@@ -46,6 +46,18 @@ pub fn implicit_type(db: &dyn Db, project: Project, k: &crate::resolve::DeclKey)
     Ty::Decl(k.clone())
 }
 
+/// Whether a name that denotes the predefined operations `d` denotes those of
+/// the universal types too: package STANDARD declares them beside those of its
+/// own types (LRM 9.5, 16.3).
+pub(crate) fn with_universal(db: &dyn Db, d: &crate::resolve::Def) -> bool {
+    let crate::resolve::Def::Implicit(k) = d else {
+        return false;
+    };
+    k.instance.is_none()
+        && crate::resolve::unit_id(db, k.arena.unit())
+            .is_some_and(|u| u.library.as_str() == "std" && u.primary.as_str() == "standard")
+}
+
 /// The predefined operations of a type, in declaration order.
 pub fn implicit_ops(db: &dyn Db, project: Project, ty: &Ty) -> Arc<[ImplicitOp]> {
     implicit_ops_query(db, project, ty.clone())
@@ -160,6 +172,8 @@ pub(crate) fn ops(defs: &mut dyn Defs, lang: &LangItems, ty: &Ty) -> Vec<Implici
             }
             out.unary(&["\"+\"", "\"-\"", "\"abs\""], t, t);
             out.binary(&["\"**\""], t, &integer, t);
+            out.binary(&["minimum", "maximum"], t, t, t);
+            out.func("to_string", &[("value", t)], &string);
             if *ty == Ty::UniversalReal {
                 // LRM 9.5: the mixed universal multiplying operators.
                 let ui = Ty::UniversalInteger;

@@ -294,6 +294,19 @@ fn check(name: &str, files: &[(String, String, String)]) -> Counts {
                             {
                                 true
                             }
+                            // Package STANDARD declares those of the
+                            // universal types beside those of its own.
+                            Target::Implicit(
+                                downto::ty::Ty::UniversalInteger | downto::ty::Ty::UniversalReal,
+                                _,
+                            ) if ds.iter().any(|d| {
+                                let Def::Implicit(k) = d else { return false };
+                                let text = session.describe_target(&Target::Def(d.clone()), "");
+                                k.instance.is_none() && text.contains("std.standard.")
+                            }) =>
+                            {
+                                true
+                            }
                             // Those of a generic type seen through an
                             // instance are the operations of its actual.
                             Target::Implicit(..) => ds

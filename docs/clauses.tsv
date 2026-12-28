@@ -8,7 +8,7 @@
 3.4	covered	-	lit/elab/configuration_hierarchy.vhd lit/elab/diag_configuration_component.vhd lit/elab/diag_configuration_generate.vhd	-
 4.1	out-of-scope	-	-	overview
 4.2	partial	#253	lit/types/statements/diag_actual_of_wrong_class.vhd lit/types/statements/diag_read_of_unreadable_mode.vhd lit/types/diag_pure_function_returning_access.vhd	results of a file or protected type and bus on a parameter are unchecked
-4.3	covered	-	lit/types/statements/diag_pure_function_references.vhd reject/purity-violation/pure_calls_impure.vhd	-
+4.3	covered	-	lit/types/statements/diag_pure_function_references.vhd reject/purity-violation/pure_calls_impure.vhd lit/eval/foreign_subprograms.vhd	-
 4.4	partial	#227	lit/exprs/generic_subprogram_instance_call.vhd lit/exprs/generic_subprogram_instance_defaults.vhd	named generics of an overloaded uninstantiated subprogram stay unknown without a report
 4.5	partial	#84 #253	lit/exprs/procedure_call_overloads.vhd lit/exprs/call_resolved_by_return_type.vhd	disputed operator overloads are deferred; the parameter count of an operator is unchecked
 4.5.3	covered	-	lit/bind/name_alias_subprogram_signature.vhd lit/exprs/attributes/diag_signature_matches_nothing.vhd	-
@@ -107,7 +107,7 @@
 11.5	partial	#251	lit/tree/conc_assertion.vhd lit/tree/conc_vhdl_assert_not_psl.vhd lit/tree/conc_psl_assert_directive.vhd	PSL directives are rejected although legal
 11.6	covered	-	lit/types/concurrent/diag_guard.vhd lit/types/concurrent/diag_guarded_target.vhd lit/types/concurrent/diag_concurrent_null.vhd lit/eval/diag_selected_choices.vhd	-
 11.7	covered	-	lit/types/concurrent/instance_maps.vhd lit/elab/hierarchy.vhd lit/bind/cfg_missing_component_with_map.vhd	-
-11.8	covered	-	lit/elab/generate_for.vhd lit/elab/generate_case.vhd lit/elab/diag_case_choices.vhd	-
+11.8	covered	-	lit/elab/generate_for.vhd lit/elab/generate_case.vhd lit/elab/diag_case_choices.vhd lit/elab/diag_subtypes_of_subprograms_in_generate.vhd	-
 12.1	covered	-	lit/bind/scope_secondary_declarative_part_sees_primary_declarations.vhd lit/bind/scope_diag_duplicate_signal.vhd	-
 12.2	covered	-	lit/bind/scope_diag_constant_used_before_declaration.vhd reject/out-of-scope/block_signal.vhd	-
 12.3	partial	#122	lit/bind/hiding_declarations_hide_the_unit_name.vhd lit/bind/scope_diag_constant_references_itself.vhd	a formal does not hide an outer label or package of its name in a formal part
@@ -123,7 +123,7 @@
 14.3	partial	#131	lit/elab/diag_ports.vhd lit/elab/diag_port_subtype.vhd lit/elab/diag_generic_actual.vhd	subtypes are not compared through a conversion in the actual
 14.4	partial	#253	lit/elab/diag_declarations.vhd lit/elab/process_declarations.vhd	a shared variable read while a declaration is elaborated is unreported
 14.5	covered	-	lit/elab/generate_if.vhd lit/elab/diag_generate_declarations.vhd lit/elab/process_dump.vhd	-
-14.6	covered	-	lit/elab/package_instance_in_subprogram_of_functions.vhd lit/elab/diag_package_instance_in_subprogram.vhd	-
+14.6	covered	-	lit/elab/package_instance_in_subprogram_of_functions.vhd lit/elab/diag_package_instance_in_subprogram.vhd lit/eval/diag_foreign_subprograms.vhd	-
 14.7	out-of-scope	-	-	left to a simulator
 15.1	out-of-scope	-	-	overview
 15.2	covered	-	lit/lex/character_set_errors.vhd	-
@@ -142,7 +142,7 @@
 16.2.3	partial	#243	lit/exprs/attributes/array_attributes.vhd lit/exprs/attributes/diag_dimension_out_of_range.vhd	attributes of a slice have no value
 16.2.4	partial	#245 #260	lit/exprs/attributes/signal_attributes.vhd lit/exprs/attributes/diag_driving_of_in_port.vhd	parameter and prefix of an implicit signal are checked only in part
 16.2.5	covered	-	lit/exprs/attributes/named_entity_attributes.vhd lit/eval/instance_paths.vhd	-
-16.3	covered	-	lit/types/lang_items_from_std_standard.vhd lit/types/type_integer_implicit_operations.vhd	-
+16.3	covered	-	lit/types/lang_items_from_std_standard.vhd lit/types/type_integer_implicit_operations.vhd lit/exprs/universal_minimum_maximum_and_to_string.vhd	-
 16.4	covered	-	lit/eval/textio.vhd lit/eval/diag_textio.vhd lit/units/std_textio_resolves_to_the_bundled_package.vhd	-
 16.5	covered	-	lit/units/std_env_resolves_to_the_bundled_package.vhd	-
 16.6	covered	-	lit/eval/intrinsic_math_real.vhd lit/eval/intrinsic_math_real_definition.vhd	-

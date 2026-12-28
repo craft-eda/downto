@@ -51,6 +51,7 @@ pub use generic::{
 };
 pub(crate) use generic::{Subst, seen_overload};
 pub use hiding::{Entry, Hidden, Overloads, hide_by_profile, hide_by_profile_query, overloads_at};
+pub(crate) use implicit::with_universal;
 pub use implicit::{implicit_ops, implicit_ops_query, implicit_type, op_profile};
 pub use lang::{Lang, LangItems, lang_items_query};
 pub use model::{
