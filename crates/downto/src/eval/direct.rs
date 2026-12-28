@@ -493,7 +493,8 @@ impl<'a> Ev<'a> {
         self.env = env;
         self.types.clear();
         self.recent.clear();
-        self.run.designated.clear();
+        // Each block elaborates its own declarations (LRM 14.5.3).
+        self.run.forget();
     }
 
     /// The context of `arena`, built once per evaluator.

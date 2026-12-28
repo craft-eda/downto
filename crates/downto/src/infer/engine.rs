@@ -1020,6 +1020,9 @@ impl<'a> Engine<'a> {
             return Meaning::Unknown(None);
         }
         self.restore_bodies(&mut list, name);
+        if defs.iter().any(|d| ty::with_universal(self.db, d)) {
+            list.extend(self.universal_ops(name));
+        }
         let (list, partial) = self.callees(&list);
         let list = explicit_over_implicit(list);
         Meaning::Callees { list, partial }

@@ -282,6 +282,62 @@ pub fn infer_arena_query(
     Arc::new(run(db, project, arena, |_| {}).out)
 }
 
+/// Whether the arena specifies an attribute with the name FOREIGN.
+#[salsa::tracked]
+pub(crate) fn names_foreign_query(
+    db: &dyn Db,
+    file: SourceFile,
+    unit_ast: FileAstId,
+    key: Option<BodyKey>,
+) -> bool {
+    let is_foreign = |d: &hir::Decl| {
+        let named = d.name.as_ref().is_some_and(|n| n.as_str() == "foreign");
+        named && matches!(d.kind, hir::DeclKind::AttributeSpec { .. })
+    };
+    match join(file, unit_ast, key) {
+        Arena::Unit(u) => hir::item_tree(db, u).decls.iter().any(is_foreign),
+        Arena::Body(b) => hir::body(db, b).locals.decls.iter().any(is_foreign),
+    }
+}
+
+/// Whether a declaration of `arena` can be of a foreign subprogram.
+pub(crate) fn may_be_foreign(db: &dyn Db, arena: Arena) -> bool {
+    let (file, ast, key) = split(arena);
+    !matches!(file.origin(db), crate::db::Origin::Bundled(_))
+        && *names_foreign_query(db, file, ast, key)
+}
+
+/// Whether the declaration `k` is of a foreign subprogram, one with the
+/// attribute FOREIGN of package STANDARD (LRM 4.3, 16.3), or can be one
+/// because typing does not know which subprogram of its name has it. Those of
+/// the bundled packages, which the tool implements itself, are none.
+pub(crate) fn is_foreign(db: &dyn Db, project: Project, k: &crate::resolve::DeclKey) -> bool {
+    if !may_be_foreign(db, k.arena) {
+        return false;
+    }
+    let own = crate::resolve::Def::Decl(k.uninstantiated());
+    let typed = infer_arena(db, project, k.arena);
+    let mut decorated = typed.decorations.iter();
+    decorated.any(|d| is_standard_foreign(db, &d.attribute) && d.entities.contains(&own))
+        || typed.undecorated.iter().any(|(attribute, class, name)| {
+            use hir::EntityClass as C;
+            *name == k.name
+                && matches!(class, C::Function | C::Procedure)
+                && is_standard_foreign(db, attribute)
+        })
+}
+
+/// Whether the attribute is FOREIGN of package STANDARD (LRM 16.3).
+pub(crate) fn is_standard_foreign(db: &dyn Db, attribute: &crate::resolve::DeclKey) -> bool {
+    let Arena::Unit(unit) = attribute.arena else {
+        return false;
+    };
+    attribute.name.as_str() == "foreign"
+        && attribute.instance.is_none()
+        && crate::resolve::unit_id(db, unit)
+            .is_some_and(|id| id.library.as_str() == "std" && id.primary.as_str() == "standard")
+}
+
 /// What each name expression of an arena denotes, by the resolution narrowed
 /// by profile: candidates hidden at the place are gone already.
 fn resolution(db: &dyn Db, project: Project, arena: Arena) -> FastMap<ExprId, Res> {

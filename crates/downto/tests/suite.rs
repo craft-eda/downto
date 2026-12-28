@@ -25,6 +25,7 @@ modules!(
     access_design = "access_design.rs",
     attribute_subtypes = "attribute_subtypes.rs",
     binding = "binding.rs",
+    block_subprograms = "block_subprograms.rs",
     cli = "cli.rs",
     constants = "constants.rs",
     corpus = "corpus.rs",
@@ -68,6 +69,7 @@ modules!(
     syntax = "syntax.rs",
     types = "types.rs",
     typing = "typing.rs",
+    universal_calls = "universal_calls.rs",
     word = "word.rs",
     work = "work.rs",
 );

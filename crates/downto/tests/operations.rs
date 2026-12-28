@@ -799,6 +799,11 @@ fn every_universal_operation_has_its_identity() {
             rows.push((n, Operation::Unary(o), vec![me], me));
         }
         rows.push(("**", Operation::Binary(B::Pow), vec![me, INTEGER], me));
+        for n in ["minimum", "maximum"] {
+            rows.push((n, Operation::Predefined(Name::new(n)), vec![me, me], me));
+        }
+        let n = "to_string";
+        rows.push((n, Operation::Predefined(Name::new(n)), vec![me], STRING));
     }
     for (n, o) in [("mod", B::Mod), ("rem", B::Rem)] {
         let two = vec![UNIVERSAL, UNIVERSAL];
@@ -814,6 +819,7 @@ fn every_universal_operation_has_its_identity() {
     let operand = |t: &str| match t {
         UNIVERSAL => "(t / u)",
         REAL => "(t / u * 1.0)",
+        STRING => "\"1\"",
         _ => "n",
     };
     let mut source = "
@@ -828,7 +834,9 @@ begin
     .to_owned();
     for (at, (n, _, parameters, result)) in rows.iter().enumerate() {
         let call = match parameters.as_slice() {
+            [x] if n.ends_with("string") => format!("{n}({})", operand(x)),
             [x] => format!("({n} {})", operand(x)),
+            [l, r] if n.ends_with("imum") => format!("{n}({}, {})", operand(l), operand(r)),
             [l, r] => format!("({} {n} {})", operand(l), operand(r)),
             _ => unreachable!(),
         };
