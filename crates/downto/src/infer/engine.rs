@@ -383,6 +383,9 @@ pub(super) struct Engine<'a> {
     pub prot_prefixes: HashMap<ExprId, (ExprId, Ty)>,
     /// The index types of this arena's array types that typing found.
     pub idx_local: HashMap<DeclKey, Vec<(u32, Ty)>>,
+    /// The declarations of the generic subprograms around this place, each
+    /// with the body that this place is in, once a name needs them.
+    around: Option<Rc<[(DeclKey, DeclKey)]>>,
     /// The bounds of discrete ranges that are INTEGER because both bounds
     /// are universal (LRM 5.3.2.2): a universal result fits them as it is.
     universal_bounds: HashSet<ExprId>,
@@ -451,6 +454,7 @@ impl<'a> Engine<'a> {
             families: HashMap::new(),
             prot_prefixes: HashMap::new(),
             idx_local: HashMap::new(),
+            around: None,
             universal_bounds: HashSet::new(),
             paren_others: HashSet::new(),
             disputed: false,
@@ -986,13 +990,60 @@ impl<'a> Engine<'a> {
         out
     }
 
+    /// The declaration of the subprogram `k` to type a call with. Within the
+    /// body of a generic subprogram, a call of it is recursive (LRM 4.2.1), and
+    /// its type marks and those of the objects there denote the generics that
+    /// the body declares, not those of a separate declaration (LRM 4.10).
+    fn inside(&mut self, k: &DeclKey) -> DeclKey {
+        if !matches!(self.arena, Arena::Body(_)) {
+            return k.clone();
+        }
+        let around = match &self.around {
+            Some(a) => a.clone(),
+            None => {
+                let a: Rc<[_]> = self.generic_bodies_around().into();
+                self.around = Some(a.clone());
+                a
+            }
+        };
+        let body = around.iter().find(|(spec, _)| spec == k);
+        body.map_or(k, |(_, body)| body).clone()
+    }
+
+    /// The generic subprograms with a separate declaration whose bodies this
+    /// arena is or is in: that declaration and the body.
+    fn generic_bodies_around(&self) -> Vec<(DeclKey, DeclKey)> {
+        let mut out = Vec::new();
+        let mut arena = self.arena;
+        while let Arena::Body(b) = arena {
+            let scope = crate::hir::body_scope(self.db, b);
+            let parent = scope.parent.map_or(Arena::Unit(b.unit()), Arena::Body);
+            arena = parent;
+            let (file, ast, key) = super::split(parent);
+            let table = crate::resolve::table_query(self.db, file, ast, key);
+            let Some(k) = scope.decl.and_then(|d| table.key(d)) else {
+                continue;
+            };
+            if !matches!(
+                super::stmt::kind_of(self.db, k),
+                Some(DeclKind::Subprogram { generic: true, .. })
+            ) {
+                continue;
+            }
+            let resolved = crate::resolve::resolved(self.db, self.project, parent);
+            let spec = resolved.specs.iter().find(|(body, _)| body == k);
+            out.extend(spec.map(|(body, spec)| (spec.clone(), body.clone())));
+        }
+        out
+    }
+
     /// Expand definitions to overloads, without hiding.
     pub(super) fn expand(&mut self, defs: &[Def], name: &Name) -> (Vec<Overload>, bool) {
         let mut out = Vec::new();
         let mut other = false;
         for d in defs {
             match d {
-                Def::Decl(k) => out.push(Overload::Decl(k.clone())),
+                Def::Decl(k) => out.push(Overload::Decl(self.inside(k))),
                 Def::Implicit(k) => {
                     let t = ty::implicit_type(self.db, self.project, k);
                     for (i, op) in ty::implicit_ops(self.db, self.project, &t)
