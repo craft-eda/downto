@@ -211,6 +211,7 @@ impl Default for Database {
                 .ingredient::<crate::ir::full_constants_query>()
                 .ingredient::<crate::resolve::package_bodies_in_query>()
                 .ingredient::<crate::resolve::completing_bodies_query>()
+                .ingredient::<crate::resolve::declared_generics_query>()
                 .ingredient::<crate::ir::ir_body_query>()
                 .ingredient::<crate::eval::arena_values_query>()
                 .ingredient::<crate::eval::real_literals_query>()

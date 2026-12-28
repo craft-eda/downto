@@ -825,7 +825,8 @@ impl<'a> Typer<'a> {
             return DeclTy::Untyped(Untyped::Missing);
         };
         let lang = self.lang.of(&key).or_else(|| ieee_item(self.db, &key));
-        let ty = Ty::Decl(key.clone());
+        let declared = resolve::declared_generic(self.db, self.project, &key);
+        let ty = Ty::Decl(declared.unwrap_or_else(|| key.clone()));
         let mk = |kind| {
             DeclTy::Type(TypeDef {
                 ty: ty.clone(),
@@ -1791,6 +1792,8 @@ impl<'a> Typer<'a> {
 
     /// The subtype a named type, subtype or alias of either denotes.
     fn named(&mut self, k: &DeclKey, at: ExprId) -> Result<Subtype, Untyped> {
+        let declared = resolve::declared_generic(self.db, self.project, k);
+        let k = declared.as_ref().unwrap_or(k);
         let kind = self.kind_of(k);
         match kind {
             // A generic type seen through an instance denotes its actual

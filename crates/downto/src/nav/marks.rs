@@ -773,12 +773,14 @@ impl Collect<'_> {
             return Some(chosen);
         }
         if let Target::Implicit(ty, _) = &chosen {
-            let of = match ty {
-                Ty::Decl(k) => Some(Target::Def(Def::Implicit(k.clone()))),
-                _ if ds.iter().any(|d| ty::with_universal(self.db, d)) => return Some(chosen),
-                _ => None,
+            let of = |d: &Def| match (ty, d) {
+                (Ty::Decl(_), Def::Implicit(k)) => {
+                    ty::implicit_type(self.db, self.project, &k.uninstantiated()) == *ty
+                }
+                (Ty::Decl(_), _) => false,
+                _ => ty::with_universal(self.db, d),
             };
-            if of.is_some_and(|of| ds.iter().any(|d| plain(d) == of)) {
+            if ds.iter().any(of) {
                 return Some(chosen);
             }
             // The operations of a type seen through an instance are those of
