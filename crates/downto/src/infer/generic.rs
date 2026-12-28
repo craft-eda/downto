@@ -41,6 +41,14 @@ pub(super) enum Site {
     Decl(DeclId),
 }
 
+/// The default of a generic subprogram.
+pub(super) fn subprogram_default(kind: &DeclKind) -> &SubprogramDefault {
+    match kind {
+        DeclKind::InterfaceSubprogram { default, .. } => default,
+        _ => &SubprogramDefault::None,
+    }
+}
+
 /// The generic subprograms of a generic list that share their designator with
 /// another one, by the designator, as indices of the list.
 pub(super) fn overloaded<'n>(
@@ -54,6 +62,106 @@ pub(super) fn overloaded<'n>(
     }
     out.retain(|_, same| same.len() > 1);
     out
+}
+
+/// An association that names one of several generic subprograms of one
+/// designator without telling which.
+pub(super) struct Untold {
+    /// Its index in the map.
+    pub(super) assoc: usize,
+    /// Those it may be for, as indices of the generic list; none for `open`,
+    /// which gives none of them an actual.
+    pub(super) options: Vec<usize>,
+}
+
+/// What is wrong whichever generics the associations `untold` of one
+/// designator are for (LRM 6.5.7.2, 6.5.6.2), where `free` are the generics
+/// of that designator that no other association is for, and `required` those
+/// of them that need an actual: the associations of a generic that has one
+/// already, as indices of the map, and the generics left without an actual.
+///
+/// An assignment that gives each association its own generic and one that
+/// gives each required generic an actual combine into one that does both
+/// (Mendelsohn and Dulmage), so the two are judged apart.
+pub(super) fn settle(
+    free: &[usize],
+    required: &[usize],
+    untold: &[Untold],
+) -> (Vec<usize>, Vec<usize>) {
+    let (open, named): (Vec<&Untold>, Vec<&Untold>) =
+        untold.iter().partition(|u| u.options.is_empty());
+    let place: FastMap<usize, usize> = free.iter().enumerate().map(|(i, &f)| (f, i)).collect();
+    let to_generics: Vec<Vec<usize>> = named
+        .iter()
+        .map(|u| {
+            u.options
+                .iter()
+                .filter_map(|f| place.get(f).copied())
+                .collect()
+        })
+        .collect();
+    let mut to_associations = vec![Vec::new(); free.len()];
+    for (a, generics) in to_generics.iter().enumerate() {
+        for &g in generics {
+            to_associations[g].push(a);
+        }
+    }
+    let needing: Vec<Vec<usize>> = required
+        .iter()
+        .filter_map(|f| place.get(f))
+        .map(|&g| std::mem::take(&mut to_associations[g]))
+        .collect();
+    let mut extra: Vec<usize> = unmatched(&to_generics, free.len())
+        .into_iter()
+        .map(|a| named[a].assoc)
+        .collect();
+    let left = free.len() - (named.len() - extra.len());
+    extra.extend(open.iter().skip(left).map(|u| u.assoc));
+    let lacking = unmatched(&needing, named.len());
+    (extra, lacking.into_iter().map(|r| required[r]).collect())
+}
+
+/// The nodes that a largest matching of a bipartite graph leaves alone, where
+/// `edges` has the partners of each node among `partners` ones.
+fn unmatched(edges: &[Vec<usize>], partners: usize) -> Vec<usize> {
+    let mut mate: Vec<Option<usize>> = vec![None; edges.len()];
+    let mut owner: Vec<Option<usize>> = vec![None; partners];
+    // The partners that a failed search reached lead to no free one later
+    // either, and are not searched again.
+    let mut dead = vec![false; partners];
+    let mut alone = Vec::new();
+    for start in 0..edges.len() {
+        let mut from: FastMap<usize, usize> = FastMap::default();
+        let mut queue = vec![start];
+        let mut end = None;
+        'search: while let Some(node) = queue.pop() {
+            for &p in &edges[node] {
+                if dead[p] || from.contains_key(&p) {
+                    continue;
+                }
+                from.insert(p, node);
+                match owner[p] {
+                    Some(next) => queue.push(next),
+                    None => {
+                        end = Some(p);
+                        break 'search;
+                    }
+                }
+            }
+        }
+        if end.is_none() {
+            alone.push(start);
+            for &p in from.keys() {
+                dead[p] = true;
+            }
+        }
+        while let Some(p) = end {
+            let node = from[&p];
+            owner[p] = Some(node);
+            end = mate[node].replace(p);
+        }
+    }
+    alone
 }
 
 impl Engine<'_> {
@@ -204,8 +312,8 @@ impl Engine<'_> {
             .iter()
             .all(|f| f.kind != DeclKind::InterfaceType || types.actual(&f.key).is_some());
         let overloaded = overloaded(formals.iter().map(|f| (&f.key.name, &f.kind)));
-        // The designators of which an association did not tell its formal.
-        let mut untold: FastSet<&Name> = FastSet::default();
+        // The associations that did not tell their formal, by its designator.
+        let mut untold: Vec<(&Name, Vec<Untold>)> = Vec::new();
         for (i, a) in map.iter().enumerate() {
             let at = a.formal.unwrap_or(match a.actual {
                 Actual::Expr(x) | Actual::Inertial(x) => x,
@@ -245,8 +353,24 @@ impl Engine<'_> {
             if a.formal.is_some()
                 && let Some(same) = overloaded.get(&formals[f].key.name)
             {
-                let Actual::Expr(x) = a.actual else {
-                    continue;
+                let n = &formals[f].key.name;
+                let mut leave = |options| {
+                    let u = Untold { assoc: i, options };
+                    match untold.iter_mut().find(|(m, _)| *m == n) {
+                        Some((_, list)) => list.push(u),
+                        None => untold.push((n, vec![u])),
+                    }
+                };
+                let x = match a.actual {
+                    Actual::Expr(x) => x,
+                    Actual::Open => {
+                        leave(Vec::new());
+                        continue;
+                    }
+                    _ => {
+                        leave(same.clone());
+                        continue;
+                    }
                 };
                 let profiles = same.iter().map(|&j| {
                     match ty::formal_type(self.db, self.project, &container, &formals[j].key) {
@@ -255,12 +379,14 @@ impl Engine<'_> {
                     }
                 });
                 let profiles: Vec<_> = profiles.collect();
-                let Some(j) = self.overloaded_formal(&formals[f], &profiles, x) else {
-                    untold.insert(&formals[f].key.name);
-                    self.defer_tree(x, Deferral::Association);
-                    continue;
-                };
-                f = same[j];
+                match self.overloaded_formal(&formals[f], &profiles, x) {
+                    Ok(j) => f = same[j],
+                    Err(fitting) => {
+                        leave(fitting.into_iter().map(|j| same[j]).collect());
+                        self.defer_tree(x, Deferral::Association);
+                        continue;
+                    }
+                }
             }
             if given[f].is_some() {
                 let n = &formals[f].key.name;
@@ -307,6 +433,59 @@ impl Engine<'_> {
                 _ => self.defer_tree(x, Deferral::Association),
             }
         }
+        let mut judged = vec![false; formals.len()];
+        for (n, list) in &untold {
+            let same = &overloaded[n];
+            let free: Vec<usize> = same
+                .iter()
+                .copied()
+                .filter(|&f| given[f].is_none())
+                .collect();
+            let mut required = Vec::new();
+            // Where all are open, none of these has an actual.
+            let told = list.iter().all(|u| u.options.is_empty());
+            for &f in free.iter().filter(|_| !told) {
+                judged[f] = true;
+                let needs = match subprogram_default(&formals[f].kind) {
+                    SubprogramDefault::None => !unresolved,
+                    SubprogramDefault::Name => false,
+                    SubprogramDefault::Box => {
+                        complete
+                            && match ty::formal_type(
+                                self.db,
+                                self.project,
+                                &container,
+                                &formals[f].key,
+                            ) {
+                                DeclTy::Subprogram(p) => !self.box_fits(&p, n),
+                                _ => false,
+                            }
+                    }
+                };
+                if needs {
+                    required.push(f);
+                }
+            }
+            let (extra, lacking) = settle(&free, &required, list);
+            for i in extra {
+                self.issue(
+                    code::ASSOCIATION,
+                    map[i].formal.unwrap_or(name),
+                    format!("generic {n} is associated more than once (LRM 6.5.7.2)"),
+                );
+            }
+            for f in lacking {
+                if matches!(subprogram_default(&formals[f].kind), SubprogramDefault::Box) {
+                    self.box_default(&container, &formals[f], name);
+                } else {
+                    self.issue(
+                        code::MISSING_ACTUAL,
+                        name,
+                        format!("generic {n} has no actual and no default (LRM 6.5.6.2)"),
+                    );
+                }
+            }
+        }
         // Formals without an actual, or with `open` (LRM 6.5.6.2).
         for (f, formal) in formals.iter().enumerate() {
             let open = given[f].is_some_and(|i| matches!(map[i].actual, Actual::Open));
@@ -314,6 +493,10 @@ impl Engine<'_> {
                 continue;
             }
             let n = &formal.key.name;
+            // Judged with the associations of its designator.
+            if judged[f] {
+                continue;
+            }
             let missing = match &formal.kind {
                 DeclKind::InterfaceObject { default, .. } => !default,
                 DeclKind::InterfaceType | DeclKind::InterfacePackage { .. } => true,
@@ -321,7 +504,7 @@ impl Engine<'_> {
                     SubprogramDefault::None => true,
                     SubprogramDefault::Name => false,
                     SubprogramDefault::Box => {
-                        if complete && !untold.contains(n) {
+                        if complete {
                             self.box_default(&container, formal, name);
                         }
                         false
@@ -330,7 +513,7 @@ impl Engine<'_> {
                 _ => false,
             };
             // A formal named wrongly may have been meant for this one.
-            if missing && !unresolved && !untold.contains(n) {
+            if missing && !unresolved {
                 let at = given[f].and_then(|i| map[i].formal).unwrap_or(name);
                 self.issue(
                     code::MISSING_ACTUAL,
@@ -545,34 +728,89 @@ impl Engine<'_> {
     /// Which of the generic subprograms with the designator of `formal`, whose
     /// profiles in the instance are `profiles`, a formal part with this
     /// designator and the actual `x` names: they are no homographs (LRM 12.3),
-    /// so it is the one that the actual conforms to (LRM 6.5.7.2, 12.5). None
-    /// where that is not known, or not one alone; an actual that conforms to
-    /// none is reported.
+    /// so it is the one that the actual conforms to (LRM 6.5.7.2, 12.5). Where
+    /// that is not known, or not one alone, those it may be; an actual that
+    /// conforms to none, or is no name of a subprogram, is reported.
     pub(super) fn overloaded_formal(
         &mut self,
         formal: &Formal,
         profiles: &[Option<Profile>],
         x: ExprId,
-    ) -> Option<usize> {
+    ) -> Result<usize, Vec<usize>> {
+        let any = || Err((0..profiles.len()).collect());
+        if self.no_subprogram_name(x) {
+            let n = &formal.key.name;
+            self.issue(
+                code::GENERIC_ACTUAL,
+                x,
+                format!("the actual of generic {n} must be the name of a subprogram (LRM 6.5.7.2)"),
+            );
+            return any();
+        }
         let mut known = Vec::with_capacity(profiles.len());
         for p in profiles {
-            let p = p.as_ref().filter(|p| !self.profile_unknown(p))?;
-            known.push(p);
-        }
-        let (candidates, shown) = self.named_subprograms(x)?;
-        if candidates.iter().any(|(_, c)| self.profile_unknown(c)) {
-            return None;
-        }
-        let fits = |p: &Profile| candidates.iter().any(|(_, c)| conforms(p, c));
-        let mut fitting = (0..known.len()).filter(|&i| fits(known[i]));
-        match (fitting.next(), fitting.next()) {
-            (Some(i), None) => Some(i),
-            (Some(_), Some(_)) => None,
-            (None, _) => {
-                self.choose(x, known.first()?, &candidates, &shown, formal, false);
-                None
+            match p {
+                Some(p) if !self.profile_unknown(p) => known.push(p),
+                _ => return any(),
             }
         }
+        let Some((candidates, shown)) = self.named_subprograms(x) else {
+            return any();
+        };
+        if candidates.iter().any(|(_, c)| self.profile_unknown(c)) {
+            return any();
+        }
+        let fits = |p: &Profile| candidates.iter().any(|(_, c)| conforms(p, c));
+        let fitting: Vec<usize> = (0..known.len()).filter(|&i| fits(known[i])).collect();
+        match fitting.as_slice() {
+            [i] => Ok(*i),
+            [] => {
+                if let Some(p) = known.first() {
+                    self.choose(x, p, &candidates, &shown, formal, false);
+                }
+                any()
+            }
+            _ => Err(fitting),
+        }
+    }
+
+    /// Whether the actual `x` is an expression of a form that no name of a
+    /// subprogram has (LRM 6.5.7.1, 8.1). A character literal may be the name
+    /// of an enumeration literal, and an attribute name that of a function.
+    fn no_subprogram_name(&self, x: ExprId) -> bool {
+        match self.expr(x) {
+            Expr::Literal(l) => matches!(
+                l,
+                Literal::Integer(_) | Literal::Real(_) | Literal::BitString(_) | Literal::Null
+            ),
+            Expr::Apply { prefix, .. } => {
+                !matches!(self.expr(prefix), Expr::Attribute { .. } | Expr::Missing)
+            }
+            Expr::Selected { all, .. } => all,
+            Expr::Missing | Expr::Name(_) | Expr::Attribute { .. } => false,
+            Expr::Paren(e) => !matches!(self.expr(e), Expr::Missing),
+            Expr::Physical { .. }
+            | Expr::External { .. }
+            | Expr::Qualified { .. }
+            | Expr::Allocator(_)
+            | Expr::Aggregate(_)
+            | Expr::Unary { .. }
+            | Expr::Binary { .. }
+            | Expr::Range { .. }
+            | Expr::Subtype(_) => true,
+        }
+    }
+
+    /// Whether the default `<>` of a generic subprogram of the designator
+    /// `name` with the profile `p` has the one visible subprogram it takes
+    /// (LRM 6.5.6.2), or that is not known.
+    pub(super) fn box_fits(&mut self, p: &Profile, name: &Name) -> bool {
+        if self.profile_unknown(p) {
+            return true;
+        }
+        let candidates = self.visible(name);
+        candidates.iter().any(|(_, c)| self.profile_unknown(c))
+            || candidates.iter().filter(|(_, c)| conforms(p, c)).count() == 1
     }
 
     /// The subprograms a subprogram name denotes, by its designator, with
@@ -865,6 +1103,64 @@ impl Engine<'_> {
                 .map(|id| format!("{}.", id.primary))
                 .unwrap_or_default(),
             None => String::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Untold, settle};
+
+    /// Whether the associations from the `i`-th on have generics of their
+    /// own, `open` ones with a default, so that none of `required` is left.
+    fn legal(untold: &[Untold], i: usize, free: usize, required: usize, taken: usize) -> bool {
+        let Some(u) = untold.get(i) else {
+            return required == 0;
+        };
+        (0..free).any(|g| {
+            let bit = 1 << g;
+            let fits = if u.options.is_empty() {
+                required & bit == 0
+            } else {
+                u.options.contains(&g)
+            };
+            fits && taken & bit == 0 && legal(untold, i + 1, free, required & !bit, taken | bit)
+        })
+    }
+
+    /// A map has an error exactly where every reading of it is wrong, for
+    /// all maps of up to four associations and three generics.
+    #[test]
+    fn settle_agrees_with_trying_every_reading() {
+        for free in 0..=3usize {
+            let list: Vec<usize> = (0..free).collect();
+            let kinds = 1usize << free;
+            for associations in 1..=4u32 {
+                for code in 0..kinds.pow(associations) {
+                    let untold: Vec<Untold> = (0..associations)
+                        .map(|a| {
+                            let set = code / kinds.pow(a) % kinds;
+                            Untold {
+                                assoc: a as usize,
+                                options: (0..free).filter(|g| set >> g & 1 == 1).collect(),
+                            }
+                        })
+                        .collect();
+                    for need in 0..kinds {
+                        let required: Vec<usize> =
+                            (0..free).filter(|g| need >> g & 1 == 1).collect();
+                        let (extra, lacking) = settle(&list, &required, &untold);
+                        // `open` for a generic that needs an actual leaves
+                        // that one without.
+                        let readings = legal(&untold, 0, free, need, 0);
+                        assert_eq!(
+                            extra.is_empty() && lacking.is_empty(),
+                            readings,
+                            "{free} generics, {code} of {associations}, {need} required"
+                        );
+                    }
+                }
+            }
         }
     }
 }

@@ -32,6 +32,7 @@
 //! needs evaluation and is not judged here.
 use super::code;
 use super::engine::{Engine, Want};
+use super::generic::{Untold, settle, subprogram_default};
 use super::model::{Deferral, Fact, KeyIssue, Via};
 use super::stmt::{Denotes, ObjClass, Origin, mode_word, what};
 use crate::base::Name;
@@ -231,9 +232,9 @@ struct Associations {
     /// Per formal, whether its own associations are at fault.
     bad: Vec<bool>,
     /// The associations that name one of several generic subprograms of one
-    /// designator, with these and the actual: its profile tells which, once
+    /// designator, with these: the profile of the actual tells which, once
     /// the actuals of the generic types are known.
-    later: Vec<(usize, Vec<usize>, ExprId)>,
+    later: Vec<(usize, Vec<usize>)>,
 }
 
 /// Where the interface lists of an instantiated unit are, and the package
@@ -685,9 +686,7 @@ impl Engine<'_> {
                 && matches!(named.part, Part::Whole)
                 && !named.conversion
             {
-                if let Some(x) = actual {
-                    later.push((i, same.clone(), x));
-                }
+                later.push((i, same.clone()));
                 previous = None;
                 continue;
             }
@@ -1041,9 +1040,38 @@ impl Engine<'_> {
                 _ => self.defer_tree(x, Deferral::Context),
             }
         }
-        // The designators of which an association did not tell its formal.
-        let mut untold: HashSet<&Name> = HashSet::new();
-        for (assoc, same, x) in later {
+        // The associations that did not tell their formal, with the generics
+        // of its designator.
+        let mut untold: Vec<(Vec<usize>, Vec<Untold>)> = Vec::new();
+        for (assoc, same) in later {
+            let mut leave = |options| {
+                let u = Untold { assoc, options };
+                match untold.iter_mut().find(|(s, _)| *s == same) {
+                    Some((_, list)) => list.push(u),
+                    None => untold.push((same.clone(), vec![u])),
+                }
+            };
+            let x = match list[assoc].actual {
+                Actual::Expr(x) => x,
+                Actual::Inertial(x) => {
+                    leave(same.clone());
+                    self.conc_issue(
+                        code::ASSOCIATION_FORM,
+                        x,
+                        "inertial may appear only in a port map (LRM 6.5.7.1)".into(),
+                    );
+                    self.defer_tree(x, Deferral::Context);
+                    continue;
+                }
+                Actual::Open => {
+                    leave(Vec::new());
+                    continue;
+                }
+                Actual::Box | Actual::Default => {
+                    leave(same.clone());
+                    continue;
+                }
+            };
             let first = &formals[same[0]];
             let profiles =
                 same.iter().map(
@@ -1057,12 +1085,14 @@ impl Engine<'_> {
                 key: first.key.clone(),
                 kind: first.kind.clone(),
             };
-            let Some(j) = self.overloaded_formal(&formal, &profiles, x) else {
-                untold.insert(first.name());
-                self.defer_tree(x, Deferral::Context);
-                continue;
+            let i = match self.overloaded_formal(&formal, &profiles, x) {
+                Ok(j) => same[j],
+                Err(fitting) => {
+                    leave(fitting.into_iter().map(|j| same[j]).collect());
+                    self.defer_tree(x, Deferral::Context);
+                    continue;
+                }
             };
-            let i = same[j];
             if !slots[i].is_empty() {
                 let n = first.name();
                 self.conc_issue(
@@ -1080,8 +1110,63 @@ impl Engine<'_> {
             });
             self.conc_subprogram_actual(&formals[i], x, owner, actuals);
         }
+        let mut judged = vec![false; formals.len()];
+        for (same, associations) in &untold {
+            let free: Vec<usize> = same
+                .iter()
+                .copied()
+                .filter(|&f| slots[f].is_empty())
+                .collect();
+            let mut required = Vec::new();
+            // Where all are open, none of these has an actual.
+            let told = associations.iter().all(|u| u.options.is_empty());
+            for &f in free.iter().filter(|_| !told) {
+                judged[f] = true;
+                let needs = match subprogram_default(&formals[f].kind) {
+                    SubprogramDefault::None => !faulty,
+                    SubprogramDefault::Name => false,
+                    SubprogramDefault::Box => {
+                        match ty::decl_type(self.db, self.project, &formals[f].key) {
+                            DeclTy::Subprogram(p) => actuals
+                                .profile(&p)
+                                .is_some_and(|p| !self.box_fits(&p, formals[f].name())),
+                            _ => false,
+                        }
+                    }
+                };
+                if needs {
+                    required.push(f);
+                }
+            }
+            let (extra, lacking) = settle(&free, &required, associations);
+            for i in extra {
+                if let Some(at) = list[i].formal {
+                    let n = formals[same[0]].name();
+                    self.conc_issue(
+                        code::ASSOCIATION,
+                        at,
+                        format!("generic {n} is associated more than once (LRM 6.5.7.2)"),
+                    );
+                }
+            }
+            for f in lacking {
+                let formal = &formals[f];
+                if matches!(subprogram_default(&formal.kind), SubprogramDefault::Box) {
+                    if let Some(at) = self.conc_anchor(map, None, owner) {
+                        self.conc_box_default(formal, at, owner, actuals);
+                    }
+                    continue;
+                }
+                let n = formal.name();
+                let message = format!("generic {n} has no actual and no default (LRM 6.5.6.2)");
+                self.conc_missing(code::MISSING_ACTUAL, map, None, owner, formal, message);
+            }
+        }
         // Formals without an actual, or with `open` (LRM 6.5.6.2).
         for (i, f) in formals.iter().enumerate() {
+            if judged[i] {
+                continue;
+            }
             let n = f.name().clone();
             let open = slots[i]
                 .iter()
@@ -1130,9 +1215,7 @@ impl Engine<'_> {
                     SubprogramDefault::None => true,
                     SubprogramDefault::Name => false,
                     SubprogramDefault::Box => {
-                        if !untold.contains(&n)
-                            && let Some(at) = self.conc_anchor(map, open, owner)
-                        {
+                        if let Some(at) = self.conc_anchor(map, open, owner) {
                             self.conc_box_default(f, at, owner, actuals);
                         }
                         false
@@ -1141,7 +1224,7 @@ impl Engine<'_> {
                 _ => false,
             };
             // A formal named wrongly may have been meant for this one.
-            if missing && !faulty && !untold.contains(&n) {
+            if missing && !faulty {
                 self.conc_missing(
                     code::MISSING_ACTUAL,
                     map,
