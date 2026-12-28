@@ -801,3 +801,69 @@ fn an_allocated_object_is_of_the_subtype_of_its_block() {
     let shown = dump::design(&found);
     assert!(shown.contains("range 1 to 1)") && shown.contains("range 1 to 2)"), "{shown}");
 }
+
+/// Every form of a loop range over an array that an access value designates or
+/// a call gives, with each index type and in a package instance too: the loop
+/// and its parameter are known, and only a bound of another type is an error.
+#[test]
+fn loops_over_access_values_and_calls_are_known() {
+    let prefixes = ["p", "p.all", "r.v", "r.v.all", "q.v", "x(0)", "x.all(0).all", "f(n)", "h"];
+    let types = "type hue is (red, green, blue);\ntype vec is array (IX range <>) of bit;\n\
+         type ptr is access vec;\ntype rec is record v : ptr; end record;\n\
+         type rec_ptr is access rec;\ntype ptrs is array (natural range <>) of ptr;\n\
+         type ptrs_ptr is access ptrs;\n";
+    for (index, bound) in [("integer", "1"), ("natural", "n"), ("hue", "red"), ("bit", "'1'")] {
+        for p in prefixes {
+            let mut ranges = vec![format!("{p}'range"), format!("{p}'reverse_range(1)")];
+            for a in ["low", "high", "left", "right"] {
+                ranges.push(format!("{p}'{a} to {p}'high(1)"));
+                ranges.push(format!("{bound} to {p}'{a}"));
+                ranges.push(format!("{index} range {p}'{a} downto {bound}"));
+            }
+            let loops: String =
+                (ranges.iter()).map(|r| format!("for k in {r} loop\ns := k;\nend loop;\n")).collect();
+            let body = format!(
+                "function f(n : natural) return vec is\nvariable z : vec({bound} to {bound});\n\
+                 begin\nreturn z;\nend function;\n\
+                 function h return vec is\nbegin\nreturn f(1);\nend function;\n\
+                 procedure run(n : natural) is\nvariable p : ptr;\nvariable r : rec;\n\
+                 variable q : rec_ptr;\nvariable x : ptrs_ptr;\nvariable s : {index};\n\
+                 begin\n{loops}end procedure;\n"
+            )
+            .replace(&format!("vec({bound} to {bound})"), "vec(IX'left to IX'left)")
+            .replace("IX", index);
+            let types = types.replace("IX", index);
+            let call = "process\nvariable n : natural;\nbegin\nCALL(n);\nwait;\nend process;\n";
+            let here = format!(
+                "entity top is end entity;\narchitecture rtl of top is\n{types}{body}begin\n{}\
+                 end architecture;\n",
+                call.replace("CALL", "run")
+            );
+            let instance = format!(
+                "package gp is\ngeneric (g : natural);\nprocedure run(n : natural);\nend package;\n\
+                 package body gp is\n{types}{body}end package body;\n\
+                 entity top is end entity;\narchitecture rtl of top is\n\
+                 package i is new work.gp generic map (g => 1);\nbegin\n{}end architecture;\n",
+                call.replace("CALL", "i.run")
+            );
+            for text in [here, instance] {
+                let mut s = Session::default();
+                s.set_file(SourceId(0), "t.vhd", "work", text.clone());
+                let found = s.design(&ElabRequest::new("work", "top")).expect("a root");
+                assert!(found.diagnostics.is_empty(), "{:?}\n{text}", found.diagnostics);
+                let shown = dump::design(&found);
+                assert_eq!(shown.matches("s := k").count(), ranges.len(), "{shown}");
+                assert!(!shown.contains("unknown"), "{shown}");
+            }
+        }
+    }
+    let text = "entity top is end entity;\narchitecture rtl of top is\n\
+         type hue is (red, green);\ntype vec is array (hue range <>) of bit;\n\
+         type ptr is access vec;\nbegin\nprocess\nvariable p : ptr;\nbegin\n\
+         for k in p'low to 1 loop\nend loop;\nwait;\nend process;\nend architecture;\n";
+    let mut s = Session::default();
+    s.set_file(SourceId(0), "t.vhd", "work", text.to_owned());
+    let found = s.design(&ElabRequest::new("work", "top")).expect("a root");
+    let codes: Vec<_> = found.diagnostics.iter().map(|d| d.1.code).collect();
+    assert_eq!(codes[..1], ["DT0302"], "{:?}", found.diagnostics);
+}

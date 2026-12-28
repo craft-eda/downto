@@ -1115,11 +1115,25 @@ impl<'a> Typer<'a> {
             } => match n.as_str() {
                 "high" | "low" | "left" | "right" => {
                     let s = self.prefix_subtype(prefix)?;
-                    match self.def_of(&s.base) {
+                    let mut def = self.def_of(&s.base);
+                    // The attribute of an access value is that of the object
+                    // it designates (LRM 8.1, 16.2.3), which is an array.
+                    let mut dereferenced = false;
+                    if let Some(TypeDef {
+                        kind: TypeKind::Access { designated },
+                        ..
+                    }) = &def
+                    {
+                        let designated = designated.base.clone();
+                        def = self.def_of(&designated);
+                        dereferenced = true;
+                    }
+                    match def {
                         Some(TypeDef {
                             kind: TypeKind::Array { indices, .. },
                             ..
                         }) => indices.first()?.subtype.clone().map(|s| vec![s.base]),
+                        _ if dereferenced => None,
                         _ => Some(vec![s.base]),
                     }
                 }

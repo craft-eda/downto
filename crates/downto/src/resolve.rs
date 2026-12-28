@@ -97,6 +97,17 @@ use crate::hir::{Body, BodyId, ExprId, ItemTree, RegionId, StmtId};
 use crate::index::UnitSource;
 use std::sync::Arc;
 
+/// Whether the attribute is FOREIGN of package STANDARD (LRM 16.3).
+pub(crate) fn is_standard_foreign(db: &dyn Db, attribute: &DeclKey) -> bool {
+    let Arena::Unit(unit) = attribute.arena else {
+        return false;
+    };
+    attribute.name.as_str() == "foreign"
+        && attribute.instance.is_none()
+        && unit_id(db, unit)
+            .is_some_and(|id| id.library.as_str() == "std" && id.primary.as_str() == "standard")
+}
+
 /// Diagnostic codes of name resolution. DT0206 to DT0209 keep the meanings
 /// of the binding prototype.
 pub mod code {

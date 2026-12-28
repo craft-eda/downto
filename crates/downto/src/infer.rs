@@ -46,6 +46,7 @@ pub use static_rules::static_rules_query;
 pub use staticness::{stat_decl_ext_query, stat_decl_lit_query, stat_decl_step_query};
 pub use strict::strict_static_query;
 
+pub(crate) use crate::resolve::is_standard_foreign;
 pub use effects::{
     call_rules_query, calls_query, effects_query, own_effects_query, procedure_bodies_query,
     procedure_body_query, recursions_query,
@@ -307,6 +308,30 @@ pub(crate) fn may_be_foreign(db: &dyn Db, arena: Arena) -> bool {
         && *names_foreign_query(db, file, ast, key)
 }
 
+/// The declarations that `arena` decorates with the attribute FOREIGN of
+/// package STANDARD, each with the specification.
+pub(crate) fn foreign_specs(
+    db: &dyn Db,
+    project: Project,
+    arena: Arena,
+) -> Vec<(crate::resolve::DeclKey, hir::DeclId)> {
+    let (file, ast, key) = split(arena);
+    if !*names_foreign_query(db, file, ast, key) {
+        return Vec::new();
+    }
+    let typed = infer_arena(db, project, arena);
+    let mut out = Vec::new();
+    for d in &typed.decorations {
+        if is_standard_foreign(db, &d.attribute) {
+            out.extend(d.entities.iter().filter_map(|e| match e {
+                crate::resolve::Def::Decl(k) => Some((k.clone(), d.spec)),
+                _ => None,
+            }));
+        }
+    }
+    out
+}
+
 /// Whether the declaration `k` is of a foreign subprogram, one with the
 /// attribute FOREIGN of package STANDARD (LRM 4.3, 16.3), or can be one
 /// because typing does not know which subprogram of its name has it. Those of
@@ -327,15 +352,21 @@ pub(crate) fn is_foreign(db: &dyn Db, project: Project, k: &crate::resolve::Decl
         })
 }
 
-/// Whether the attribute is FOREIGN of package STANDARD (LRM 16.3).
-pub(crate) fn is_standard_foreign(db: &dyn Db, attribute: &crate::resolve::DeclKey) -> bool {
-    let Arena::Unit(unit) = attribute.arena else {
-        return false;
-    };
-    attribute.name.as_str() == "foreign"
-        && attribute.instance.is_none()
-        && crate::resolve::unit_id(db, unit)
-            .is_some_and(|id| id.library.as_str() == "std" && id.primary.as_str() == "standard")
+/// The type of the loop or generate parameter `k` where only expression
+/// typing tells it, as for the range of a call. None through an instance.
+pub(crate) fn parameter_type(
+    db: &dyn Db,
+    project: Project,
+    k: &crate::resolve::DeclKey,
+) -> Option<crate::ty::Ty> {
+    if k.instance.is_some() {
+        return None;
+    }
+    let (file, ast, key) = split(k.arena);
+    let d = table_query(db, file, ast, key).find(k)?;
+    let inferred = infer_arena(db, project, k.arena);
+    let mut parameters = inferred.parameters.iter();
+    parameters.find(|(x, _)| *x == d).map(|(_, t)| t.clone())
 }
 
 /// What each name expression of an arena denotes, by the resolution narrowed

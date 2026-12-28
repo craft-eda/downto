@@ -15,10 +15,10 @@ use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{
     self, Actual, Assoc, Binding, Body, BodyId, BodyKey, Choice, Constraint, DeclData, DeclId,
-    DeclKind, Entities, EntityAspect, EntryKind, Expr, ExprId, Index, Instances, InstantiatedUnit,
-    ItemTree, LabelClass, ListKind, Literal, Owner, RegionData, RegionId, Resolution, Scheme,
-    Signals, Signature, Src, StmtId, StmtKind, SubtypeIndication, TypeDef, TypeKind, Values,
-    Waveform, Waveforms,
+    DeclKind, Entities, EntityAspect, EntityClass, EntryKind, Expr, ExprId, Index, Instances,
+    InstantiatedUnit, ItemTree, LabelClass, ListKind, Literal, Owner, RegionData, RegionId,
+    Resolution, Scheme, Signals, Signature, Src, StmtId, StmtKind, SubtypeIndication, TypeDef,
+    TypeKind, Values, Waveform, Waveforms,
 };
 use crate::index::{Expect, FileAstId, UnitKind, UnitLookup, UnitSource, context_of, lookup_unit};
 use std::sync::Arc;
@@ -670,6 +670,9 @@ impl<'a> Walker<'a> {
                         // this shape: this one is a duplicate, reported as
                         // such.
                         None if !same_shape.is_empty() => {}
+                        // A foreign subprogram is implemented outside VHDL
+                        // (LRM 4.3, 20.2.4).
+                        None if self.is_foreign(arena, spec_region, s) => {}
                         None => {
                             let what = if function { "function" } else { "procedure" };
                             self.missing(spec_key, format!("{what} {name} has no body"));
@@ -820,6 +823,99 @@ impl<'a> Walker<'a> {
             message,
             related: Vec::new(),
         });
+    }
+
+    /// Whether an attribute specification in `region` of `arena`, which
+    /// declares the subprogram `s` there, decorates it with FOREIGN of package
+    /// STANDARD (LRM 7.2, 16.3).
+    fn is_foreign(&self, arena: Arena, region: RegionId, s: DeclId) -> bool {
+        let it = items(self.db, arena);
+        let tree = it.tree();
+        let subprogram = tree.decl(s);
+        let DeclKind::Subprogram { function, .. } = subprogram.kind else {
+            return false;
+        };
+        let data = exprs(self.db, arena);
+        tree.region(region).entries.iter().any(|e| {
+            let EntryKind::Decl(d) = e.kind else {
+                return false;
+            };
+            let spec = tree.decl(d);
+            let DeclKind::AttributeSpec {
+                class: Some(class),
+                entities,
+            } = &spec.kind
+            else {
+                return false;
+            };
+            let named = spec.name.as_ref().is_some_and(|n| n.as_str() == "foreign");
+            let of_class = match class {
+                EntityClass::Function => function,
+                EntityClass::Procedure => !function,
+                _ => false,
+            };
+            if !named || !of_class || spec.ordinal < subprogram.ordinal {
+                return false;
+            }
+            let covered = match (entities, data.decl(d)) {
+                (Entities::Others | Entities::All, _) => true,
+                (Entities::List(list), DeclData::AttributeSpec { signatures, .. }) => {
+                    list.iter().zip(signatures).any(|((name, _), signature)| {
+                        *name == subprogram.name
+                            && (signature.as_ref()).is_none_or(|g| self.may_match(arena, d, g, s))
+                    })
+                }
+                _ => false,
+            };
+            covered
+                && self
+                    .resolved_at(arena, d, &[Name::new("foreign")])
+                    .is_some_and(
+                        |k| matches!(k, Def::Decl(k) if super::is_standard_foreign(self.db, &k)),
+                    )
+        })
+    }
+
+    /// What `path` denotes at the declaration `d` of `arena`.
+    fn resolved_at(&self, arena: Arena, d: DeclId, path: &[Name]) -> Option<Def> {
+        let &(region, pos) = table(self.db, arena).at.get(d.0 as usize)?;
+        resolve_path(self.db, self.project, Frame::new(arena, region, pos), path)
+    }
+
+    /// Whether the signature `g` at the declaration `d` of `arena` matches the
+    /// profile of the subprogram `s` (LRM 4.5.3), as far as names tell: what
+    /// an attribute name denotes is for typing to say.
+    fn may_match(&self, arena: Arena, d: DeclId, g: &crate::hir::Signature, s: DeclId) -> bool {
+        let data = exprs(self.db, arena);
+        let it = items(self.db, arena);
+        let tree = it.tree();
+        let parameters = tree.parameters(s);
+        let DeclData::Subprogram { result, .. } = data.decl(s) else {
+            return true;
+        };
+        if g.params.len() != parameters.len() || g.result.is_some() != result.is_some() {
+            return false;
+        }
+        let base = |e: ExprId, at: DeclId| {
+            let mark = match data.expr(e) {
+                Expr::Subtype(si) => si.mark,
+                _ => e,
+            };
+            let def = self.resolved_at(arena, at, &name_path(&data, mark)?)?;
+            Some(super::visible::base_of(self.db, self.project, def))
+        };
+        let same = |written: ExprId, declared: ExprId, at: DeclId| match (
+            base(written, d),
+            base(declared, at),
+        ) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        };
+        let mut parameters = g.params.iter().zip(parameters);
+        parameters.all(|(&m, p)| match data.decl(p) {
+            DeclData::Object { subtype, .. } => same(m, *subtype, p),
+            _ => true,
+        }) && (g.result.zip(*result)).is_none_or(|(m, r)| same(m, r, s))
     }
 
     /// Whether a completion `b` of this arena conforms to `spec`.

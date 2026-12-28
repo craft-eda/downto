@@ -346,6 +346,13 @@ impl Engine<'_> {
                 }
             }
             ("base", _) => Prefix::Error("the prefix of 'base must be a type or subtype".into()),
+            // An index or slice is one of an object or value (LRM 8.4, 8.5).
+            ("subtype", _) if self.part_of_type(prefix) => Prefix::Error(
+                "the prefix of 'subtype must be an object, not an index, slice or conversion written with a type (LRM 8.1, 8.4, 8.5, 16.2.2)".into(),
+            ),
+            ("element", _) if self.part_of_type(prefix) => Prefix::Error(
+                "the prefix of 'element must be an array, not an index, slice or conversion written with a type (LRM 8.1, 8.4, 8.5, 16.2.3)".into(),
+            ),
             // The subtype of an object is fully constrained.
             ("subtype", Prefix::Value(ty)) if self.object_prefix(prefix) => Prefix::Type {
                 ty,
@@ -409,6 +416,44 @@ impl Engine<'_> {
                 self.class_of(&ty)
             )),
             None => Prefix::Unknown,
+        }
+    }
+
+    /// Whether the prefix `p` is written as an index or slice of a type or
+    /// subtype, or as a part of one.
+    fn part_of_type(&mut self, p: ExprId) -> bool {
+        let mut p = p;
+        loop {
+            let (prefix, applied) = match self.src.expr(p) {
+                Expr::Apply { prefix, .. } => (*prefix, true),
+                Expr::Selected { prefix, .. } => (*prefix, false),
+                _ => return false,
+            };
+            if !applied {
+                if !matches!(&*self.meaning(p), Meaning::Field) {
+                    return false;
+                }
+            } else if self.is_type_mark(prefix) {
+                return true;
+            }
+            p = prefix;
+        }
+    }
+
+    /// Whether `p` names a type or subtype, by an attribute or without.
+    fn is_type_mark(&mut self, p: ExprId) -> bool {
+        match self.src.expr(p) {
+            Expr::Name(_) | Expr::Selected { .. } => {
+                matches!(&*self.meaning(p), Meaning::Type(_))
+            }
+            Expr::Attribute {
+                designator: Some(d),
+                ..
+            } => {
+                matches!(d.as_str(), "subtype" | "element")
+                    && matches!(self.res.get(&p), Some(Res::PredefinedAttribute))
+            }
+            _ => false,
         }
     }
 
@@ -1139,14 +1184,6 @@ impl Engine<'_> {
             ));
         }
         let want = self.signature_types(sig)?;
-        if want
-            .params
-            .iter()
-            .chain(&want.result)
-            .any(|t| self.unknown(t))
-        {
-            return None;
-        }
         let mut matched = HashSet::new();
         for def in &defs {
             match self.def_signature(def) {
@@ -1852,17 +1889,61 @@ impl Engine<'_> {
     }
 
     /// The base types a signature's type marks denote; None when one is not
-    /// known.
+    /// known. A generic type of an interface package is a type of its own, no
+    /// other declared or generic type (LRM 6.5.3).
     fn signature_types(&mut self, s: &crate::hir::Signature) -> Option<ty::Signature> {
         let mut params = Vec::new();
         for &p in &s.params {
-            params.push(self.mark(p)?);
+            params.push(self.signature_mark(p)?);
         }
         let result = match s.result {
-            Some(r) => Some(self.mark(r)?),
+            Some(r) => Some(self.signature_mark(r)?),
             None => None,
         };
+        let mut types = params.iter().chain(&result);
+        if types.any(|t| self.def(t).is_none()) {
+            return None;
+        }
         Some(ty::Signature { params, result })
+    }
+
+    /// The base type the type mark `e` of a signature denotes, a generic type
+    /// of an interface package included. None where it is not known, or no
+    /// type or subtype, which is reported.
+    fn signature_mark(&mut self, e: ExprId) -> Option<Ty> {
+        let Expr::Attribute {
+            prefix,
+            designator: Some(d),
+            ..
+        } = self.expr(e)
+        else {
+            return match &*self.meaning(e) {
+                Meaning::Type(t) => Some(t.clone()),
+                _ => None,
+            };
+        };
+        if matches!(d.as_str(), "base" | "subtype" | "element") {
+            self.type_mark_attribute(e);
+            return match self.subtype_attribute(e, prefix, &d) {
+                Prefix::Type { ty, .. } => Some(ty),
+                // Of the result of a call, whose type is known.
+                Prefix::Unknown if d.as_str() == "subtype" => match self.prefix_of(prefix) {
+                    Prefix::Value(ty) => Some(ty),
+                    _ => None,
+                },
+                _ => None,
+            };
+        }
+        if matches!(
+            self.res.get(&e),
+            Some(Res::PredefinedAttribute | Res::Def(_))
+        ) {
+            let m = format!(
+                "attribute '{d} denotes no type or subtype, so it is no type mark (LRM 6.3)"
+            );
+            self.issue(code::ATTRIBUTE, e, m);
+        }
+        None
     }
 
     /// Check the attribute specification `d` against LRM 7.2, and give the
@@ -2023,14 +2104,6 @@ impl Engine<'_> {
                 let Some(want) = self.signature_types(sig) else {
                     continue;
                 };
-                if want
-                    .params
-                    .iter()
-                    .chain(&want.result)
-                    .any(|t| self.unknown(t))
-                {
-                    continue;
-                }
                 let mut matched = Vec::new();
                 let mut unknown = false;
                 for def in &defs {
