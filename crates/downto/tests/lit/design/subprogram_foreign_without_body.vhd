@@ -14,7 +14,7 @@
 -- CHECK-NEXT: parameter x : constant in type 3 at
 -- CHECK-NEXT: foreign "lib integer"
 -- CHECK-NEXT: subprogram 2: procedure work.top(sim).p[std.standard.real] in block 0 at
--- CHECK-NEXT: parameter x : constant in type 4 at
+-- CHECK-NEXT: parameter y : constant in type 4 at
 -- CHECK-NEXT: subprogram 3: function work.top(sim).f[std.standard.bit return std.standard.bit] return type 0 in block 0 at
 -- CHECK-NEXT: parameter x : constant in type 0 at
 -- CHECK-NEXT: foreign "lib f"
@@ -34,7 +34,7 @@ architecture sim of top is
   procedure p(x : in integer);
   attribute foreign of p [s'subtype] : procedure is "lib bit";
   attribute foreign of p [integer] : procedure is "lib integer";
-  procedure p(x : in real) is begin end procedure;
+  procedure p(y : in real) is begin end procedure;
   function f(x : bit) return bit;
   attribute foreign of f : function is "lib f";
   procedure q(x : in bit) is begin end procedure;
