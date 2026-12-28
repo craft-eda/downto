@@ -280,7 +280,9 @@ pub fn infer_arena_query(
 ) -> Arc<Inferred> {
     db.note_execution("infer_arena");
     let arena = join(file, unit_ast, key);
-    Arc::new(run(db, project, arena, |_| {}).out)
+    let mut engine = run(db, project, arena, |_| {});
+    engine.name_declarations();
+    Arc::new(engine.out)
 }
 
 /// Whether the arena specifies an attribute with the name FOREIGN.

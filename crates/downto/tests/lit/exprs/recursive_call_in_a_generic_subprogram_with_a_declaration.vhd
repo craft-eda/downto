@@ -1,26 +1,26 @@
 -- An uninstantiated subprogram may be called within its own body (LRM 4.2.1).
 -- The declaration and the body each list the generics (LRM 4.10), and in the
 -- body a type mark denotes the generic listed there. So a recursive call has
--- the types of the body, also where the subprogram has a separate declaration:
+-- the types of the body and calls the subprogram that the declaration declares:
 -- for functions and procedures, a generic result type, a generic package as
 -- prefix of the mark, a method of a protected type, an expanded name, a call in
 -- a subprogram declared in the body, and two that each instantiate the other
 -- (LRM 4.4).
 -- RUN: downto exprs t.vhd | FileCheck %s
 -- CHECK: g(x, n - 1) : std.standard.integer via work.e(a).g
--- CHECK: f(x => x, n => k) : std.standard.integer via work.q(body).f[1]
+-- CHECK: f(x => x, n => k) : std.standard.integer via work.q.f[1]
 -- CHECK: f('1', k) : std.standard.integer via work.q.f[2]
--- CHECK: f(y, n - 1) : std.standard.integer via work.q(body).f[1]
--- CHECK: work.q.f(x, n - 1) : std.standard.integer via work.q(body).f[1]
--- CHECK: p(x, n - 1) : procedure via work.q(body).p
--- CHECK: same(same(x, 0), n - 1) : work.q(body).same.t via work.q(body).same
--- CHECK: viapack(p.hi, n - 1) : work.q(body).viapack.p.t via work.q(body).viapack
+-- CHECK: f(y, n - 1) : std.standard.integer via work.q.f[1]
+-- CHECK: work.q.f(x, n - 1) : std.standard.integer via work.q.f[1]
+-- CHECK: p(x, n - 1) : procedure via work.q.p
+-- CHECK: same(same(x, 0), n - 1) : work.q(body).same.t via work.q.same
+-- CHECK: viapack(p.hi, n - 1) : work.q(body).viapack.p.t via work.q.viapack
 -- CHECK: odd_t(x, n - 1) : std.standard.boolean via work.q(body).even.odd_t
--- CHECK: even(x, n - 1) : std.standard.boolean via work.q(body).even
+-- CHECK: even(x, n - 1) : std.standard.boolean via work.q.even
 -- CHECK: even_t(x, n - 1) : std.standard.boolean via work.q(body).odd.even_t
--- CHECK: odd(x, n - 1) : std.standard.boolean via work.q(body).odd
--- CHECK: m(x, n - 1) : std.standard.integer via work.q(body).prot.m
--- CHECK: mp(x, n - 1) : procedure via work.q(body).prot.mp
+-- CHECK: odd(x, n - 1) : std.standard.boolean via work.q.odd
+-- CHECK: m(x, n - 1) : std.standard.integer via work.q.prot.m
+-- CHECK: mp(x, n - 1) : procedure via work.q.prot.mp
 -- FILE: t.vhd
 package h is
   generic (n : integer);

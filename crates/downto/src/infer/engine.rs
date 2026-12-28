@@ -1010,6 +1010,23 @@ impl<'a> Engine<'a> {
         body.map_or(k, |(_, body)| body).clone()
     }
 
+    /// Record the declaration of the subprogram that each recursive call calls,
+    /// in place of the body that [`Self::inside`] typed it with.
+    pub(super) fn name_declarations(&mut self) {
+        let Some(around) = self.around.as_ref().filter(|a| !a.is_empty()) else {
+            return;
+        };
+        let external = self.out.external_facts.iter_mut().map(|(_, f)| f);
+        for fact in self.out.facts.iter_mut().chain(external) {
+            if let Fact::Typed(t) = fact
+                && let Via::Overload(Overload::Decl(k)) = &mut t.via
+                && let Some((spec, _)) = around.iter().find(|(_, body)| body == k)
+            {
+                *k = spec.clone();
+            }
+        }
+    }
+
     /// The generic subprograms with a separate declaration whose bodies this
     /// arena is or is in: that declaration and the body.
     fn generic_bodies_around(&self) -> Vec<(DeclKey, DeclKey)> {
