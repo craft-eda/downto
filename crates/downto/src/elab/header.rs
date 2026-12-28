@@ -1048,15 +1048,7 @@ fn compatible(a: &crate::eval::subtype::Scalar, b: &crate::eval::subtype::Scalar
 /// stage reports, and how evaluation stopped there.
 fn faulted(f: parts::Fault, arena: Arena, issues: &mut Vec<ElabIssue>) -> Stop {
     if let Some(message) = f.message {
-        issues.push(ElabIssue {
-            arena,
-            at: crate::eval::Loc::Expr(f.at),
-            code: code::PARTS,
-            severity: Severity::Error,
-            message,
-            related: None,
-            more: Vec::new(),
-        });
+        issues.push(part_issue(arena, f.at, message));
     }
     f.stop
 }
@@ -1234,7 +1226,11 @@ fn converted_formal(
     if !ranges_carry(formal, &from) {
         return unknown;
     }
-    let out = ranged(pev, formal, &from)?;
+    let Ok(out) = ranged(pev, formal, &from) else {
+        let fault = unranged(show, (mode, name), &from, "formal");
+        issues.push(part_issue(arena, p.at, fault));
+        return Err(Stop::Failed);
+    };
     if matches!(mode, Mode::Inout | Mode::Linkage) {
         let actual = match pev.actual_sub(p.actual)? {
             Some(a) => a,
@@ -1243,32 +1239,59 @@ fn converted_formal(
                 None => return unknown,
             },
         };
-        let back = ranged(pev, formal, &actual)?;
+        let Ok(back) = ranged(pev, formal, &actual) else {
+            let fault = unranged(show, (mode, name), &actual, "actual");
+            issues.push(part_issue(arena, p.actual, fault));
+            return Err(Stop::Failed);
+        };
         if !parts::same_ranges(&back, &out) {
-            issues.push(ElabIssue {
-                arena,
-                at: crate::eval::Loc::Expr(p.at),
-                code: code::PARTS,
-                severity: Severity::Error,
-                message: format!(
-                    "the formal part gives {} port {name} the subtype {} and the actual part the subtype {}, but their index ranges must be the same (LRM 5.3.2.2)",
-                    mode_word(mode),
-                    show.sub(&out),
-                    show.sub(&back)
-                ),
-                related: None,
-                more: Vec::new(),
-            });
+            let message = format!(
+                "the formal part gives {} port {name} the subtype {} and the actual part the subtype {}, but their index ranges must be the same (LRM 5.3.2.2)",
+                mode_word(mode),
+                show.sub(&out),
+                show.sub(&back)
+            );
+            issues.push(part_issue(arena, p.at, message));
             return Err(Stop::Failed);
         }
     }
     Ok(out)
 }
 
+/// An error of an association of a part or through a conversion.
+fn part_issue(arena: Arena, at: ExprId, message: String) -> ElabIssue {
+    ElabIssue {
+        arena,
+        at: crate::eval::Loc::Expr(at),
+        code: code::PARTS,
+        severity: Severity::Error,
+        message,
+        related: None,
+        more: Vec::new(),
+    }
+}
+
+/// What to say of a port whose open index ranges the subtype `from` of the
+/// conversion in the part `part` leaves open too.
+fn unranged(show: &Show<'_>, (mode, name): (Mode, &str), from: &Sub, part: &str) -> String {
+    format!(
+        "port {name} of mode {} takes the index ranges it leaves open from the conversion in the {part} part, but {} does not give them (LRM 5.3.2.2)",
+        mode_word(mode),
+        show.sub(from)
+    )
+}
+
 /// The index ranges that the conversion in the actual part `x` gives the
 /// port of the subtype `formal` where the value of its signal is not known
 /// (LRM 5.3.2.2 e 3); `stop` where there is none.
-fn converted_actual(pev: &mut Ev<'_>, formal: &Sub, mode: Mode, x: ExprId, stop: Stop) -> R<Sub> {
+fn converted_actual(
+    pev: &mut Ev<'_>,
+    formal: &Sub,
+    mode: Mode,
+    x: ExprId,
+    stop: Stop,
+    open: &mut dyn FnMut(&Sub),
+) -> R<Sub> {
     if stop == Stop::Failed || !matches!(mode, Mode::In | Mode::Inout | Mode::Linkage) {
         return Err(stop);
     }
@@ -1288,10 +1311,22 @@ fn converted_actual(pev: &mut Ev<'_>, formal: &Sub, mode: Mode, x: ExprId, stop:
     if !matches!(pev.actual_sub(operand), Ok(Some(_))) {
         return Err(stop);
     }
-    match conversion_sub(pev, x, false) {
-        Ok(Some(from)) if ranges_carry(formal, &from) => {
-            ranged(pev, formal, &from).map_err(|_| stop)
+    // A call with several parameters is no conversion (LRM 6.5.7.1).
+    let several = match pev.seen_via(x) {
+        Some(crate::infer::Via::Overload(ty::Overload::Decl(k))) => {
+            let p = ty::decl_type(pev.db(), pev.project(), &k);
+            matches!(p, ty::DeclTy::Subprogram(p) if p.params.len() != 1)
         }
+        _ => false,
+    };
+    if several {
+        return Err(stop);
+    }
+    match conversion_sub(pev, x, false) {
+        Ok(Some(from)) if ranges_carry(formal, &from) => ranged(pev, formal, &from).map_err(|_| {
+            open(&from);
+            Stop::Failed
+        }),
         _ => Err(stop),
     }
 }
@@ -1341,7 +1376,10 @@ fn port_actual(
                 Ok((_, s)) => Ok(s),
                 Err(e) => {
                     if open(formal) {
-                        converted_actual(pev, formal, mode, x, e)
+                        converted_actual(pev, formal, mode, x, e, &mut |from| {
+                            let message = unranged(show, (mode, name), from, "actual");
+                            report(message, code::PARTS, Severity::Error);
+                        })
                     } else {
                         Ok(formal.clone())
                     }

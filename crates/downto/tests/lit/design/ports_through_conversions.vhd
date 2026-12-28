@@ -20,17 +20,20 @@
 -- CHECK-NEXT: type 7: std.standard.bit_vector array (type 6 range 1 to 2) of type 0
 -- CHECK: instance x in block 0: unit 0 at t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: port 0 => ieee.std_logic_1164.to_stdulogic[std.standard.bit return ieee.std_logic_1164.std_ulogic](a) : type 4
--- CHECK-NEXT: ieee.std_logic_1164.to_bit[ieee.std_logic_1164.std_ulogic, std.standard.bit return std.standard.bit](port 1) => b
+-- CHECK-NEXT: subprogram 0(port 1) => b
 -- CHECK-NEXT: type 2(port 2) => k
--- CHECK-NEXT: subprogram 0(port 3(0)) => c
--- CHECK-NEXT: subprogram 1(port 3(1 to 2)) => d
--- CHECK-NEXT: subprogram 0(port 4(1)) => subprogram 0(e) : type 0
+-- CHECK-NEXT: subprogram 1(port 3(0)) => c
+-- CHECK-NEXT: subprogram 2(port 3(1 to 2)) => d
+-- CHECK-NEXT: subprogram 1(port 4(1)) => subprogram 1(e) : type 0
 -- CHECK-NEXT: port 4(0) => f
 -- CHECK-NEXT: type 3(port 5) => r
--- CHECK-NEXT: subprogram 0: function work.p.inv[std.standard.bit return std.standard.bit] return type 0 at t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: subprogram 0: function work.p.one_bit[ieee.std_logic_1164.std_ulogic return std.standard.bit] return type 0 at t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: parameter b : constant in type 4 at t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: return value ieee.std_logic_1164.to_bit[ieee.std_logic_1164.std_ulogic, std.standard.bit return std.standard.bit](b, '0') : type 0
+-- CHECK-NEXT: subprogram 1: function work.p.inv[std.standard.bit return std.standard.bit] return type 0 at t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: parameter b : constant in type 0 at t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: return value (not b) : type 5
--- CHECK-NEXT: subprogram 1: function work.p.reduce[std.standard.bit_vector return std.standard.bit] return type 0 at t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: subprogram 2: function work.p.reduce[std.standard.bit_vector return std.standard.bit] return type 0 at t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: parameter v : constant in type 7 at t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: return value v(1)
 -- CHECK-NOT: error
@@ -39,10 +42,12 @@ library ieee;
 use ieee.std_logic_1164.all;
 package p is
   type nibble is array (3 downto 0) of bit;
+  function one_bit (b : std_ulogic) return bit;
   function inv (b : bit) return bit;
   function reduce (v : bit_vector) return bit;
 end package;
 package body p is
+  function one_bit (b : std_ulogic) return bit is begin return to_bit(b); end function;
   function inv (b : bit) return bit is begin return not b; end function;
   function reduce (v : bit_vector) return bit is begin return v(v'left); end function;
 end package body;
@@ -71,7 +76,7 @@ architecture rtl of top is
 begin
   x : entity work.leaf
     port map (
-      i => to_stdulogic(a), to_bit(o) => b, nibble(v) => k,
+      i => to_stdulogic(a), one_bit(o) => b, nibble(v) => k,
       inv(w(0)) => c, reduce(w(1 to 2)) => d,
       inv(io(1)) => inv(e), io(0) => f, real(n) => r);
 end architecture;

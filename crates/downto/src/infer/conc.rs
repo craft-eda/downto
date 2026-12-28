@@ -1560,6 +1560,13 @@ impl Engine<'_> {
                     match want {
                         Some(w) => {
                             self.conc_formal_part(root, fx, f, actuals, &Want::Ty(w));
+                            if self.conc_parameters(fx).is_some_and(|c| c != 1) {
+                                self.conc_issue(
+                                    code::ASSOCIATION_FORM,
+                                    fx,
+                                    format!("the formal part of port {n} calls a function with more than one parameter: a conversion function has a single one (LRM 6.5.7.1)"),
+                                );
+                            }
                         }
                         None => {
                             self.defer_tree(fx, Deferral::Context);
@@ -1580,6 +1587,21 @@ impl Engine<'_> {
         self.conc_port_actual(&n, mode, x, inertial);
     }
 
+    /// How many parameters the function has that the call `x` calls, if it is
+    /// one of a declared function.
+    fn conc_parameters(&self, x: ExprId) -> Option<usize> {
+        let Fact::Typed(t) = self.fact(x) else {
+            return None;
+        };
+        let Via::Overload(ty::Overload::Decl(k)) = &t.via else {
+            return None;
+        };
+        match ty::decl_type(self.db, self.project, k) {
+            DeclTy::Subprogram(p) => Some(p.params.len()),
+            _ => None,
+        }
+    }
+
     /// The actual designator of an actual part: the operand of a
     /// conversion function or type conversion applied to a signal or
     /// variable name for a formal of mode in, inout or linkage (LRM
@@ -1596,13 +1618,9 @@ impl Engine<'_> {
             return x;
         };
         let converts = match self.fact(x) {
-            Fact::Typed(t) => match &t.via {
-                Via::Conversion => true,
-                Via::Overload(ty::Overload::Decl(k)) => {
-                    matches!(ty::decl_type(self.db, self.project, k), DeclTy::Subprogram(p) if p.params.len() == 1)
-                }
-                _ => false,
-            },
+            Fact::Typed(t) => {
+                matches!(t.via, Via::Conversion) || self.conc_parameters(x) == Some(1)
+            }
             _ => false,
         };
         if !converts {
