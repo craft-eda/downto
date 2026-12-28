@@ -863,7 +863,7 @@ impl<'a> Walker<'a> {
                 (Entities::List(list), DeclData::AttributeSpec { signatures, .. }) => {
                     list.iter().zip(signatures).any(|((name, _), signature)| {
                         (signature.as_ref())
-                            .is_none_or(|g| self.may_match((arena, d), g, (arena, s)))
+                            .is_none_or(|g| self.may_match((arena, d), g, None, (arena, s)))
                             && (*name == subprogram.name
                                 || self.names_by_alias(arena, region, (d, name), s))
                     })
@@ -928,8 +928,7 @@ impl<'a> Walker<'a> {
             else {
                 continue;
             };
-            // What the marks denote in an instance is for typing to say.
-            if k.instance.is_none() && !self.may_match((k.arena, a), g, (arena, s)) {
+            if !self.may_match((k.arena, a), g, Some(&k), (arena, s)) {
                 continue;
             }
             let Some(&(r, pos)) = table(self.db, k.arena).at.get(a.0 as usize) else {
@@ -961,8 +960,15 @@ impl<'a> Walker<'a> {
 
     /// Whether the signature `g` at the declaration `at` matches the profile
     /// of the subprogram `s` (LRM 4.5.3), each with its arena, as far as names
-    /// tell: true where only typing can say what a type mark denotes.
-    fn may_match(&self, at: (Arena, DeclId), g: &Signature, (arena, s): (Arena, DeclId)) -> bool {
+    /// tell: true where only typing can say what a type mark denotes. The
+    /// signature of an alias `seen` through an instance is read as seen there.
+    fn may_match(
+        &self,
+        at: (Arena, DeclId),
+        g: &Signature,
+        seen: Option<&super::DeclKey>,
+        (arena, s): (Arena, DeclId),
+    ) -> bool {
         let data = exprs(self.db, arena);
         let it = items(self.db, arena);
         let tree = it.tree();
@@ -973,18 +979,21 @@ impl<'a> Walker<'a> {
         if g.params.len() != parameters.len() || g.result.is_some() != result.is_some() {
             return false;
         }
-        let base = |data: &Exprs, e: ExprId, (arena, at): (Arena, DeclId)| {
+        let base = |data: &Exprs, e: ExprId, (arena, at): (Arena, DeclId), seen| {
             let mark = match data.expr(e) {
                 Expr::Subtype(si) => si.mark,
                 _ => e,
             };
-            let def = self.resolved_at(arena, at, &name_path(data, mark)?)?;
+            let mut def = self.resolved_at(arena, at, &name_path(data, mark)?)?;
+            if let Some(alias) = seen {
+                def = seen_with(self.db, self.project, def, alias);
+            }
             base_declaration(self.db, self.project, def)
         };
         let marks = exprs(self.db, at.0);
         let same = |written: ExprId, declared: ExprId, of: DeclId| match (
-            base(&marks, written, at),
-            base(&data, declared, (arena, of)),
+            base(&marks, written, at, seen),
+            base(&data, declared, (arena, of), None),
         ) {
             (Some(a), Some(b)) => may_be_one(self.db, &a, &b),
             _ => true,

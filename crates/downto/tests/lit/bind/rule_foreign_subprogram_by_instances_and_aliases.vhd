@@ -70,5 +70,14 @@ architecture by_alias of e is
   end package;
   alias outer is pack.inner [work.i.other];
   attribute foreign of outer : procedure is "lib r";
+  procedure v(x : in work.i.t);
+  package generic_pack is
+    generic (n : integer);
+    subtype own is work.i.s;
+    alias inner is v [own];
+  end package;
+  package instance is new generic_pack generic map (1);
+  alias of_instance is instance.inner [work.i.other];
+  attribute foreign of of_instance : procedure is "lib v";
 begin
 end architecture;
