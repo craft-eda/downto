@@ -8,7 +8,8 @@ mod common;
 
 use common::lsp;
 use common::pool;
-use downto::api::{Category, Target};
+use downto::SourceId;
+use downto::api::{Category, Session, Target};
 use downto::resolve::{Def, Res, ResolvedUse};
 use downto::serve::lines::LineIndex;
 use downto::serve::{self, Config, ProjectFile, Server};
@@ -582,6 +583,68 @@ fn definition_agrees_with_bind_and_references_invert_it() {
         "uses {uses} typed {typed} targets {targets} vias {vias} checked {checked} \
          defaults {defaults} external {external} unchosen {unchosen} aliases {aliases}"
     );
+}
+
+/// A declaration is located at its own name, whichever tokens of a type
+/// before it are missing: a unit after one without a name too, and the
+/// literals and units of a type without one.
+#[test]
+fn declarations_are_located_at_their_names_beside_missing_ones() {
+    let source = "package p is
+  type phys is range 0 to 1000 units u1; u10 = 10 u1; u100 = 10 u10; end units;
+  type enum is (red, 'g', blue);
+  type rec is record a, b : bit; c : enum; end record;
+  type words is array (natural range <>) of rec;
+  constant x, y : phys := 2 u10;
+  procedure q(r, s : in enum; signal t : in phys);
+end package;
+";
+    let mut tokens: Vec<std::ops::Range<usize>> = Vec::new();
+    for (i, c) in source.char_indices().filter(|(_, c)| !c.is_whitespace()) {
+        let word = |c: char| c.is_alphanumeric() || c == '\'';
+        match tokens.last_mut() {
+            Some(t) if t.end == i && word(c) && source[..i].ends_with(word) => t.end += 1,
+            _ => tokens.push(i..i + 1),
+        }
+    }
+    // Every token missing, and every two of four neighbours.
+    let mut cases = vec![Vec::new()];
+    for i in 0..tokens.len() {
+        cases.push(vec![i]);
+        cases.extend((i + 1..tokens.len().min(i + 4)).map(|j| vec![i, j]));
+    }
+    let located = |missing: &[usize]| {
+        let mut text = source.to_owned();
+        for &i in missing.iter().rev() {
+            text.replace_range(tokens[i].clone(), "");
+        }
+        let mut session = Session::default();
+        session.set_file(SourceId(0), "t.vhd", "work", text.clone());
+        let marks = session.marks(SourceId(0)).unwrap();
+        let mut found = BTreeSet::new();
+        for o in marks.occurrences.iter().filter(|o| o.declaration) {
+            for t in &o.targets {
+                let Target::Def(Def::Decl(k)) = t else { continue };
+                let at = session.target_span(t).unwrap().range;
+                assert_eq!(at, o.range, "{}\n{text}", k.name);
+                assert_eq!(text[at].to_lowercase(), k.name.as_str(), "located at another name\n{text}");
+                found.insert(k.name.to_string());
+            }
+        }
+        found
+    };
+    let names = |missing: &[usize]| located(missing).into_iter().collect::<Vec<_>>().join(" ");
+    let all = "'g' a b blue c enum phys q r rec red s t u1 u10 u100 words x y";
+    assert_eq!(names(&[]), all);
+    let at = |name: &str| tokens.iter().position(|t| source[t.clone()] == *name).unwrap();
+    // The others keep their declarations.
+    for name in ["u1", "phys", "enum", "red"] {
+        let rest: Vec<&str> = all.split(' ').filter(|n| *n != name).collect();
+        assert_eq!(names(&[at(name)]), rest.join(" "), "without {name}");
+    }
+    for case in &cases {
+        located(case);
+    }
 }
 
 /// The range and the overload of a line of `downto exprs` that names what
