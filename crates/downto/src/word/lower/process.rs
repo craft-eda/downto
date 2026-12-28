@@ -1,33 +1,36 @@
-//! Processes with one place to wait: the items for the drivers that have a
-//! value on every path, or that keep theirs until an edge (WS-5 to WS-7).
+//! Processes with one place to wait: the items for their drivers and for the
+//! variables that keep a value from one run to the next (WS-5 to WS-8).
 //!
 //! The statements are executed for a run without an edge, and once more for
 //! each set of edges that can occur in one cycle ([`super::edges`]), with
 //! expressions for values. What these runs leave in a driver makes its item
-//! ([`super::register`]). Each part
-//! of a signal or variable that is assigned on its own has a slot
-//! ([`super::parts`]), and the last assignment to it counts. An if statement
-//! executes each of its branches from the same slots and joins what they
-//! leave there. A variable is replaced by its value where it is read.
+//! ([`super::register`], [`super::stored`]). Each part of a signal or variable
+//! that is assigned on its own has a slot ([`super::parts`]), and the last
+//! assignment to it counts. An if statement executes each of its branches from
+//! the same slots and joins what they leave there. A variable is replaced by its
+//! value where it is read.
 //!
 //! What a process reads and does is looked at as it is executed. Its
 //! expressions stand behind those of the unit until the end. Then only those
 //! stay that an item uses, and none if the process is refused.
 use super::edges::{Edges, Truth};
-use super::parts::{Assigned, Atoms, Missing, Part, joined};
+use super::parts::{Assigned, Atoms, Part, joined};
+use super::register::Kept;
+use super::stored::{HOLD, STATE};
 use super::{
     Assigns, Data, Entries, Fault, Faults, Lost, Lower, Off, Piece, Waits, When, Why, insert,
     later, place, twice,
 };
 use crate::base::{FastMap, FastSet};
 use crate::design::{
-    self, Association, Callee, Choice, ExprId, GlobalOrigin, Init, Known, Mode, ObjectKind,
-    ProcessId, Selector, SpanId, StmtId, StmtKind, TypeId, Value,
+    self, Association, Callee, Choice, ExprId, GlobalOrigin, Init, Known, ObjectKind, ProcessId,
+    Selector, SpanId, StmtId, StmtKind, TypeId, Value,
 };
 use crate::word::activity::is_edge;
 use crate::word::expr::operands;
 use crate::word::model::{
-    Arm, Delay, Driven, ExprKind, Item, ItemKind, Mechanism, Reason, Start, Step, Target,
+    Arm, Delay, Driven, ExprKind, Item, ItemKind, Mechanism, Reason, Start, State, StateId, Step,
+    Target,
 };
 use crate::word::names::{Difference, End, Exprs, Name, Shape, name, name_in, overlap, shown};
 use std::borrow::Cow;
@@ -36,8 +39,6 @@ use std::borrow::Cow;
 #[derive(Clone, Copy)]
 pub(super) struct Slot {
     pub held: Held,
-    /// Whether that can be what it had before the run.
-    kept: Option<Kept>,
     /// The delay of the assignments to it, if there is one.
     delay: Option<Option<Delay>>,
     /// The assignments it is from, in [`Run::origins`].
@@ -48,22 +49,13 @@ pub(super) struct Slot {
 pub(super) enum Held {
     /// What it had before the run.
     Before,
-    /// Of a variable, that on some path or in some elements.
+    /// Of a variable that no item can store, that on some path or in some
+    /// elements.
     Mixed,
     /// Nothing that can be said, after a fault.
     Fault,
-    /// For a signal with `hold` for what it had before.
+    /// With `hold` for what a signal had before, and the state for a variable.
     Value(ExprId),
-}
-
-/// How a part has a value from before the run, by the construct at the place.
-#[derive(Clone, Copy)]
-enum Kept {
-    /// On some path or in some elements.
-    InPart(SpanId),
-    /// But for the values of assignments to parts of it, the first one at the
-    /// place, where an index that is not static selects from the whole.
-    Apart(SpanId),
 }
 
 /// What a run leaves.
@@ -116,7 +108,12 @@ enum Eval {
 pub(super) struct Run<'a> {
     pub atoms: Atoms,
     /// Whether each of them is of a signal.
-    signals: Vec<bool>,
+    pub signals: Vec<bool>,
+    /// The first expression of the process, and what each from it on reads.
+    pub first: usize,
+    pub reads: Vec<u8>,
+    /// Whether each signal looked at has the value of its driver here.
+    pub own: FastMap<usize, bool>,
     pub edges: Edges,
     /// The conditions that hold in the branch that is executed, and those that
     /// do not.
@@ -134,7 +131,7 @@ pub(super) struct Run<'a> {
     /// The expressions that are evaluated, and the operands of one of them.
     todo: Vec<Eval>,
     below: Vec<ExprId>,
-    steps: u64,
+    pub(super) steps: u64,
     assertions: Vec<SpanId>,
 }
 
@@ -262,6 +259,9 @@ impl<'a> Lower<'a> {
         let atoms = self.atoms(id, &mut spare.values, &mut driven, &mut lost);
         let mut run = Run {
             signals: atoms.list.iter().map(|a| self.is_signal(a.of)).collect(),
+            first,
+            reads: Vec::new(),
+            own: FastMap::default(),
             atoms,
             edges: Edges::default(),
             facts: FastMap::default(),
@@ -277,11 +277,11 @@ impl<'a> Lower<'a> {
             steps: 0,
             assertions: Vec::new(),
         };
-        let items = match self.outcomes(&mut run, waits, faults) {
+        let (items, states) = match self.outcomes(&mut run, waits, faults) {
             Some((start, outcomes)) => {
                 self.results(&mut run, id, waits, &start, &outcomes, first, faults)
             }
-            None => Vec::new(),
+            None => Default::default(),
         };
         // An execution has looked at those that it reached.
         for (span, why) in lost {
@@ -310,8 +310,9 @@ impl<'a> Lower<'a> {
             run.assertions.sort_by_key(|s| self.of.span(*s));
             run.assertions.dedup();
         }
+        let items = self.compact(items, first, types);
         Some(Done {
-            items: self.compact(items, first, types),
+            items: self.number_states(items, id, &run.atoms, &states, first),
             assertions: run.assertions,
         })
     }
@@ -369,7 +370,6 @@ impl<'a> Lower<'a> {
     ) -> Option<Outcome> {
         let before = Slot {
             held: Held::Before,
-            kept: None,
             delay: None,
             origin: None,
         };
@@ -507,7 +507,21 @@ impl<'a> Lower<'a> {
             }
         }
         names.sort_by_key(|n| n.0);
-        Atoms::new(&self.types, names)
+        // What the process does not assign of a variable can be read too.
+        let mut real = Vec::new();
+        for (of, _, list) in &mut names {
+            if !self.is_signal(*of) && !list.iter().any(|a| a.part.is_whole()) {
+                real.extend(list.iter().map(|a| (*of, a.part.clone())));
+                list.push(Assigned {
+                    part: Part::whole(),
+                    dynamic: false,
+                    span: list[0].span,
+                });
+            }
+        }
+        let mut atoms = Atoms::new(&self.types, names);
+        atoms.leave(&real);
+        atoms
     }
 
     /// Count `n` steps; false where these are too many.
@@ -776,20 +790,23 @@ impl<'a> Lower<'a> {
         if slots.iter().any(|s| s.delay.is_some() && s.delay != delay) {
             self.other_delay(run, atom, frame.span, faults);
         }
-        let mut kept = None;
+        let mut kept = false;
+        let mut mixed = false;
         let mut fault = false;
         for s in slots {
             match s.held {
-                Held::Before => kept = kept.or(Some(Kept::InPart(frame.span))),
+                Held::Before => kept = true,
                 Held::Fault => fault = true,
-                Held::Value(_) | Held::Mixed => kept = kept.or(s.kept),
+                Held::Mixed => mixed = true,
+                Held::Value(_) => {}
             }
         }
         let held = match kept {
             _ if fault => Held::Fault,
-            Some(_) if !run.signals[atom] => Held::Mixed,
+            _ if mixed => Held::Mixed,
+            true if !self.is_stored(run, atom) => Held::Mixed,
             _ => {
-                let hold = kept.map(|_| self.hold(run, atom));
+                let hold = kept.then(|| self.hold(run, atom));
                 let kind = select(&frame.conditions, slots, hold);
                 kind.map_or(Held::Fault, |kind| {
                     let ty = self.types.of(run.atoms.list[atom].shape);
@@ -804,17 +821,26 @@ impl<'a> Lower<'a> {
         };
         Slot {
             held,
-            kept,
             delay,
             origin,
         }
     }
 
-    /// The value that the driver of the atom has stored.
+    /// Whether an item could store what the atom has.
+    fn is_stored(&self, run: &Run<'_>, atom: usize) -> bool {
+        run.signals[atom] || !self.is_numeric(run.atoms.list[atom].shape.ty)
+    }
+
+    /// The value that the atom had before the run: what its driver has stored,
+    /// or the state of a variable.
     pub(super) fn hold(&mut self, run: &mut Run<'_>, atom: usize) -> ExprId {
         let a = &run.atoms.list[atom];
         let (span, ty) = (a.span, self.types.of(a.shape));
-        self.entry(&mut run.entries, ty, ExprKind::Hold, span)
+        let kind = match run.signals[atom] {
+            true => ExprKind::Hold,
+            false => super::stored::state(atom),
+        };
+        self.entry(&mut run.entries, ty, kind, span)
     }
 
     fn other_delay(&self, run: &Run<'_>, atom: usize, span: SpanId, faults: &mut Faults<'_>) {
@@ -1045,17 +1071,23 @@ impl<'a> Lower<'a> {
         if !self.step(run, atoms.len().saturating_sub(1), span, faults) {
             return None;
         }
+        if atoms.is_empty() {
+            return self.never_assigned(run, of, &p.part, shape, span, faults);
+        }
         let mut pieces = Vec::with_capacity(atoms.len());
-        let mut kept = atoms.is_empty();
-        let mut apart = false;
         for i in atoms {
             let x = match run.slots[i].held {
                 Held::Value(x) => x,
                 Held::Fault => return None,
+                Held::Before if !run.atoms.list[i].is_assigned => {
+                    let atom = &run.atoms.list[i];
+                    let (part, shape) = (atom.part.part.clone(), atom.shape);
+                    self.never_assigned(run, of, &part, shape, span, faults)?
+                }
+                Held::Before if self.is_stored(run, i) => self.hold(run, i),
                 Held::Before | Held::Mixed => {
-                    kept = true;
-                    apart = matches!(run.slots[i].kept, Some(Kept::Apart(_)));
-                    break;
+                    let fault = self.not_stored(of, &p.part, span);
+                    return self.or_fault(Err(fault), faults);
                 }
             };
             let atom = &run.atoms.list[i].part;
@@ -1068,37 +1100,19 @@ impl<'a> Lower<'a> {
         }
         let exprs = &mut self.out.exprs;
         let entries = &mut run.entries;
-        let value = match kept {
-            true => Err(Missing::Element),
-            false => joined(&mut self.types, shape, pieces, |types, of, parts| {
-                let list = parts.into_iter().map(|(s, value)| Association {
-                    choices: vec![choice(&s)],
-                    value,
-                });
-                let kind = design::ExprKind::Aggregate(list.collect());
-                insert(exprs, entries, types.of(of), ExprKind::Design(kind), span)
-            }),
-        };
-        match value {
-            Ok(x) => return Some(x),
-            Err(Missing::Element) if apart => {
-                let message = in_parts(&shown(self.unit, of, &p.part));
-                faults.add(Reason::Unknown, span, message);
-            }
-            Err(Missing::Element) => {
-                let message = format!(
-                    "{} can be read before it is assigned, so that it has a value from an earlier \
-                 run, which is not lowered by this version of the stage",
-                    shown(self.unit, of, &p.part)
-                );
-                faults.add(Reason::Unknown, span, message);
-            }
-            Err(Missing::Dimensions) => {
-                let what = "a read of an array of several dimensions that is assigned in parts";
-                later(faults, span, what);
-            }
+        let value = joined(&mut self.types, shape, pieces, |types, of, parts| {
+            let list = parts.into_iter().map(|(s, value)| Association {
+                choices: vec![choice(&s)],
+                value,
+            });
+            let kind = design::ExprKind::Aggregate(list.collect());
+            insert(exprs, entries, types.of(of), ExprKind::Design(kind), span)
+        });
+        if value.is_err() {
+            let what = "a read of a variable that is assigned in parts of this form";
+            later(faults, span, what);
         }
-        None
+        value.ok()
     }
 
     fn or_fault<T>(&self, r: Result<T, Fault>, faults: &mut Faults<'_>) -> Option<T> {
@@ -1224,10 +1238,7 @@ impl<'a> Lower<'a> {
             let at = self.out.exprs[x.index()].span;
             self.fitted(&mut run.entries, x, t, at)
         });
-        let origin = match is_signal {
-            true => run.origin(Origin::At(span)),
-            false => None,
-        };
+        let origin = run.origin(Origin::At(span));
         let new = New {
             data,
             delay,
@@ -1318,21 +1329,11 @@ impl<'a> Lower<'a> {
                 faults.add(Reason::Delay, new.span, message);
             }
             // What the elements have that the assignment does not reach.
-            let mut kept = match all {
-                true => None,
-                false => old.kept,
-            };
             let base = match old.held {
-                Held::Before if !all => {
-                    kept = Some(match &rest {
-                        Some(rest) if rest.is_empty() => Kept::Apart(new.span),
-                        _ => Kept::InPart(new.span),
-                    });
-                    match run.signals[i] {
-                        true => Held::Value(self.hold(run, i)),
-                        false => Held::Mixed,
-                    }
-                }
+                Held::Before if !all => match self.is_stored(run, i) {
+                    true => Held::Value(self.hold(run, i)),
+                    false => Held::Mixed,
+                },
                 held => held,
             };
             let atom = &run.atoms.list[i];
@@ -1410,7 +1411,6 @@ impl<'a> Lower<'a> {
             };
             let slot = Slot {
                 held,
-                kept,
                 delay: old.delay.or(new.delay),
                 origin,
             };
@@ -1469,9 +1469,10 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The items for the signals the process drives, if it has no fault, from
-    /// what its runs leave. Their expressions are still among those from
-    /// `first` on that no item uses.
+    /// The items for the signals the process drives and for the states they
+    /// read, if it has no fault, from what its runs leave, with the atoms of the
+    /// states. Their expressions are still among those from `first` on that no
+    /// item uses.
     #[allow(clippy::too_many_arguments)]
     fn results(
         &mut self,
@@ -1482,115 +1483,196 @@ impl<'a> Lower<'a> {
         outcomes: &[Outcome],
         first: usize,
         faults: &mut Faults<'_>,
-    ) -> Vec<Item> {
-        let mut items = Vec::new();
-        // The atom of each item.
-        let mut of = Vec::new();
-        for i in 0..run.atoms.list.len() {
-            if !run.signals[i] {
-                continue;
+    ) -> (Vec<Item>, Vec<usize>) {
+        // Each item with its atom.
+        let mut found: Vec<(usize, Item)> = Vec::new();
+        let mut late = FastSet::default();
+        let mut seen = FastSet::default();
+        let all: Vec<&Outcome> = start.iter().chain(outcomes).collect();
+        let mut todo: Vec<usize> = (0..run.signals.len()).filter(|i| run.signals[*i]).collect();
+        let mut stored: FastSet<usize> = FastSet::default();
+        while !todo.is_empty() {
+            let mut below = Vec::new();
+            for i in std::mem::take(&mut todo) {
+                if let Some(start) = start {
+                    self.starts_alike(run, i, start, &outcomes[0], waits, faults);
+                }
+                let kind = self.kind(run, id, i, outcomes, &all, &mut late, faults);
+                if self
+                    .check_settled(run, i, &all, &outcomes[0], faults)
+                    .is_none()
+                {
+                    return Default::default();
+                }
+                let Some(kind) = kind else { continue };
+                let atom = &run.atoms.list[i];
+                let of = match run.signals[i] {
+                    true => atom.of,
+                    false => Driven::State(StateId(i as u32)),
+                };
+                let part = match run.signals[i] {
+                    true => atom.part.part.clone(),
+                    false => Vec::new(),
+                };
+                let delay = outcomes.iter().find_map(|o| o.slots[i].delay);
+                let origins = outcomes.iter().map(|o| o.slots[i].origin);
+                let mut spans = self.places(&run.origins, origins);
+                if spans.is_empty() {
+                    // No run executes an assignment to it, so nothing has looked
+                    // at it yet.
+                    spans.push(atom.span);
+                    self.unobserved(atom.of, &atom.part.part, atom.span, faults);
+                }
+                let item = Item {
+                    process: id,
+                    target: Target { of, part },
+                    ty: self.types.of(atom.shape),
+                    kind,
+                    start: Start::Run,
+                    delay: delay.flatten(),
+                    spans,
+                };
+                item.operands(&mut below);
+                found.push((i, item));
             }
-            if let Some(start) = start {
-                self.starts_alike(run, i, start, &outcomes[0], waits, faults);
-            }
-            let Some(kind) = self.kind(run, i, outcomes, faults) else {
-                continue;
-            };
-            let atom = &run.atoms.list[i];
-            let delay = outcomes.iter().find_map(|o| o.slots[i].delay);
-            of.push(i);
-            items.push(Item {
-                process: id,
-                target: Target {
-                    of: atom.of,
-                    part: atom.part.part.clone(),
-                },
-                ty: self.types.of(atom.shape),
-                kind,
-                start: Start::Run,
-                delay: delay.flatten(),
-                spans: self.places(&run.origins, outcomes.iter().map(|o| o.slots[i].origin)),
-            });
+            todo = self.states_below(run, below, &mut seen);
+            todo.retain(|i| stored.insert(*i));
         }
         if let Some(f) = self.numeric_entry(first) {
             self.or_fault::<()>(Err(f), faults);
         }
-        if items.is_empty() {
-            return items;
+        if found.is_empty() {
+            return Default::default();
         }
+        // The states come first.
+        found.sort_by_key(|(i, _)| (run.signals[*i], *i));
+        let (of, mut items): (Vec<usize>, Vec<Item>) = found.into_iter().unzip();
         let parts = self.values(run, first);
-        self.off_in_part(&items, &parts, first, faults);
-        self.keeps(run, &items, &of, &parts, first, faults);
+        self.off_in_part(run, &items, &of, &parts, first, faults);
+        self.keeps(run, id, &items, &of, &parts, first, faults);
         let reads = self.reads(&items, first);
         self.waits_for(waits.on, reads, faults);
         if waits.when == When::First {
-            self.starts_late(run, &mut items, waits.on, faults);
+            let late = of.iter().map(|i| late.contains(i)).collect();
+            self.starts_late(run, &mut items, late, waits.on, faults);
+        }
+        let states = of.into_iter().filter(|i| !run.signals[*i]).collect();
+        (items, states)
+    }
+
+    /// Give the states of the process their numbers in the unit. `states` are
+    /// the atoms of those that have items, in order.
+    fn number_states(
+        &mut self,
+        mut items: Vec<Item>,
+        process: ProcessId,
+        atoms: &Atoms,
+        states: &[usize],
+        first: usize,
+    ) -> Vec<Item> {
+        if states.is_empty() {
+            return items;
+        }
+        let next = self.out.states.len();
+        let number = |s: &mut StateId| {
+            // Only what an item reads is left, and that has one.
+            let at = states.binary_search(&s.index()).unwrap_or_default();
+            *s = StateId((next + at) as u32);
+        };
+        for e in &mut self.out.exprs[first..] {
+            if let ExprKind::State(s) = &mut e.kind {
+                number(s);
+            }
+        }
+        for (i, item) in states.iter().zip(&mut items) {
+            let atom = &atoms.list[*i];
+            if let (Driven::State(s), Driven::Object(variable)) = (&mut item.target.of, atom.of) {
+                number(s);
+                self.out.states.push(State {
+                    variable,
+                    part: atom.part.part.clone(),
+                    ty: item.ty,
+                    process,
+                    span: atom.span,
+                });
+            }
         }
         items
     }
 
-    /// The form of the item of the atom `i`; none with a fault.
+    /// The form of the item of the atom `i`; none with a fault. The atom is
+    /// added to `late` if its first run does something without an edge that the
+    /// form does not show. `all` are the runs, that at the start included.
+    #[allow(clippy::too_many_arguments)]
     fn kind(
         &mut self,
         run: &mut Run<'a>,
+        id: ProcessId,
         i: usize,
         outcomes: &[Outcome],
+        all: &[&Outcome],
+        late: &mut FastSet<usize>,
         faults: &mut Faults<'_>,
     ) -> Option<ItemKind> {
-        let mut slots = outcomes.iter().map(|o| &o.slots[i]);
-        if slots
-            .clone()
-            .any(|s| matches!(s.held, Held::Fault | Held::Mixed))
-        {
+        let slots = || outcomes.iter().map(|o| &o.slots[i]);
+        if slots().any(|s| matches!(s.held, Held::Fault | Held::Mixed)) {
             return None;
         }
-        let without = slots.next()?;
-        let value = |s: &Slot| match s.held {
-            Held::Value(x) => Some(x),
-            _ => None,
-        };
-        if slots.clone().any(|s| value(s) != value(without)) {
-            let delay = outcomes.iter().find_map(|o| o.slots[i].delay);
-            if slots.any(|s| s.delay.is_some() && s.delay != delay) {
-                self.other_delay(run, i, run.atoms.list[i].span, faults);
-            }
-            return self.register(run, i, outcomes, faults);
+        // Two runs can assign the same value with different delays.
+        let delay = slots().find_map(|s| s.delay);
+        if slots().any(|s| s.delay.is_some() && s.delay != delay) {
+            self.other_delay(run, i, run.atoms.list[i].span, faults);
+            return None;
         }
-        match (value(without), without.kept) {
-            (Some(data), None) => Some(ItemKind::Assign { data }),
-            _ => {
-                self.keeps_value(run, i, without, faults);
-                None
+        let hold = self.hold(run, i);
+        let mut values: Vec<ExprId> = Vec::with_capacity(outcomes.len());
+        for o in outcomes {
+            values.push(self.left(run, o, i));
+        }
+        let mut initial = None;
+        if run.signals[i] {
+            if delay.flatten().is_none() {
+                self.own_reads(run, id, i, &mut values, hold, faults)?;
+            }
+            if self.reads_of(run, values[0]) & STATE != 0 {
+                initial = self.mirrored(run, i, all, &mut values, hold, faults)?;
             }
         }
-    }
-
-    /// Refuse the atom `i`, which can have its value from before a run
-    /// without an edge.
-    pub(super) fn keeps_value(
-        &self,
-        run: &Run<'_>,
-        i: usize,
-        slot: &Slot,
-        faults: &mut Faults<'_>,
-    ) {
-        let atom = &run.atoms.list[i];
-        let span = match slot.kept {
-            Some(Kept::Apart(at)) => {
-                let message = in_parts(&shown(self.unit, atom.of, &atom.part.part));
-                faults.add(Reason::Unknown, at, message);
-                return;
+        let is_one = values.iter().all(|x| *x == values[0]);
+        let mut kind = match is_one {
+            false => self.register(run, i, outcomes, values, hold, faults)?,
+            true if run.signals[i] && self.reads_of(run, values[0]) & (STATE | HOLD) == 0 => {
+                return Some(ItemKind::Assign { data: values[0] });
             }
-            Some(Kept::InPart(at)) => at,
-            None => atom.span,
+            true => {
+                let tree = self.tree(run, values[0], faults)?;
+                match self.keeping(&tree, hold)[&values[0]] {
+                    Kept::Nothing if run.signals[i] => ItemKind::Assign { data: values[0] },
+                    Kept::Nothing => {
+                        let span = self.out.exprs[values[0].index()].span;
+                        let message = format!(
+                            "{} is read before it is assigned and then assigned on every path, so \
+                             that a second run for the same signals can read another value (LRM \
+                             6.4.2.4)",
+                            self.name_of(run, i)
+                        );
+                        faults.add(Reason::Unsettled, span, message);
+                        return None;
+                    }
+                    _ => self.latch(run, i, values[0], hold, faults)?,
+                }
+            }
         };
-        faults.put(Reason::Unknown, span, None, || {
-            format!(
-                "{} can keep its value, or a part of it, on a path of the process, \
-                 which is not lowered by this version of the stage",
-                shown(self.unit, atom.of, &atom.part.part)
-            )
-        });
+        if let (Some(first), ItemKind::Register { initial, .. } | ItemKind::Latch { initial, .. }) =
+            (initial, &mut kind)
+        {
+            *initial = first;
+            late.insert(i);
+        }
+        if !run.signals[i] {
+            self.own_state(run, i, &mut kind, faults)?;
+        }
+        Some(kind)
     }
 
     /// Look for an effect of the first run of a process that waits last, which
@@ -1622,16 +1704,19 @@ impl<'a> Lower<'a> {
 
     /// Let the items of a process that waits first begin with the signals `on`
     /// that it waits for. A register that changes at an edge alone has nothing
-    /// to do before one.
+    /// to do before one, if it is not among those that are `late`.
     fn starts_late(
         &mut self,
         run: &mut Run<'a>,
         items: &mut [Item],
+        mut late: Vec<bool>,
         on: &[ExprId],
         faults: &mut Faults<'_>,
     ) {
-        let begins = |i: &Item| !matches!(&i.kind, ItemKind::Register { asynchronous, .. } if asynchronous.is_empty());
-        if !items.iter().any(begins) {
+        for (i, late) in items.iter().zip(&mut late) {
+            *late |= !matches!(&i.kind, ItemKind::Register { asynchronous, .. } if asynchronous.is_empty());
+        }
+        if !late.contains(&true) {
             return;
         }
         let mut names = Vec::with_capacity(on.len());
@@ -1641,7 +1726,7 @@ impl<'a> Lower<'a> {
                 names.extend(self.or_fault(x, faults));
             }
         }
-        for i in items.iter_mut().filter(|i| begins(i)) {
+        for (i, _) in items.iter_mut().zip(late).filter(|l| l.1) {
             i.start = Start::Wait(names.clone());
         }
     }
@@ -1702,8 +1787,7 @@ impl<'a> Lower<'a> {
                     },
                     design::ExprKind::Object(o) => {
                         let object = &self.unit.objects[o.index()];
-                        let inout = self.modes.get(o) == Some(&Mode::Inout);
-                        let own = !inout && run.atoms.has(Driven::Object(*o));
+                        let own = run.atoms.has(Driven::Object(*o));
                         Made {
                             off: self.off_of(&k.clone(), &object.kind, &object.init, object.ty),
                             own,
@@ -1772,8 +1856,17 @@ impl<'a> Lower<'a> {
     }
 
     /// Look for a driver that is `'Z'` on some paths or in some elements
-    /// alone, and for a register that stores such a value.
-    fn off_in_part(&self, items: &[Item], parts: &[Made], first: usize, faults: &mut Faults<'_>) {
+    /// alone, and for a store that has such a value. `of` has the atom of each
+    /// item.
+    fn off_in_part(
+        &self,
+        run: &Run<'_>,
+        items: &[Item],
+        of: &[usize],
+        parts: &[Made],
+        first: usize,
+        faults: &mut Faults<'_>,
+    ) {
         let some = |x: ExprId| parts[x.index() - first].off.some;
         let place = |mut at: ExprId| {
             while let Some(x) = self.sources(at).into_iter().find(|x| some(*x)) {
@@ -1781,13 +1874,14 @@ impl<'a> Lower<'a> {
             }
             self.out.exprs[at.index()].span
         };
-        for i in items {
-            match &i.kind {
+        for (i, atom) in items.iter().zip(of) {
+            let (values, what): (Vec<ExprId>, _) = match &i.kind {
                 ItemKind::Assign { data } => {
                     let off = parts[data.index() - first].off;
                     if off.some && off.other {
                         later(faults, place(*data), "a driver that is 'Z' in part");
                     }
+                    continue;
                 }
                 ItemKind::Register {
                     asynchronous,
@@ -1796,47 +1890,50 @@ impl<'a> Lower<'a> {
                 } => {
                     let values = asynchronous.iter().map(|a| a.value);
                     let values = values.chain(clocks.iter().map(|c| c.data));
-                    for x in values.filter(|x| some(*x)) {
-                        let message = format!(
-                            "{} stores 'Z', which a register does not drive",
-                            shown(self.unit, i.target.of, &i.target.part)
-                        );
-                        faults.add(Reason::StoredOff, place(x), message);
-                    }
+                    (values.collect(), "register")
                 }
-                _ => {}
+                ItemKind::Latch { data, .. } => (vec![*data], "latch"),
+                ItemKind::Tristate { .. } => continue,
+            };
+            for x in values.into_iter().filter(|x| some(*x)) {
+                let message = format!(
+                    "{} stores 'Z', which a {what} does not drive",
+                    self.name_of(run, *atom)
+                );
+                faults.add(Reason::StoredOff, place(x), message);
             }
         }
     }
 
-    /// Look for a path on which a driver gets what its own signal has, as
-    /// [`Lower::kept`] does for a concurrent assignment. `of` has the atom of
-    /// each item. In the data of a clock branch the name is a read of the
-    /// signal like any other.
+    /// Look for a path on which some elements of a driver get what its own
+    /// signal has in the same place, where that is certain to be what the
+    /// driver has. `of` has the atom of each item. In the data of a clock branch
+    /// the name is a read of the signal like any other.
+    #[allow(clippy::too_many_arguments)]
     fn keeps(
         &self,
-        run: &mut Run<'_>,
+        run: &mut Run<'a>,
+        id: ProcessId,
         items: &[Item],
         of: &[usize],
         parts: &[Made],
         first: usize,
         faults: &mut Faults<'_>,
     ) {
-        let atoms = std::mem::take(&mut run.atoms);
-        for (i, atom) in items.iter().zip(of.iter().map(|a| &atoms.list[*a])) {
+        for (i, at) in items.iter().zip(of) {
             let mut values = match &i.kind {
-                ItemKind::Assign { data } => vec![*data],
+                ItemKind::Assign { data } | ItemKind::Latch { data, .. } => vec![*data],
                 ItemKind::Register { asynchronous, .. } => {
                     asynchronous.iter().map(|a| a.value).collect()
                 }
                 _ => continue,
             };
             values.retain(|x| parts[x.index() - first].own);
-            let inout =
-                matches!(atom.of, Driven::Object(o) if self.modes.get(&o) == Some(&Mode::Inout));
-            if i.delay.is_some() || inout || values.is_empty() {
+            if i.delay.is_some() || values.is_empty() || !self.is_own(run, id, *at) {
                 continue;
             }
+            let atoms = std::mem::take(&mut run.atoms);
+            let atom = &atoms.list[*at];
             // The array that the target is a part of, and its first element.
             let target = match atom.part.part.split_last() {
                 Some((Selector::Slice(_), of)) => (of, atom.part.start()),
@@ -1867,8 +1964,8 @@ impl<'a> Lower<'a> {
                     };
                     if same {
                         let message = format!(
-                            "{} can keep its value on a path of the process, which is not lowered \
-                             by this version of the stage",
+                            "{} can keep a part of its value on a path of the process, which is \
+                             not lowered by this version of the stage",
                             shown(self.unit, n.of, &n.part)
                         );
                         faults.add(Reason::Unknown, e.span, message);
@@ -1895,8 +1992,8 @@ impl<'a> Lower<'a> {
                     _ => todo.extend(self.sources(x).into_iter().map(|y| (y, None, one))),
                 }
             }
+            run.atoms = atoms;
         }
-        run.atoms = atoms;
     }
 
     /// The signals that the items have to run for, in the order of the source:
@@ -2055,14 +2152,6 @@ struct Made {
     own: bool,
     /// Whether it is the name of an object or of a part of it.
     is_name: bool,
-}
-
-/// Why the object or part `of` has no value after assignments to its parts.
-fn in_parts(of: &str) -> String {
-    format!(
-        "{of} is assigned in parts and by an index that is not static, without an assignment to \
-         the whole of it before these, which is not lowered by this version of the stage"
-    )
 }
 
 /// The choice of an aggregate for an element or slice.

@@ -55,6 +55,17 @@ impl Part {
         }
     }
 
+    pub fn whole() -> Self {
+        Self {
+            part: Vec::new(),
+            levels: Vec::new(),
+        }
+    }
+
+    pub fn is_whole(&self) -> bool {
+        self.levels.is_empty()
+    }
+
     /// The order of two parts of one object from the left; equal where they
     /// have an element in common.
     pub fn order(&self, other: &Self) -> Ordering {
@@ -111,6 +122,19 @@ impl Part {
         self.levels.pop();
     }
 
+    /// The places that lead to the first element, and to the one after the
+    /// last; none for a part without elements. They compare as the elements of
+    /// one object do.
+    pub fn ends(&self) -> Option<(Vec<i128>, Vec<i128>)> {
+        let start: Vec<i128> = self.levels.iter().map(|l| l.start).collect();
+        let mut end = start.clone();
+        match (end.last_mut(), self.levels.last()) {
+            (Some(e), Some(l)) => *e = l.end(),
+            _ => end.push(i128::MAX),
+        }
+        (start < end).then_some((start, end))
+    }
+
     /// How far from the left the elements begin that the last step leads to.
     pub fn start(&self) -> i128 {
         self.levels.last().map_or(0, |l| l.start)
@@ -139,6 +163,8 @@ pub(super) struct Atom {
     pub shape: Shape,
     /// A name that assigns to it.
     pub span: SpanId,
+    /// Whether a statement assigns to it or to a part of it.
+    pub is_assigned: bool,
 }
 
 /// The atoms of a process, by object and from the left.
@@ -161,6 +187,7 @@ impl Atoms {
                         part: n.part.clone(),
                         shape,
                         span: n.span,
+                        is_assigned: true,
                     });
                 }
                 _ => split(types, of, shape, &names, &mut out.list),
@@ -179,6 +206,23 @@ impl Atoms {
         let from = list.partition_point(|a| a.part.order(p) == Ordering::Less);
         let to = list.partition_point(|a| a.part.order(p) != Ordering::Greater);
         first + from..first + to
+    }
+
+    /// Take the parts of the objects in `real` that none of its names goes into
+    /// as not assigned.
+    pub fn leave(&mut self, real: &[(Driven, Part)]) {
+        for (of, _) in real {
+            let (first, end) = self.objects[of];
+            self.list[first..end]
+                .iter_mut()
+                .for_each(|a| a.is_assigned = false);
+        }
+        for (of, part) in real {
+            let over = self.over(*of, part);
+            self.list[over]
+                .iter_mut()
+                .for_each(|a| a.is_assigned = true);
+        }
     }
 
     pub fn has(&self, of: Driven) -> bool {
@@ -233,6 +277,7 @@ fn split(types: &Types<'_>, of: Driven, shape: Shape, names: &[Assigned], out: &
                         part: node.part,
                         shape: node.shape,
                         span,
+                        is_assigned: true,
                     });
                 }
             }

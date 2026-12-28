@@ -11,8 +11,8 @@
 //! It reads the design alone, and of the sources only what a part that the
 //! design does not have could hold. This version lowers concurrent signal
 //! assignments, and processes with one place to wait that have no loop, case
-//! statement or call, where they assign their target on every path or store it
-//! at an edge.
+//! statement or call: combinational ones, registers and latches, with the
+//! variables that they store.
 mod activity;
 mod expr;
 mod lower;
@@ -44,7 +44,8 @@ pub struct WordLimits {
     /// The most steps that the execution of one process takes. A step is a
     /// statement executed, a value joined, once for each choice where a case
     /// statement chooses it, a part that an assignment or a read takes beyond
-    /// the first, or an expression followed to a value that a driver keeps.
+    /// the first, an expression followed to a value that a driver keeps, or one
+    /// looked at to compare what two runs leave.
     pub max_steps: u64,
 }
 
@@ -99,9 +100,9 @@ fn units(
     without: Vec<Without>,
     limits: WordLimits,
 ) -> Vec<WordUnit> {
-    let units = design.units.iter().zip(without).enumerate();
+    let units = without.into_iter().enumerate();
     let mut units: Vec<WordUnit> = units
-        .map(|(i, (d, without))| lower::unit(d, i, observed, hidden, without, limits.max_steps))
+        .map(|(i, without)| lower::unit(design, i, observed, hidden, without, limits.max_steps))
         .collect();
     activity::mark_driven(design, &mut units);
     units

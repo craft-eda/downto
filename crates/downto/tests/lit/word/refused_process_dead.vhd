@@ -16,7 +16,7 @@
 -- CHECK-NEXT: without item: v
 -- CHECK-NEXT: process p_nested in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the design does not know the target
 -- CHECK-NEXT: process p_nested_call in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the design does not know a part of what the call does
--- CHECK-NEXT: process p_named in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: u can keep its value, or a part of it, on a path of the process, which is not lowered by this version of the stage
+-- CHECK-NEXT: process p_named in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design has something it does not know, which can read the activity of u
 -- CHECK-NEXT: without item: u
 -- CHECK-NEXT: process p_force in block 0 at t.vhd:{{[0-9.]+}}: refused (force) at t.vhd:{{[0-9.]+}}: a signal is forced or released (LRM 10.5.2.1)
 -- CHECK-NEXT: without item: u
@@ -47,7 +47,7 @@
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a part of what the call does is an external name, which is not lowered (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_nested_call has no items: the design does not know a part of what the call does (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: a part of what the call does is an external name, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_named has no items: u can keep its value, or a part of it, on a path of the process, which is not lowered by this version of the stage (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: process p_named has no items: the design has something it does not know, which can read the activity of u (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0704]: process p_force has no items: a signal is forced or released (LRM 10.5.2.1) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0704]: process p_release has no items: a signal is forced or released (LRM 10.5.2.1) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a name of the sensitivity list is an external name, which is not lowered (in work.top(rtl))
