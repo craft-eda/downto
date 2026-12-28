@@ -1504,12 +1504,14 @@ impl Engine<'_> {
         match (s.conversion, &s.part, s.root, fx) {
             (false, Part::Whole, _, _) => {
                 self.check(x, &Want::Ty(subtype.base.clone()));
+                self.conc_driven(&n, mode, x, &subtype.base);
                 self.conc_whole_aggregate(f, actuals, x);
             }
             (false, Part::Member { .. }, Some(root), Some(fx)) => {
                 match self.conc_formal_part(root, fx, f, actuals, &Want::Unknown) {
                     Some(t) => {
-                        self.check(x, &Want::Ty(t));
+                        self.check(x, &Want::Ty(t.clone()));
+                        self.conc_driven(&n, mode, x, &t);
                         self.conc_member_aggregate(f, actuals, fx, x);
                     }
                     None => {
@@ -1524,10 +1526,13 @@ impl Engine<'_> {
             (true, _, Some(root), Some(fx)) => match self.check(x, &Want::Unknown) {
                 Some(t) if !self.unknown(&t) => {
                     let d = self.conc_designator(x, mode);
+                    // What such a port reads is of its type, with or without
+                    // a conversion in the actual part.
+                    let reads = d != x || matches!(mode, Mode::Inout | Mode::Linkage);
                     // What the actual part converts to is of the type of the
                     // part of the port that the formal part names.
                     let of = match (&s.part, self.src.expr(fx)) {
-                        (Part::Member { .. }, Expr::Apply { args, .. }) if d != x => {
+                        (Part::Member { .. }, Expr::Apply { args, .. }) if reads => {
                             match args.first().and_then(actual_of) {
                                 Some(p) => {
                                     self.conc_formal_part(root, p, f, actuals, &Want::Unknown)
@@ -1541,19 +1546,19 @@ impl Engine<'_> {
                         self.defer_tree(fx, Deferral::Context);
                         return;
                     };
-                    let want = if d == x {
-                        Some(t)
-                    } else if t != of {
-                        let (found, wanted) = (self.ty_name(&t), self.ty_name(&of));
-                        let found_set = self.of(&t);
-                        let related = self.type_sites(Some(&of), &found_set);
-                        self.issue_with(
-                            code::MISMATCH,
-                            x,
-                            format!("expression of type {found} where type {wanted} is required"),
-                            related,
-                        );
+                    let want = if reads && !self.unknown(&of) && t != of {
+                        let why = match d == x {
+                            true => format!(
+                                ": port {n} of mode {} reads its actual, and the actual part has no conversion (LRM 6.5.7.1)",
+                                mode_word(mode)
+                            ),
+                            false => String::new(),
+                        };
+                        self.conc_mismatch(x, &t, &of, &why);
+                        self.set_fact(fx, Fact::Error);
                         return;
+                    } else if d == x {
+                        Some(t)
                     } else {
                         self.fact_type(d).filter(|t| !self.unknown(t))
                     };
@@ -1585,6 +1590,43 @@ impl Engine<'_> {
             return;
         }
         self.conc_port_actual(&n, mode, x, inertial);
+    }
+
+    /// A port that also drives its actual, without a conversion in the formal
+    /// part, has the type `of` of the object that the actual part `x` converts
+    /// (LRM 6.5.7.1).
+    fn conc_driven(&mut self, n: &Name, mode: Mode, x: ExprId, of: &Ty) {
+        if !matches!(mode, Mode::Inout | Mode::Linkage) || self.unknown(of) {
+            return;
+        }
+        let d = self.conc_designator(x, mode);
+        if d == x {
+            return;
+        }
+        if let Some(t) = self.fact_type(d)
+            && !self.unknown(&t)
+            && t != *of
+        {
+            let why = format!(
+                ": port {n} of mode {} drives its actual, and the formal part has no conversion (LRM 6.5.7.1)",
+                mode_word(mode)
+            );
+            self.conc_mismatch(d, &t, of, &why);
+            self.set_fact(x, Fact::Error);
+        }
+    }
+
+    /// Report that `x` has the type `found` and not `wanted`, and why.
+    fn conc_mismatch(&mut self, x: ExprId, found: &Ty, wanted: &Ty, why: &str) {
+        let set = self.of(found);
+        let related = self.type_sites(Some(wanted), &set);
+        let (found, wanted) = (self.ty_name(found), self.ty_name(wanted));
+        self.issue_with(
+            code::MISMATCH,
+            x,
+            format!("expression of type {found} where type {wanted} is required{why}"),
+            related,
+        );
     }
 
     /// How many parameters the function has that the call `x` calls, if it is

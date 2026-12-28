@@ -2787,7 +2787,7 @@ fn overlaps(a: &Place, b: &Place) -> bool {
 
 /// `sub` with the index ranges of `value` wherever `sub` leaves them
 /// open, for an array or record and their elements (LRM 5.3.2.2).
-pub(super) fn shape_of(sub: &Sub, value: &Value) -> Sub {
+pub(crate) fn shape_of(sub: &Sub, value: &Value) -> Sub {
     match (sub, value) {
         (Sub::Array(a), Value::Array(x)) => {
             let mut s = (**a).clone();

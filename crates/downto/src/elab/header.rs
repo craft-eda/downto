@@ -490,7 +490,7 @@ fn mismatch_of(
 }
 
 /// Whether an array subtype leaves an index range open, at any level.
-fn open(s: &Sub) -> bool {
+pub(super) fn open(s: &Sub) -> bool {
     s.any(|s| matches!(s, Sub::Array(a) if a.bounds.is_none()))
 }
 
@@ -1076,6 +1076,7 @@ fn generic_parts(
         }
         let v = pev.expr_in(p.actual, Some(part))?;
         let (v, s) = pev.convert_to(p.actual, v, part)?;
+        let s = with_ranges_of(pev.db(), s, &v);
         values[i] = Some(v);
         Ok(s)
     };
@@ -1111,7 +1112,16 @@ fn port_parts(
             port_actual(pev, show, arena, part, mode, p.actual, name, issues)
         }
     };
-    parts::cover(pev, show, pieces, sub, ("port", name), &mut leaf).map(|c| c.sub)
+    let found = parts::cover(pev, show, pieces, sub, ("port", name), &mut leaf)?.sub;
+    // Where only values without elements are associated.
+    if open(&found) {
+        return Err(parts::Fault {
+            at: pieces[0].at,
+            stop: Stop::NotStatic(Why::Unsupported),
+            message: None,
+        });
+    }
+    Ok(found)
 }
 
 /// The subtype of a port, or a part of one, of the subtype `formal` that goes
@@ -1129,10 +1139,20 @@ fn inertial_actual(pev: &mut Ev<'_>, formal: &Sub, x: ExprId) -> R<Sub> {
         None => {
             pev.global = false;
             let v = pev.expr_in(x, Some(formal))?;
-            pev.convert_to(x, v, formal)?.1
+            let (v, s) = pev.convert_to(x, v, formal)?;
+            with_ranges_of(pev.db(), s, &v)
         }
     };
     ranged(pev, formal, &actual)
+}
+
+/// The subtype `sub` of the value `v` with the index ranges of its elements
+/// too, where it leaves them open: those of the value (LRM 5.3.2.2 e 3).
+fn with_ranges_of(db: &dyn Db, sub: Sub, v: &crate::eval::Value) -> Sub {
+    match open(&sub) {
+        true => fill(db, &sub, &crate::eval::shape_of(&sub, v)),
+        false => sub,
+    }
 }
 
 /// The subtype `formal` with each index range it leaves open taken from
@@ -1295,31 +1315,8 @@ fn converted_actual(
     if stop == Stop::Failed || !matches!(mode, Mode::In | Mode::Inout | Mode::Linkage) {
         return Err(stop);
     }
-    let operand = match pev.expr_of(x) {
-        Expr::Apply { args, .. } => match args.as_slice() {
-            [
-                Assoc {
-                    formal: None,
-                    actual: Actual::Expr(y),
-                },
-            ] => *y,
-            _ => return Err(stop),
-        },
-        _ => return Err(stop),
-    };
     // One of an expression is an expression, whose value has the ranges.
-    if !matches!(pev.actual_sub(operand), Ok(Some(_))) {
-        return Err(stop);
-    }
-    // A call with several parameters is no conversion (LRM 6.5.7.1).
-    let several = match pev.seen_via(x) {
-        Some(crate::infer::Via::Overload(ty::Overload::Decl(k))) => {
-            let p = ty::decl_type(pev.db(), pev.project(), &k);
-            matches!(p, ty::DeclTy::Subprogram(p) if p.params.len() != 1)
-        }
-        _ => false,
-    };
-    if several {
+    if converted_object(pev, x).is_none() {
         return Err(stop);
     }
     match conversion_sub(pev, x, false) {
@@ -1328,6 +1325,37 @@ fn converted_actual(
             Stop::Failed
         }),
         _ => Err(stop),
+    }
+}
+
+/// The subtype of the object that the actual part `x` applies a conversion
+/// function or a type conversion to; none where it is a name or another
+/// expression, as a call with several parameters is (LRM 6.5.7.1).
+pub(crate) fn converted_object(pev: &mut Ev<'_>, x: ExprId) -> Option<Sub> {
+    use crate::infer::Via;
+    let Expr::Apply { args, .. } = pev.expr_of(x) else {
+        return None;
+    };
+    let [
+        Assoc {
+            formal: None,
+            actual: Actual::Expr(operand),
+        },
+    ] = *args.as_slice()
+    else {
+        return None;
+    };
+    let converts = match pev.seen_via(x) {
+        Some(Via::Conversion) => true,
+        Some(Via::Overload(ty::Overload::Decl(k))) => {
+            let p = ty::decl_type(pev.db(), pev.project(), &k);
+            matches!(p, ty::DeclTy::Subprogram(p) if p.params.len() == 1)
+        }
+        _ => false,
+    };
+    match converts {
+        true => pev.actual_sub(operand).ok().flatten(),
+        false => None,
     }
 }
 
@@ -1369,11 +1397,11 @@ fn port_actual(
         // and gives the index ranges of an unconstrained formal.
         Ok(None) => {
             pev.global = false;
-            match pev
+            let found = match pev
                 .expr_in(x, Some(formal))
                 .and_then(|v| pev.convert_to(x, v, formal))
             {
-                Ok((_, s)) => Ok(s),
+                Ok((v, s)) => Ok(with_ranges_of(pev.db(), s, &v)),
                 Err(e) => {
                     if open(formal) {
                         converted_actual(pev, formal, mode, x, e, &mut |from| {
@@ -1384,7 +1412,28 @@ fn port_actual(
                         Ok(formal.clone())
                     }
                 }
+            };
+            // A port that also drives the object takes the index ranges of
+            // that too, as its formal part has no conversion, and the two
+            // must be identical (LRM 5.3.2.2 e 3).
+            if open(formal)
+                && matches!(mode, Mode::Inout | Mode::Linkage)
+                && let Ok(back) = &found
+                && let Some(object) = converted_object(pev, x)
+            {
+                let out = ranged(pev, formal, &object)?;
+                if !parts::same_ranges(back, &out) {
+                    let message = format!(
+                        "the actual part gives {} port {name} the subtype {} and the object it converts the subtype {}, but their index ranges must be the same (LRM 5.3.2.2)",
+                        mode_word(mode),
+                        show.sub(back),
+                        show.sub(&out)
+                    );
+                    report(message, code::PARTS, Severity::Error);
+                    return Err(Stop::Failed);
+                }
             }
+            found
         }
         Err(e) => {
             if open(formal) {

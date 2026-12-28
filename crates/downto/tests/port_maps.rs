@@ -54,6 +54,12 @@ enum Ty {
     Ranged(String, Vec<i64>, Box<Ty>),
 }
 
+/// Whether the elements of the type of this name are declared without index
+/// ranges, those of a record in each element that is an array.
+fn loose(n: &str) -> bool {
+    n.starts_with("loose")
+}
+
 /// The other array type of the same elements.
 fn twin(n: &str) -> String {
     n.strip_suffix("_twin").map_or_else(|| format!("{n}_twin"), str::to_owned)
@@ -90,9 +96,62 @@ impl Ty {
     fn mark(&self) -> String {
         match self {
             Ty::Bit => "bit".to_owned(),
-            Ty::Array(n, _) | Ty::Matrix(n, ..) | Ty::Record(n, _) => n.clone(),
-            Ty::Ranged(n, l, _) => format!("{n}({})", span(l, true)),
+            Ty::Array(n, _) | Ty::Matrix(n, ..) => n.clone(),
+            Ty::Record(n, _) => format!("{n}{}", self.constraint()),
+            Ty::Ranged(n, ..) => format!("{n}{}", self.constraint()),
         }
+    }
+
+    /// The index ranges that the declaration of the type leaves open.
+    fn constraint(&self) -> String {
+        match self {
+            Ty::Ranged(n, l, e) => {
+                let rest = if loose(n) { e.constraint() } else { String::new() };
+                format!("({}){rest}", span(l, true))
+            }
+            Ty::Record(n, fields) if loose(n) => {
+                let of = |(f, t): &(String, Ty)| {
+                    let c = t.constraint();
+                    (!c.is_empty()).then(|| format!("{f}{c}"))
+                };
+                let list: Vec<String> = fields.iter().filter_map(of).collect();
+                match list.is_empty() {
+                    true => String::new(),
+                    false => format!("({})", list.join(", ")),
+                }
+            }
+            _ => String::new(),
+        }
+    }
+
+    /// The type with every range that its declaration leaves open changed by
+    /// `f`, but the first of an array if `whole` is not set.
+    fn relabelled(&self, whole: bool, f: &mut dyn FnMut(&str, &mut Vec<i64>)) -> Ty {
+        match self {
+            Ty::Ranged(n, l, e) => {
+                let mut l = l.clone();
+                if whole {
+                    f(n, &mut l);
+                }
+                let e = if loose(n) { e.relabelled(true, f) } else { (**e).clone() };
+                Ty::Ranged(n.clone(), l, Box::new(e))
+            }
+            Ty::Record(n, fields) if loose(n) => {
+                let of = |(m, t): &(String, Ty)| (m.clone(), t.relabelled(true, f));
+                Ty::Record(n.clone(), fields.iter().map(of).collect())
+            }
+            t => t.clone(),
+        }
+    }
+
+    /// Whether a literal of the type, which gives the ranges left open, has
+    /// those of it: each starts at the least index value (LRM 9.3.2, 9.3.3.3).
+    fn plain(&self, whole: bool) -> bool {
+        let mut ok = true;
+        self.relabelled(whole, &mut |n, l| {
+            ok &= n == "bit_vector" && (0..).zip(&*l).all(|(i, x)| i == *x);
+        });
+        ok
     }
 
     /// The same type with the index range `l`, if it is an array with one.
@@ -142,6 +201,26 @@ struct Piece {
     first: usize,
     /// Whether it is a slice, which `others` can always be associated with.
     slice: bool,
+    from: From,
+}
+
+/// Which index ranges a part has from its actual alone (LRM 5.3.2.2 e 3).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum From {
+    Nothing,
+    /// Those of its elements, as a slice.
+    Elements,
+    All,
+}
+
+impl From {
+    /// That of an element of a part of the type `n`, if it is of `ty`.
+    fn element(self, n: &str, ty: &Ty) -> From {
+        match self {
+            From::Elements | From::All if loose(n) && !ty.constraint().is_empty() => From::All,
+            _ => From::Nothing,
+        }
+    }
 }
 
 struct Source {
@@ -168,8 +247,18 @@ impl Source {
 
     fn closed(&mut self, t: &Ty, most: usize) -> Ty {
         let len = 1 + self.r.below(most);
-        let l = labels(&mut self.r, len, t.least());
-        t.ranged(l)
+        match t {
+            Ty::Array(n, e) | Ty::Ranged(n, _, e) => {
+                let l = labels(&mut self.r, len, t.least());
+                let e = if loose(n) { self.closed(e, 3) } else { (**e).clone() };
+                Ty::Ranged(n.clone(), l, Box::new(e))
+            }
+            Ty::Record(n, fields) if loose(n) => {
+                let fields = fields.iter().map(|(f, t)| (f.clone(), self.closed(t, 3)));
+                Ty::Record(n.clone(), fields.collect())
+            }
+            t => t.clone(),
+        }
     }
 
     /// Declare the types. Each array type has a twin of the same elements, as
@@ -180,8 +269,22 @@ impl Source {
         for _ in 0..2 + self.r.below(4) {
             let n = self.fresh("t");
             let of = self.list[self.r.below(self.list.len())].clone();
+            let open = matches!(&of, Ty::Array(..)) || matches!(&of, Ty::Record(n, _) if loose(n));
+            let bare = of.clone();
             let of = self.closed(&of, 3);
-            let t = match self.r.below(4) {
+            let t = match self.r.below(6) {
+                4 if open => {
+                    let n = format!("loose_{n}");
+                    let e = bare.mark();
+                    let _ = writeln!(self.types, "  type {n} is array (integer range <>) of {e};");
+                    Ty::Array(n, Box::new(bare))
+                }
+                4 | 5 if open => {
+                    let n = format!("loose_{n}");
+                    let e = bare.mark();
+                    let _ = writeln!(self.types, "  type {n} is record f0 : bit; f1 : {e}; end record;");
+                    Ty::Record(n, vec![("f0".to_owned(), Ty::Bit), ("f1".to_owned(), bare)])
+                }
                 0 => {
                     let mut dims = Vec::new();
                     for _ in 0..2 {
@@ -220,26 +323,28 @@ impl Source {
 
     fn count(&self, t: &Ty) -> usize {
         match t {
-            Ty::Array(_, e) => 5 * e.form().count(),
+            Ty::Array(_, e) => 5 * self.count(e),
+            Ty::Record(_, fields) => fields.iter().map(|f| self.count(&f.1)).sum(),
             t => t.form().count(),
         }
     }
 
     /// Cut what `name` names into parts.
     fn cut(&mut self, p: Piece, top: bool, out: &mut Vec<Piece>) {
-        let Piece { name, ty, first, .. } = p.clone();
+        let Piece { name, ty, first, from, .. } = p.clone();
         if !top && self.r.below(3) == 0 {
             out.push(p);
             return;
         }
         match ty {
             Ty::Bit | Ty::Array(..) => out.push(p),
-            Ty::Record(_, fields) => {
+            Ty::Record(n, fields) => {
                 let mut first = first;
                 for (f, ty) in fields {
                     let count = ty.form().count();
                     let name = format!("{name}.{f}");
-                    self.cut(Piece { name, ty, first, slice: false }, false, out);
+                    let from = from.element(&n, &ty);
+                    self.cut(Piece { name, ty, first, slice: false, from }, false, out);
                     first += count;
                 }
             }
@@ -252,6 +357,7 @@ impl Source {
                             ty: (*e).clone(),
                             first: first + (i * dims[1].len() + j) * count,
                             slice: false,
+                            from: From::Nothing,
                         };
                         self.cut(piece, false, out);
                     }
@@ -273,6 +379,7 @@ impl Source {
                             ty: Ty::Ranged(n.clone(), part.clone(), e.clone()),
                             first,
                             slice: true,
+                            from: if from == From::Nothing { from } else { From::Elements },
                         };
                         // A slice of one value would forget its direction.
                         if part.len() == 1 {
@@ -284,7 +391,8 @@ impl Source {
                         continue;
                     }
                     let name = format!("{name}({})", l[i]);
-                    let piece = Piece { name, ty: (**e).clone(), first, slice: false };
+                    let from = from.element(n, e);
+                    let piece = Piece { name, ty: (**e).clone(), first, slice: false, from };
                     self.cut(piece, false, out);
                     i += 1;
                 }
@@ -293,11 +401,12 @@ impl Source {
     }
 
     /// Declare a signal with a part of the type `ty`: its name, and the object
-    /// with the first scalar of the part.
-    fn signal(&mut self, ty: &Ty) -> (String, String, usize) {
+    /// with the first scalar of the part. It has other index values where
+    /// `from` does not say that the formal takes those of it.
+    fn signal(&mut self, ty: &Ty, from: From) -> (String, String, usize) {
         let n = self.fresh("s");
         match (self.r.below(4), ty) {
-            (0, Ty::Ranged(_, l, e)) => {
+            (0, Ty::Ranged(_, l, e)) if from != From::All => {
                 let (before, after) = (self.r.below(3), self.r.below(3));
                 let own = labels(&mut self.r, l.len() + before + after, ty.least());
                 let up = own.len() == 1 || own[0] < own[1];
@@ -314,7 +423,7 @@ impl Source {
             }
             _ => {
                 let ty = match ty {
-                    Ty::Ranged(_, l, _) => {
+                    Ty::Ranged(_, l, _) if from != From::All => {
                         let l = labels(&mut self.r, l.len(), ty.least());
                         ty.ranged(l)
                     }
@@ -371,9 +480,11 @@ impl Source {
 
     /// A conversion from `from` to a type like `to`: its name, the text before
     /// the argument, and the type that it has.
-    fn conversion(&mut self, from: &Ty, r: usize) -> (String, Ty) {
+    fn conversion(&mut self, from: &Ty, given: From, r: usize) -> (String, Ty) {
         if let Ty::Ranged(n, l, e) = from
             && n != "bit_vector"
+            && !loose(n)
+            && given == From::Nothing
             && r == 0
         {
             let to = twin(n);
@@ -383,7 +494,7 @@ impl Source {
         let a = from.mark();
         // A parameter without index ranges takes those of the argument.
         let a = match from {
-            Ty::Ranged(n, ..) if self.r.below(2) == 0 => n.clone(),
+            Ty::Ranged(n, ..) if given == From::Nothing && self.r.below(2) == 0 => n.clone(),
             _ => a,
         };
         (self.function(&a, &to.mark()), to)
@@ -416,7 +527,7 @@ impl Source {
         let mut ty = p.ty.clone();
         if mode != Mode::In && self.r.below(4) == 0 {
             let way = self.r.below(2);
-            let (f, to) = self.conversion(&p.ty, way);
+            let (f, to) = self.conversion(&p.ty, p.from, way);
             name = format!("{f}({name})");
             link.conversion = Some(f);
             ty = to;
@@ -431,7 +542,13 @@ impl Source {
                 }
             };
             back = Some(match &p.ty {
-                Ty::Ranged(n, l, e) if mode == Mode::In && n != "bit_vector" && self.r.below(2) == 0 => {
+                Ty::Ranged(n, l, e)
+                    if mode == Mode::In
+                        && n != "bit_vector"
+                        && !loose(n)
+                        && p.from == From::Nothing
+                        && self.r.below(2) == 0 =>
+                {
                     ty = Ty::Ranged(twin(n), l.clone(), e.clone());
                     n.clone()
                 }
@@ -442,7 +559,13 @@ impl Source {
                 }
             });
         }
-        let (mut text, object, first) = self.signal(&ty);
+        // Of a conversion the port has the ranges of its parameter or result,
+        // and with one in the actual part alone also those of the object.
+        let given = match (&link.conversion, &back, mode) {
+            (None, Some(_), Mode::Inout) | (None, None, _) => p.from,
+            _ => From::Nothing,
+        };
+        let (mut text, object, first) = self.signal(&ty, given);
         if let Some(f) = &back {
             text = format!("{f}({text})");
         }
@@ -454,20 +577,25 @@ impl Source {
     fn value(&mut self, p: &Piece, choice: usize) -> (String, Actual) {
         match (&p.ty, choice) {
             (Ty::Bit, 0) => {
-                let (a, b) = (self.signal(&Ty::Bit).0, self.signal(&Ty::Bit).0);
+                let (a, b) = (self.signal(&Ty::Bit, From::Nothing).0, self.signal(&Ty::Bit, From::Nothing).0);
                 let word = ["", "inertial "][self.r.below(2)];
                 (format!("{word}{a} and {b}"), Actual::Operator("and".to_owned()))
             }
             // The index range of `others` is that of the slice, or of the
             // element (LRM 9.3.3.3 a).
-            (Ty::Ranged(_, l, e), 1) if **e == Ty::Bit => {
+            (Ty::Ranged(_, l, e), 1) if **e == Ty::Bit && p.from != From::All => {
                 let v = self.r.below(2) == 0;
                 let text = format!("(others => '{}')", u8::from(v));
                 (text, Actual::Value(vec![v; l.len()]))
             }
             (ty, _) => {
                 let mut values = Vec::new();
-                let text = self.literal(ty, &mut values);
+                let mut text = self.literal(ty, &mut values);
+                if p.from != From::Nothing && !ty.plain(p.from == From::All) {
+                    let x = self.fresh("x");
+                    let _ = writeln!(self.types, "  subtype {x} is {};", ty.mark());
+                    text = format!("{x}'({text})");
+                }
                 (text, Actual::Value(values))
             }
         }
@@ -511,6 +639,8 @@ enum Fault {
     Overlap,
     WholeToo,
     Open,
+    /// One element has other index ranges (LRM 5.3.2.2).
+    Jagged,
 }
 
 struct Case {
@@ -533,6 +663,7 @@ impl Formal {
         };
         let mark = match ty {
             Ty::Ranged(n, ..) if open => n.clone(),
+            Ty::Record(n, _) if open => n.clone(),
             t => t.mark(),
         };
         let value = value.map_or(String::new(), |v| format!(" := {v}"));
@@ -572,12 +703,18 @@ fn random(seed: u64) -> Case {
         let mode = if generic { Mode::In } else { mode };
         let mut ty = s.whole();
         let mut open = false;
-        if let Ty::Ranged(_, l, _) = &mut ty
-            && s.r.below(3) == 0
-        {
+        let of_loose = matches!(&ty, Ty::Ranged(n, ..) if loose(n));
+        if matches!(ty, Ty::Ranged(..)) && s.r.below(if of_loose { 2 } else { 3 }) == 0 {
             // Such a range ascends from the least index value (LRM 5.3.2.2).
             open = true;
-            l.sort_unstable();
+            let r = &mut s.r;
+            let zero = r.below(2) == 0;
+            ty = ty.relabelled(true, &mut |n, l| {
+                l.sort_unstable();
+                if zero && n == "bit_vector" {
+                    *l = (0..l.len() as i64).collect();
+                }
+            });
         }
         let default = (mode == Mode::In && !open && s.r.below(3) == 0).then(|| {
             let mut v = Vec::new();
@@ -596,7 +733,8 @@ fn random(seed: u64) -> Case {
         if f.parts || !f.open {
             given.push(i);
         }
-        let whole = Piece { name: f.name.clone(), ty: f.ty.clone(), first: 0, slice: false };
+        let from = if f.open { From::All } else { From::Nothing };
+        let whole = Piece { name: f.name.clone(), ty: f.ty.clone(), first: 0, slice: false, from };
         let mut pieces = vec![whole.clone()];
         if f.parts {
             pieces.clear();
@@ -623,7 +761,30 @@ fn random(seed: u64) -> Case {
             let kinds = [Fault::Gap, Fault::Overlap, Fault::WholeToo, Fault::Open];
             fault = Some((i, kinds[s.r.below(4)]));
         }
-        let at = s.r.below(pieces.len());
+        let mut at = s.r.below(pieces.len());
+        if fault.is_none()
+            && f.parts
+            && f.open
+            && let Ty::Ranged(n, l, e) = &f.ty
+            && loose(n)
+            && l.len() > 1
+            && s.r.below(4) == 0
+        {
+            // A part that is an element, or a slice of them, beside another.
+            let count = e.form().count();
+            let is = |p: &Piece| match &p.ty {
+                Ty::Ranged(m, k, _) if m == n && p.slice => k.len() < l.len(),
+                t => p.from == From::All && t.form().count() == count && t.mark() == e.mark() && p.first.is_multiple_of(count),
+            };
+            if let Some(j) = pieces.iter().position(is) {
+                let whole = !pieces[j].slice;
+                pieces[j].ty = pieces[j].ty.relabelled(whole, &mut |_, l| {
+                    l.iter_mut().for_each(|x| *x += 1);
+                });
+                at = j;
+                fault = Some((i, Fault::Jagged));
+            }
+        }
         match fault {
             Some((of, Fault::Gap)) if of == i => {
                 pieces.remove(at);
@@ -661,7 +822,7 @@ fn random(seed: u64) -> Case {
                         let (a, b) = (s.whole(), f.ty.mark());
                         let into = s.function(&b, &a.mark());
                         let back = s.function(&a.mark(), &b);
-                        let (text, object, first) = s.signal(&a);
+                        let (text, object, first) = s.signal(&a, From::Nothing);
                         let (name, conversion) = match f.mode {
                             Mode::In => (p.name.clone(), None),
                             _ => (format!("{into}({})", p.name), Some(into)),
@@ -678,7 +839,7 @@ fn random(seed: u64) -> Case {
                         continue;
                     }
                     false => {
-                        let (text, object, first) = s.signal(&f.ty);
+                        let (text, object, first) = s.signal(&f.ty, From::Nothing);
                         let count = f.ty.form().count();
                         (text, (0, Actual::Signal(None, object, first, count)))
                     }

@@ -751,9 +751,10 @@ impl Build<'_> {
     ) -> R<()> {
         let actual = match slot {
             Slot::Open => None,
-            Slot::Whole(x) | Slot::Inertial(x) => {
-                Some(self.actual(x, Some(formal), sub.ok(), what)?)
-            }
+            Slot::Whole(x) | Slot::Inertial(x) => Some(match sub {
+                Ok(s) if self.other_lengths(x, formal, s, false)? => self.half_converted(x, what),
+                _ => self.actual(x, Some(formal), sub.ok(), what)?,
+            }),
             Slot::Parts => {
                 let Some(map) = map else {
                     return broken(format!("{what} is of no association"));
@@ -815,17 +816,18 @@ impl Build<'_> {
     ) -> R<Result<Vec<(Vec<Selector>, Vec<Conversion>, ExprId)>, (Vec<hir::ExprId>, Stop)>> {
         let arena = self.statement_arena();
         let maps = self.maps();
+        // The formal and the actual part of an association.
+        let sides = |i: &usize| {
+            let actual = match map[*i].actual {
+                HirActual::Expr(x) | HirActual::Inertial(x) => Some(x),
+                _ => None,
+            };
+            map[*i].formal.into_iter().chain(actual)
+        };
         let sub = match sub {
             Ok(s) => s,
             Err(stop) => {
-                let of = list.iter().flat_map(|i| {
-                    let actual = match map[*i].actual {
-                        HirActual::Expr(x) | HirActual::Inertial(x) => Some(x),
-                        _ => None,
-                    };
-                    map[*i].formal.into_iter().chain(actual)
-                });
-                return Ok(Err((of.collect(), stop)));
+                return Ok(Err((list.iter().flat_map(sides).collect(), stop)));
             }
         };
         let ev = self.replay()?.ev(arena);
@@ -833,7 +835,12 @@ impl Build<'_> {
         ev.take_issues();
         let pieces = match found {
             Ok(p) => p,
-            Err(f) => return Ok(Err((vec![f.at], f.stop))),
+            Err(f) => {
+                let own = list.iter().filter(|i| map[**i].formal == Some(f.at));
+                let own: Vec<_> = own.flat_map(sides).collect();
+                let at = if own.is_empty() { vec![f.at] } else { own };
+                return Ok(Err((at, f.stop)));
+            }
         };
         let bound = match bound {
             Ok(b) => b,
@@ -850,6 +857,9 @@ impl Build<'_> {
         for ((p, placed), (part, shifted)) in pieces.into_iter().zip(places) {
             let mut conversions = Vec::new();
             let actual = match p.converted {
+                _ if self.other_lengths(p.actual, formal, &placed.sub, p.converted)? => {
+                    self.half_converted(p.actual, what)
+                }
                 false => self.actual(p.actual, Some(formal), Some(&placed.sub), what)?,
                 true => match self.formal_conversion(arena, &p, &placed.sub, shifted, what)? {
                     Ok(list) => {
@@ -865,6 +875,53 @@ impl Build<'_> {
             out.push((part, conversions, actual));
         }
         Ok(Ok(out))
+    }
+
+    /// Whether a port that reads and drives its actual, or a part of it, of
+    /// the subtype `sub` has a conversion in one direction alone, and the
+    /// object in the actual part `x` has other lengths. The other direction
+    /// would give a value that is too long or too short, of which the text
+    /// says nothing (LRM 6.5.7.1, 14.3.5).
+    fn other_lengths(
+        &mut self,
+        x: hir::ExprId,
+        formal: &DeclKey,
+        sub: &Sub,
+        formal_part: bool,
+    ) -> R<bool> {
+        if !matches!(sub, Sub::Array(_) | Sub::Record(_)) {
+            return Ok(false);
+        }
+        let (source, d) = self.declaration_of(&formal.uninstantiated())?;
+        let DeclKind::InterfaceObject {
+            mode: hir::Mode::Inout | hir::Mode::Linkage,
+            ..
+        } = source.tree().decl(d).kind
+        else {
+            return Ok(false);
+        };
+        let arena = self.statement_arena();
+        let ev = self.replay()?.ev(arena);
+        if !ev.is_typed(x) {
+            return Ok(false);
+        }
+        let converted = elab::converted_object(ev, x);
+        let object = match (formal_part, converted) {
+            (false, Some(s)) => Some(s),
+            (true, None) => ev.actual_sub(x).ok().flatten(),
+            _ => None,
+        };
+        ev.take_issues();
+        Ok(object.is_some_and(|o| same_ranges(sub, &o).is_none()))
+    }
+
+    /// The actual of such an association.
+    fn half_converted(&mut self, x: hir::ExprId, what: &str) -> ExprId {
+        let span = self.at_expr(self.statement_arena(), x, self.label);
+        let gap = Gap::Unsupported(
+            "is not lowered where a conversion of one direction alone is between objects of other lengths",
+        );
+        self.unknown_expr(gap, what.to_owned(), span)
     }
 
     /// The conversions of the formal part of `p`, which is for a part of a

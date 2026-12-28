@@ -15,12 +15,12 @@
 //! A slice of a slice, or an element of one, is the same part of the object
 //! as the last of them alone, so each piece is placed with one step for each
 //! level of the type.
-use super::header::designated;
+use super::header::{designated, open};
 use super::show::Show;
 use crate::base::Name;
 use crate::eval::subtype::{ArraySub, Pairs, RecordSub};
 use crate::eval::value::{ArrayData, ArrayVal, Bounds, Dir};
-use crate::eval::{Ev, Stop, Sub, Value, Why};
+use crate::eval::{Ev, Stop, Sub, Value, Why, fill};
 use crate::hir::{Actual, Assoc, Expr, ExprId};
 use crate::infer::Via;
 use crate::ir::FastMap;
@@ -737,6 +737,8 @@ impl Covering<'_> {
     }
 
     /// The elements of one array have the same index ranges (LRM 5.3.2.2 e).
+    /// One that is still open here is of a value without elements, which gives
+    /// none, so that of the others stands for it.
     fn alike(
         &self,
         at: ExprId,
@@ -748,7 +750,24 @@ impl Covering<'_> {
             None => *element = Some((part, found)),
             Some((_, s)) if same_ranges(s, &found) => {}
             Some((first, s)) => {
-                let (one, two) = (self.show.sub(s), self.show.sub(&found));
+                if open(s) || open(&found) {
+                    let one = fill(self.show.db(), s, &found);
+                    if same_ranges(&one, &fill(self.show.db(), &found, s)) {
+                        *s = one;
+                        return Ok(());
+                    }
+                }
+                // The first record element that differs.
+                let (mut one, mut two, mut at_field) = (&*s, &found, String::new());
+                while let (Sub::Record(a), Sub::Record(b)) = (one, two)
+                    && let Some(((n, a), (_, b))) =
+                        (a.fields.iter().zip(&b.fields)).find(|((_, a), (_, b))| !same_ranges(a, b))
+                {
+                    at_field = format!("{at_field}.{n}");
+                    (one, two) = (a, b);
+                }
+                let (one, two) = (self.show.sub(one), self.show.sub(two));
+                let (first, part) = (format!("{first}{at_field}"), format!("{part}{at_field}"));
                 return error(
                     at,
                     format!(

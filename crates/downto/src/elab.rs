@@ -62,6 +62,7 @@ pub use external::{
     deferred_constants_query, external_packages_query, external_sites_query, package_bodies_query,
     unit_packages_query,
 };
+pub(crate) use header::converted_object;
 pub(crate) use header::{Slot, interface};
 pub(crate) use parts::{At, ByFormal, Piece};
 pub use process::{process_shape_query, shapes_query};
