@@ -114,10 +114,8 @@ impl Engine<'_> {
                 if let Some(s) = subtype {
                     self.subtype(*s);
                 }
-                // The type stage reads the signature; its marks are checked
-                // here as those of every signature (LRM 4.5.3).
                 if let Some(s) = signature {
-                    self.signature_types(s);
+                    self.signature_attributes(s);
                 }
                 if let DeclTy::Alias(AliasTy::Object(_)) = t {
                     self.check(*target, &Want::Unknown);
@@ -141,7 +139,7 @@ impl Engine<'_> {
                     signature: Some(s), ..
                 } = data
                 {
-                    self.signature_types(s);
+                    self.signature_attributes(s);
                 }
                 match (uninstantiated, self.instantiated(d)) {
                     // An instantiation (LRM 4.4, 4.9).

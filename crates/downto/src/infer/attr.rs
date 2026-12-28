@@ -1899,7 +1899,7 @@ impl Engine<'_> {
     /// The base types a signature's type marks denote; None when one is not
     /// known. A generic type of an interface package is a type of its own, no
     /// other declared or generic type (LRM 6.5.3).
-    pub(super) fn signature_types(&mut self, s: &crate::hir::Signature) -> Option<ty::Signature> {
+    fn signature_types(&mut self, s: &crate::hir::Signature) -> Option<ty::Signature> {
         // Every mark, for its errors, before the first that is not known.
         let params: Vec<Option<Ty>> = s.params.iter().map(|&p| self.signature_mark(p)).collect();
         let result = s.result.map(|r| self.signature_mark(r));
@@ -1913,6 +1913,17 @@ impl Engine<'_> {
             return None;
         }
         Some(ty::Signature { params, result })
+    }
+
+    /// Report the attributes that are no type marks in the signature of an
+    /// alias or subprogram instantiation (LRM 4.5.3). The type stage reads
+    /// what it denotes, and name resolution reports the names in it.
+    pub(super) fn signature_attributes(&mut self, s: &crate::hir::Signature) {
+        for &e in s.params.iter().chain(&s.result) {
+            if matches!(self.src.expr(e), Expr::Attribute { .. }) {
+                self.signature_mark(e);
+            }
+        }
     }
 
     /// The base type the type mark `e` of a signature denotes, a generic type
