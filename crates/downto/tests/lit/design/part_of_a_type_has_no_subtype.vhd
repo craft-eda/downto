@@ -1,12 +1,11 @@
--- Only an object has elements and slices (LRM 8.4, 8.5), so what SUBTYPE and
--- ELEMENT denote of a part of a type is not known (DS-12, LRM 16.2.2, 16.2.3).
--- The element subtype of the type itself is. The error is not reported yet
--- (#333).
--- RUN: downto design --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: unknown 0: the subtype of signal by_index: unsupported, DT0600 at
--- CHECK-NEXT: unknown 1: the subtype of signal by_slice: unsupported, DT0600 at
--- CHECK-NEXT: unknown 2: the subtype of signal of_index: unsupported, DT0600 at
--- CHECK-NEXT: unknown 3: the subtype of signal of_slice: unsupported, DT0600 at
+-- Only an object has elements and slices (LRM 8.4, 8.5), so SUBTYPE and ELEMENT
+-- of a part of a type are errors, and what they denote is not known (DS-12, LRM
+-- 16.2.2, 16.2.3). The element subtype of the type itself is.
+-- RUN: not downto design --top work.top t.vhd 2>&1 | FileCheck %s
+-- CHECK: unknown 0: the subtype of signal by_index: error, DT0330 at
+-- CHECK-NEXT: unknown 1: the subtype of signal by_slice: error, DT0330 at
+-- CHECK-NEXT: unknown 2: the subtype of signal of_index: error, DT0330 at
+-- CHECK-NEXT: unknown 3: the subtype of signal of_slice: error, DT0330 at
 -- CHECK: signal by_index : unknown 0,
 -- CHECK-NEXT: signal by_slice : unknown 1,
 -- CHECK-NEXT: signal of_index : unknown 2,

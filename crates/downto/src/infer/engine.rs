@@ -1163,17 +1163,10 @@ impl<'a> Engine<'a> {
         if let Some(t) = self.local.get(k) {
             return Some(t.clone());
         }
-        if k.arena == self.arena || k.instance.is_some() {
+        if k.arena == self.arena {
             return None;
         }
-        let inferred = super::infer_arena(self.db, self.project, k.arena);
-        let (file, ast, key) = super::split(k.arena);
-        let d = crate::resolve::table_query(self.db, file, ast, key).find(k)?;
-        inferred
-            .parameters
-            .iter()
-            .find(|(x, _)| *x == d)
-            .map(|(_, t)| t.clone())
+        super::parameter_type(self.db, self.project, k)
     }
 
     /// The type a type mark expression denotes.

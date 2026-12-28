@@ -1188,10 +1188,11 @@ impl<'a> Build<'a> {
         t.todo.extend(ops.into_iter().rev());
         match root {
             Ok(key) => {
-                let object = matches!(
-                    ty::decl_type(self.db, self.project, &key),
-                    DeclTy::Object(_)
-                );
+                let object = match ty::decl_type(self.db, self.project, &key) {
+                    DeclTy::Object(_) => true,
+                    DeclTy::Untyped(_) => matches!(self.decl_type(&key), DeclTy::Object(_)),
+                    _ => false,
+                };
                 if !object {
                     let gap = self.read(arena, x, stop, None);
                     self.stop(t, f, gap);
