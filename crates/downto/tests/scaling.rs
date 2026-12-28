@@ -96,7 +96,7 @@ fn subprogram_bodies_are_found_by_name() {
         let runs = s.take_steps();
         (
             runs.get("completion candidate").copied().unwrap_or(0),
-            runs.get("restored body candidate").copied().unwrap_or(0),
+            runs.get("body candidate").copied().unwrap_or(0),
         )
     };
     let ((pair_small, call_small), (pair_large, call_large)) = (steps(10), steps(200));
@@ -3175,4 +3175,39 @@ fn values_that_double_with_each_call_end() {
     let report = s.design(&downto::api::ElabRequest::new("work", "top")).expect("root");
     let count = report.design.units.iter().map(|u| u.unit.subprograms.len()).sum::<usize>();
     assert!((10..=64).contains(&count), "{count} callees");
+}
+
+/// The subtypes of the parameters of a subprogram declared in a library
+/// package outside any instance are the same in every block, so they are
+/// evaluated once, not for each block; each block elaborates those of its own
+/// subprograms (LRM 14.5.3).
+#[test]
+fn parameter_subtypes_of_library_subprograms_are_kept_across_blocks() {
+    let steps = |n: usize, own: bool| {
+        let function = "  function f(x : integer range 0 to 9) return natural is\n  \
+                        begin\n    return x;\n  end function;\n";
+        let declaration = "  function f(x : integer range 0 to 9) return natural;\n";
+        let (declaration, library, local) =
+            if own { ("", "", function) } else { (declaration, function, "") };
+        let src = format!(
+            "package p is\n{declaration}  constant z : natural := 0;\nend package;\n\
+             package body p is\n{library}end package body;\nuse work.p.all;\n\
+             entity leaf is\n  generic (n : natural);\nend entity;\n\
+             architecture rtl of leaf is\nbegin\nend architecture;\nuse work.p.all;\n\
+             entity top is\nend entity;\narchitecture rtl of top is\nbegin\n  \
+             g : for i in 1 to {n} generate\n{local}  begin\n    \
+             u : entity work.leaf generic map (n => f(i mod 10));\n  end generate;\n\
+             end architecture;\n"
+        );
+        let s = session(&[("t.vhd", "work", &src)]);
+        let report = s.elab(&downto::api::ElabRequest::new("work", "top")).expect("root");
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let steps = s.take_steps();
+        steps.get("parameter subtypes").copied().unwrap_or(0)
+    };
+    let (small, large) = (steps(5, false), steps(50, false));
+    assert!(small > 0, "no parameter subtype evaluated");
+    assert_eq!(small, large, "{small} for 5 blocks, {large} for 50");
+    let (small, large) = (steps(5, true), steps(50, true));
+    assert_eq!(large - small, 45 * (small / 5), "{small} for 5 blocks, {large} for 50");
 }

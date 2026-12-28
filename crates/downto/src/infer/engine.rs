@@ -1011,91 +1011,19 @@ impl<'a> Engine<'a> {
     }
 
     /// The candidates of an overloaded name use: what name resolution
-    /// found, narrowed by hiding by profile at the place, with the
-    /// body-only subprograms it took for bodies of other specifications,
-    /// and with an explicit declaration hiding a predefined homograph.
+    /// found, narrowed by hiding by profile at the place, and with an
+    /// explicit declaration hiding a predefined homograph.
     fn overloaded(&mut self, defs: &[Def], name: &Name) -> Meaning {
         let (mut list, other) = self.expand(defs, name);
         if other {
             return Meaning::Unknown(None);
         }
-        self.restore_bodies(&mut list, name);
         if defs.iter().any(|d| ty::with_universal(self.db, d)) {
             list.extend(self.universal_ops(name));
         }
         let (list, partial) = self.callees(&list);
         let list = explicit_over_implicit(list);
         Meaning::Callees { list, partial }
-    }
-
-    /// Subprogram bodies without a specification that name resolution
-    /// took for the body of a specification with the same parameter names
-    /// but other parameter types: they are subprograms of their own (LRM
-    /// 4.10), so they join the candidates. A body joins only where it is
-    /// visible: in a region around the place, declared before it, as name
-    /// resolution looks declarations up (LRM 12.2); a homograph already
-    /// among the candidates hides it.
-    fn restore_bodies(&mut self, list: &mut Vec<Overload>, name: &Name) {
-        let mut shapes = Vec::new();
-        let mut signatures = Vec::new();
-        for o in list.iter() {
-            let Overload::Decl(k) = o else { continue };
-            let (file, ast, key) = super::split(k.arena);
-            let t = crate::resolve::table_query(self.db, file, ast, key);
-            if let Some(s) = t.find(k).and_then(|d| t.shapes.get(&d)) {
-                shapes.push((s.function, s.params.clone()));
-            }
-            if let DeclTy::Subprogram(p) = ty::decl_type(self.db, self.project, k) {
-                signatures.push(p.signature());
-            }
-        }
-        if shapes.is_empty() {
-            return;
-        }
-        let (scope, pos) = self.place;
-        let frames = crate::resolve::name_chain(
-            self.db,
-            self.project,
-            crate::resolve::Frame { scope, pos },
-            name,
-        );
-        for f in frames {
-            let (file, ast, key) = super::split(f.scope.arena);
-            let t = crate::resolve::table_query(self.db, file, ast, key);
-            let region = t
-                .lookup
-                .get(f.scope.region.0 as usize)
-                .copied()
-                .unwrap_or(f.scope.region);
-            let bodies = t.bodies.get(name).map_or(&[][..], Vec::as_slice);
-            if !bodies.is_empty() {
-                self.db.note_steps("restored body candidate", bodies.len());
-            }
-            for d in bodies {
-                let Some(s) = t.shapes.get(d) else { continue };
-                if !s.body || !shapes.contains(&(s.function, s.params.clone())) {
-                    continue;
-                }
-                match t.at.get(d.0 as usize) {
-                    Some(&(r, p)) if r == region && p < f.pos => {}
-                    _ => continue,
-                }
-                let Some(k) = t.key(*d) else { continue };
-                if k.name != *name {
-                    continue;
-                }
-                let o = Overload::Decl(k.clone());
-                if list.contains(&o) {
-                    continue;
-                }
-                if let DeclTy::Subprogram(p) = ty::decl_type(self.db, self.project, k)
-                    && !signatures.contains(&p.signature())
-                {
-                    signatures.push(p.signature());
-                    list.push(o);
-                }
-            }
-        }
     }
 
     /// What the name expression `e` denotes.
