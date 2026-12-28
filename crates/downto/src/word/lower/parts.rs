@@ -154,7 +154,17 @@ impl Atoms {
         let mut out = Self::default();
         for (of, shape, names) in names {
             let first = out.list.len();
-            split(types, of, shape, &names, &mut out.list);
+            match names.first() {
+                Some(n) if names.iter().all(|n| n.part.levels.is_empty()) => {
+                    out.list.push(Atom {
+                        of,
+                        part: n.part.clone(),
+                        shape,
+                        span: n.span,
+                    });
+                }
+                _ => split(types, of, shape, &names, &mut out.list),
+            }
             out.objects.insert(of, (first, out.list.len()));
         }
         out

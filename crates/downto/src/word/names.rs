@@ -194,10 +194,11 @@ impl<'a> Types<'a> {
     /// subtype `a` of the same type, which has a static one there.
     pub fn difference(&self, a: TypeId, b: TypeId) -> Difference {
         let mut found = Difference::None;
-        let mut todo = vec![(a, b, true)];
+        let mut next = Some((a, b, true));
+        let mut todo = Vec::new();
         let mut seen = crate::base::FastSet::default();
-        while let Some((a, b, outer)) = todo.pop() {
-            if a == b || !seen.insert((a, b)) {
+        while let Some((a, b, outer)) = next.take().or_else(|| todo.pop()) {
+            if a == b {
                 continue;
             }
             match (&self.get(a).kind, &self.get(b).kind) {
@@ -220,9 +221,11 @@ impl<'a> Types<'a> {
                         }
                         found = Difference::Outer;
                     }
-                    todo.push((*x, *y, false));
+                    next = Some((*x, *y, false));
                 }
-                (TypeKind::Record { fields: x }, TypeKind::Record { fields: y }) => {
+                (TypeKind::Record { fields: x }, TypeKind::Record { fields: y })
+                    if seen.insert((a, b)) =>
+                {
                     todo.extend(x.iter().zip(y).map(|(x, y)| (x.ty, y.ty, false)));
                 }
                 _ => {}
@@ -447,22 +450,22 @@ fn enter(
     step: Selector,
 ) -> Result<(Shape, Shape), End> {
     // A slice keeps the index values of the view there.
-    let seen = step.clone();
-    let (step, order) = match &step {
-        Selector::Field(f) => (step.clone(), vec![i128::from(*f)]),
+    let view_of = types.part(view, &step);
+    let (step, order) = match step {
+        Selector::Field(f) => (Selector::Field(f), vec![i128::from(f)]),
         Selector::Index(list) => {
-            let (values, order) = types.element(own, view, list)?;
+            let (values, order) = types.element(own, view, &list)?;
             (Selector::Index(values), order)
         }
         Selector::Slice(r) => {
             let (Some(o), Some(v)) = (types.range(own), types.range(view)) else {
                 return Err(End::Unclear);
             };
-            if length(r) == 0 {
+            if length(&r) == 0 {
                 if o != v {
                     return Err(End::Unclear);
                 }
-                (step.clone(), vec![0])
+                (Selector::Slice(r), vec![0])
             } else {
                 let (Some(left), Some(right)) = (position(&v, r.left), position(&v, r.right))
                 else {
@@ -481,7 +484,7 @@ fn enter(
             }
         }
     };
-    let view = types.part(view, &seen).ok_or(End::Unclear)?;
+    let view = view_of.ok_or(End::Unclear)?;
     let own = types.part(own, &step).ok_or(End::Unclear)?;
     // A part of a slice is a part of the array.
     if let (Selector::Index(_) | Selector::Slice(_), Some(Selector::Slice(_))) =

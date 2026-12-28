@@ -19,7 +19,7 @@ use super::names::{
     Difference, End, Exprs, Name, Shape, Types, at, length, name, name_in, overlap, position, shown,
 };
 use super::sources::Drivers;
-use crate::base::{FastMap, FastSet};
+use crate::base::{FastHasher, FastMap, FastSet};
 use crate::design::{
     self, BaseType, Body, Bounds, Call, Callee, Choice, DeclarationId, DesignUnit, Elements,
     ExprId, GlobalOrigin, IndexRange, Init, Known, Mode, ObjectId, ObjectKind, Operation,
@@ -28,6 +28,7 @@ use crate::design::{
 };
 use parts::{Assigned, Atoms, Part as Place, joined};
 use std::borrow::Cow;
+use std::hash::{Hash as _, Hasher as _};
 
 /// The most parts of one signal in an aggregate target that are compared one
 /// by one with a name assigned to it. With more, any part counts as kept.
@@ -236,16 +237,33 @@ pub(super) struct Lower<'a> {
     off: FastMap<Driven, Off>,
     /// The subprograms that each process declares, at any depth.
     declared: FastMap<ProcessId, Vec<u32>>,
+    spare: process::Spare,
     out: WordUnit,
 }
 
 /// The expressions of one process.
 #[derive(Default)]
 struct Entries {
-    /// By form.
-    known: FastMap<(TypeId, ExprKind), ExprId>,
+    /// By the hash of the subtype and form. One whose hash another entry has
+    /// stands at the next number that is free.
+    known: FastMap<u64, ExprId>,
     /// By expression of the design.
     copied: FastMap<ExprId, ExprId>,
+}
+
+impl Entries {
+    /// Leave no expression, and the memory of a small process for the next.
+    fn clear(&mut self) {
+        // To clear a table takes as long as it is large.
+        if self.known.capacity() > 256 {
+            self.known = FastMap::default();
+        }
+        if self.copied.capacity() > 256 {
+            self.copied = FastMap::default();
+        }
+        self.known.clear();
+        self.copied.clear();
+    }
 }
 
 /// The words of the unit `number` of a design.
@@ -283,6 +301,7 @@ pub(super) fn unit(
         guards,
         off: FastMap::default(),
         declared: declared(unit),
+        spare: process::Spare::default(),
         out: WordUnit {
             pending: vec![Part::Signals],
             ..WordUnit::default()
@@ -474,12 +493,12 @@ impl<'a> Lower<'a> {
             Form::Select(conditions) => {
                 conditions
                     .iter()
-                    .for_each(|c| self.check(*c, &mut reads, faults));
+                    .for_each(|c| self.check(*c, Some(&mut reads), faults));
             }
-            Form::Case { selector, .. } => self.check(*selector, &mut reads, faults),
+            Form::Case { selector, .. } => self.check(*selector, Some(&mut reads), faults),
         }
         for l in &paths.leaves {
-            self.check(l.value, &mut reads, faults);
+            self.check(l.value, Some(&mut reads), faults);
         }
         self.numeric(&paths, faults);
         self.kept(target, &pieces, &paths, faults);
@@ -705,7 +724,7 @@ impl<'a> Lower<'a> {
         }
         for e in more {
             if let Some(v) = e.value {
-                self.check(v, &mut Vec::new(), faults);
+                self.check(v, None, faults);
                 self.only_static(vec![v], faults);
             }
         }
@@ -870,12 +889,18 @@ impl<'a> Lower<'a> {
     }
 
     /// Look at the expression `e` for what keeps the process from having
-    /// items, and add the signals it reads to `reads`.
-    fn check(&self, e: ExprId, reads: &mut Vec<(Name, SpanId)>, faults: &mut Faults<'_>) {
+    /// items, and add the signals it reads to `reads`, if there is one.
+    fn check(
+        &self,
+        e: ExprId,
+        mut reads: Option<&mut Vec<(Name, SpanId)>>,
+        faults: &mut Faults<'_>,
+    ) {
         // With each expression goes whether it can be the outermost of a name.
-        let mut todo = vec![(e, true)];
+        let mut next = Some((e, true));
+        let mut todo = Vec::new();
         let mut below = Vec::new();
-        while let Some((e, outermost)) = todo.pop() {
+        while let Some((e, outermost)) = next.take().or_else(|| todo.pop()) {
             let x = &self.unit.exprs[e.index()];
             self.check_type(x, faults);
             if outermost && let Some(n) = name(self.unit, &self.types, e) {
@@ -884,7 +909,9 @@ impl<'a> Lower<'a> {
                 if let Some(End::Unknown(u)) = n.end {
                     faults.unknown(u, x.span);
                 }
-                if self.is_signal(n.of) {
+                if let Some(reads) = &mut reads
+                    && self.is_signal(n.of)
+                {
                     reads.push((n, x.span));
                 }
                 continue;
@@ -1428,8 +1455,13 @@ impl<'a> Lower<'a> {
         let (Sensitivity::List(list) | Sensitivity::Inferred(list)) = &p.sensitivity else {
             return;
         };
+        if reads.is_empty() {
+            return;
+        }
         let names = list.iter().filter_map(|e| name(self.unit, &self.types, *e));
-        let waits: FastSet<(Driven, Vec<Selector>)> = names.map(|n| (n.of, n.part)).collect();
+        let names: Vec<Name> = names.collect();
+        let waits: FastSet<(Driven, &[Selector])> =
+            names.iter().map(|n| (n.of, n.part.as_slice())).collect();
         // The parts of them that are apart, once a read asks for these.
         let mut atoms: Option<Atoms> = None;
         let mut missing: Vec<String> = Vec::new();
@@ -1441,15 +1473,7 @@ impl<'a> Lower<'a> {
             }
             // The name itself or what it is a part of.
             let shown = || shown(self.unit, n.of, &n.part);
-            let mut key = (n.of, n.part.clone());
-            let found = loop {
-                if waits.contains(&key) {
-                    break true;
-                }
-                if key.1.pop().is_none() {
-                    break false;
-                }
-            };
+            let found = (0..=n.part.len()).any(|k| waits.contains(&(n.of, &n.part[..k])));
             let found = found || {
                 let atoms = atoms.get_or_insert_with(|| self.waited(list));
                 self.is_in(atoms, &n)
@@ -1502,9 +1526,11 @@ impl<'a> Lower<'a> {
     /// The items of the process `id`, which does what `plan` says, in the
     /// order of their objects and parts.
     fn items(&mut self, id: ProcessId, plan: &Plan<'_>) -> Result<Vec<ItemId>, Fault> {
-        let mut entries = Entries::default();
+        let mut entries = std::mem::take(&mut self.spare.entries);
         let before = self.out.exprs.len();
         let built = self.build(&mut entries, id, plan);
+        entries.clear();
+        self.spare.entries = entries;
         let built = built.and_then(|items| self.numeric_entry(before).map_or(Ok(items), Err));
         if built.is_err() {
             self.out.exprs.truncate(before);
@@ -1917,6 +1943,9 @@ fn place(n: &Name, one: bool) -> (&[Selector], i128) {
 
 /// The object of which `pieces`, those of one target, name an element twice.
 fn twice(pieces: &[Piece]) -> Option<Driven> {
+    if pieces.len() < 2 {
+        return None;
+    }
     // In the order of the parts, two with an element in common have neighbours
     // that have one.
     let mut order: Vec<&Name> = pieces.iter().map(|p| &p.name).collect();
@@ -1942,15 +1971,27 @@ fn insert(
     span: SpanId,
 ) -> ExprId {
     let next = ExprId(exprs.len() as u32);
-    *(entries.known.entry((ty, kind))).or_insert_with_key(|(ty, kind)| {
-        exprs.push(Expr {
-            ty: *ty,
-            kind: kind.clone(),
-            span,
-            call: None,
-        });
-        next
-    })
+    let mut hasher = FastHasher::default();
+    (ty, &kind).hash(&mut hasher);
+    let mut hash = hasher.finish();
+    loop {
+        let found = *entries.known.entry(hash).or_insert(next);
+        if found == next {
+            break;
+        }
+        let e = &exprs[found.index()];
+        if e.ty == ty && e.kind == kind {
+            return found;
+        }
+        hash = hash.wrapping_add(1);
+    }
+    exprs.push(Expr {
+        ty,
+        kind,
+        span,
+        call: None,
+    });
+    next
 }
 
 /// The value of the element `i` of a record, or of an array of composites.

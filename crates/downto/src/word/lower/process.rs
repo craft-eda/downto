@@ -97,11 +97,53 @@ struct Run<'a> {
     frames: Vec<Frame<'a>>,
     entries: Entries,
     origins: Vec<Origin>,
-    /// The values of the expressions of the statement, none with a fault.
-    values: FastMap<ExprId, Option<ExprId>>,
-    evaluated: Vec<ExprId>,
+    /// The values of the expressions of the statement.
+    values: Values,
+    /// The expressions that are evaluated, and the operands of one of them.
+    todo: Vec<Eval>,
+    below: Vec<ExprId>,
     steps: u64,
     assertions: Vec<SpanId>,
+}
+
+/// The values of the expressions of the design in the statement that is
+/// executed: in another one the variables can have changed.
+#[derive(Default)]
+struct Values {
+    /// The number of the statement, of all of the unit.
+    statement: u64,
+    /// By expression, with the statement in which it had the value. None is one
+    /// with a fault.
+    list: Vec<(u64, Option<ExprId>)>,
+}
+
+impl Values {
+    /// Forget them all, of `count` expressions.
+    fn forget(&mut self, count: usize) {
+        self.statement += 1;
+        self.list.resize(count, (0, None));
+    }
+
+    fn has(&self, e: ExprId) -> bool {
+        self.list[e.index()].0 == self.statement
+    }
+
+    fn put(&mut self, e: ExprId, value: Option<ExprId>) {
+        self.list[e.index()] = (self.statement, value);
+    }
+
+    fn get(&self, e: ExprId) -> Option<ExprId> {
+        self.list[e.index()].1.filter(|_| self.has(e))
+    }
+}
+
+/// What one execution leaves for the next one of the unit to use again.
+#[derive(Default)]
+pub(super) struct Spare {
+    pub entries: Entries,
+    values: Values,
+    todo: Vec<Eval>,
+    below: Vec<ExprId>,
 }
 
 impl Run<'_> {
@@ -133,21 +175,12 @@ impl Run<'_> {
         }
     }
 
-    /// Forget the values of the expressions of a statement: in another one
-    /// the variables can have changed.
-    fn forget(&mut self) {
-        for e in self.evaluated.drain(..) {
-            self.values.remove(&e);
-        }
-    }
-
     fn put(&mut self, e: ExprId, value: Option<ExprId>) {
-        self.values.insert(e, value);
-        self.evaluated.push(e);
+        self.values.put(e, value);
     }
 
     fn value(&self, e: ExprId) -> Option<ExprId> {
-        self.values.get(&e).copied().flatten()
+        self.values.get(e)
     }
 }
 
@@ -155,7 +188,7 @@ impl Run<'_> {
 /// have now.
 struct Now<'a> {
     design: &'a [design::Expr],
-    values: &'a FastMap<ExprId, Option<ExprId>>,
+    values: &'a Values,
     words: &'a [super::Expr],
 }
 
@@ -169,7 +202,7 @@ impl Exprs for Now<'_> {
     }
 
     fn index(&self, e: ExprId) -> Option<i64> {
-        let now = || self.words.index(self.values.get(&e).copied()??);
+        let now = || self.words.index(self.values.get(e)?);
         self.design.index(e).or_else(now)
     }
 }
@@ -192,16 +225,18 @@ impl<'a> Lower<'a> {
             origin: None,
         };
         let count = atoms.list.len();
+        let spare = std::mem::take(&mut self.spare);
         let mut run = Run {
             atoms,
             slots: vec![before; count],
             changed_in: vec![0; count],
             branches: 0,
             frames: Vec::new(),
-            entries: Entries::default(),
+            entries: spare.entries,
             origins: Vec::new(),
-            values: FastMap::default(),
-            evaluated: Vec::new(),
+            values: spare.values,
+            todo: spare.todo,
+            below: spare.below,
             steps: 0,
             assertions: Vec::new(),
         };
@@ -209,6 +244,13 @@ impl<'a> Lower<'a> {
         let items = match self.execute(&mut run, &p.body, faults) {
             true => self.results(&mut run, id, first, faults),
             false => Vec::new(),
+        };
+        run.entries.clear();
+        self.spare = Spare {
+            entries: run.entries,
+            values: run.values,
+            todo: run.todo,
+            below: run.below,
         };
         if faults.first.is_some() {
             self.out.exprs.truncate(first);
@@ -323,7 +365,7 @@ impl<'a> Lower<'a> {
             if !self.step(run, 1, s.span, faults) {
                 return false;
             }
-            run.forget();
+            run.values.forget(unit.exprs.len());
             match &s.kind {
                 StmtKind::Null => {}
                 StmtKind::Unknown(u) => faults.unknown(*u, s.span),
@@ -467,9 +509,10 @@ impl<'a> Lower<'a> {
             return None;
         }
         let mut next = vec![0; frame.left.len()];
+        let mut slots = Vec::with_capacity(next.len());
         for atom in atoms {
             let i = atom as usize;
-            let mut slots = Vec::with_capacity(next.len());
+            slots.clear();
             for (left, next) in frame.left.iter().zip(&mut next) {
                 slots.push(match left.get(*next) {
                     Some((a, slot)) if *a == atom => {
@@ -498,41 +541,31 @@ impl<'a> Lower<'a> {
         if slots.iter().any(|s| s.delay.is_some() && s.delay != delay) {
             self.other_delay(run, atom, frame.span, faults);
         }
-        let origin = run.joined(slots.iter().map(|s| s.origin));
-        let mut values = Vec::with_capacity(slots.len());
         let mut kept = None;
         let mut fault = false;
         for s in slots {
             match s.held {
-                Held::Value(x) => values.push(x),
+                Held::Value(_) => {}
                 Held::Before => kept = kept.or(Some(Held::InPart(frame.span))),
                 Held::InPart(_) | Held::Apart(_) => kept = kept.or(Some(s.held)),
                 Held::Fault => fault = true,
             }
         }
-        let held = match (kept, values.split_last()) {
+        let held = match kept {
             _ if fault => Held::Fault,
-            (Some(held), _) => held,
-            (None, Some((otherwise, arms))) => {
-                let arms = frame.conditions.iter().zip(arms);
-                let arms: Option<Vec<Arm>> = arms
-                    .map(|(c, v)| {
-                        Some(Arm {
-                            condition: (*c)?,
-                            value: *v,
-                        })
-                    })
-                    .collect();
-                arms.map_or(Held::Fault, |arms| {
+            Some(held) => held,
+            None => {
+                let kind = select(&frame.conditions, slots);
+                kind.map_or(Held::Fault, |kind| {
                     let ty = self.types.of(run.atoms.list[atom].shape);
-                    let kind = ExprKind::Select {
-                        arms,
-                        otherwise: *otherwise,
-                    };
                     Held::Value(self.entry(&mut run.entries, ty, kind, frame.span))
                 })
             }
-            (None, None) => Held::Fault,
+        };
+        // Only the item of a value names its assignments.
+        let origin = match held {
+            Held::Value(_) => run.joined(slots.iter().map(|s| s.origin)),
+            _ => None,
         };
         Slot {
             held,
@@ -557,13 +590,14 @@ impl<'a> Lower<'a> {
         e: ExprId,
         faults: &mut Faults<'_>,
     ) -> Option<ExprId> {
-        self.check(e, &mut Vec::new(), faults);
-        let mut todo = vec![Eval::Enter(e, true)];
-        let mut below = Vec::new();
+        self.check(e, None, faults);
+        let mut todo = std::mem::take(&mut run.todo);
+        todo.push(Eval::Enter(e, true));
+        let mut below = std::mem::take(&mut run.below);
         while let Some(task) = todo.pop() {
             match task {
                 Eval::Enter(e, outermost) => {
-                    if run.values.contains_key(&e) {
+                    if run.values.has(e) {
                         continue;
                     }
                     below.clear();
@@ -590,24 +624,18 @@ impl<'a> Lower<'a> {
                             | design::ExprKind::Field { .. }
                     );
                     operands(kind, &mut below);
+                    if below.is_empty() {
+                        self.build_value(run, e, &below);
+                        continue;
+                    }
                     todo.push(Eval::Build(e));
                     let list = below.iter().enumerate().rev();
                     todo.extend(list.map(|(i, b)| Eval::Enter(*b, !(prefix && i == 0))));
                 }
                 Eval::Build(e) => {
-                    let x = &self.unit.exprs[e.index()];
                     below.clear();
-                    operands(&x.kind, &mut below);
-                    let known = below.iter().all(|b| run.value(*b).is_some());
-                    let value = match x.ty {
-                        Known::Known(ty) if known => {
-                            let kind = super::renamed(&x.kind, &|x| run.value(x).unwrap_or(x));
-                            let kind = ExprKind::Design(kind);
-                            Some(self.entry(&mut run.entries, ty, kind, x.span))
-                        }
-                        _ => None,
-                    };
-                    run.put(e, value);
+                    operands(&self.unit.exprs[e.index()].kind, &mut below);
+                    self.build_value(run, e, &below);
                 }
                 Eval::Read(e) => {
                     let value = self.read(run, e, faults);
@@ -615,7 +643,24 @@ impl<'a> Lower<'a> {
                 }
             }
         }
+        run.todo = todo;
+        run.below = below;
         run.value(e)
+    }
+
+    /// Give `e` its value, once its operands `below` have theirs.
+    fn build_value(&mut self, run: &mut Run<'a>, e: ExprId, below: &[ExprId]) {
+        let x = &self.unit.exprs[e.index()];
+        let known = below.iter().all(|b| run.value(*b).is_some());
+        let value = match x.ty {
+            Known::Known(ty) if known => {
+                let kind = super::renamed(&x.kind, &|x| run.value(x).unwrap_or(x));
+                let kind = ExprKind::Design(kind);
+                Some(self.entry(&mut run.entries, ty, kind, x.span))
+            }
+            _ => None,
+        };
+        run.put(e, value);
     }
 
     /// Whether `e` is the name of a variable of a process or of a part of it.
@@ -1003,7 +1048,11 @@ impl<'a> Lower<'a> {
             }
             let held = match (new.data, &rest, old.held) {
                 (Some(x), Some(rest), base) => {
-                    let common = atom.part.common(&part);
+                    // The elements that the atom and the target have in common.
+                    let common = match all {
+                        true => Cow::Borrowed(&atom.part),
+                        false => Cow::Owned(atom.part.common(&part)),
+                    };
                     let mut way = p.path.clone();
                     way.extend(part.way(&common));
                     let into = atom.part.way(&common);
@@ -1140,12 +1189,13 @@ impl<'a> Lower<'a> {
                         Held::InPart(at) => at,
                         _ => atom.span,
                     };
-                    let message = format!(
-                        "{} can keep its value, or a part of it, on a path of the process, which \
-                         is not lowered by this version of the stage",
-                        shown(self.unit, atom.of, &atom.part.part)
-                    );
-                    faults.add(Reason::Unknown, span, message);
+                    faults.put(Reason::Unknown, span, None, || {
+                        format!(
+                            "{} can keep its value, or a part of it, on a path of the process, \
+                             which is not lowered by this version of the stage",
+                            shown(self.unit, atom.of, &atom.part.part)
+                        )
+                    });
                     continue;
                 }
             };
@@ -1164,6 +1214,9 @@ impl<'a> Lower<'a> {
         }
         if let Some(f) = self.numeric_entry(first) {
             self.or_fault::<()>(Err(f), faults);
+        }
+        if items.is_empty() {
+            return items;
         }
         let parts = self.values(run, first);
         self.off_in_part(&items, &parts, first, faults);
@@ -1502,6 +1555,26 @@ impl<'a> Lower<'a> {
         }
         items
     }
+}
+
+/// The choice among the values of `slots`, one for each condition and one for
+/// the rest. None where a condition has a fault.
+fn select(conditions: &[Option<ExprId>], slots: &[Slot]) -> Option<ExprKind> {
+    let value = |s: &Slot| match s.held {
+        Held::Value(x) => Some(x),
+        _ => None,
+    };
+    let (otherwise, arms) = slots.split_last()?;
+    let arms = conditions.iter().zip(arms).map(|(c, s)| {
+        Some(Arm {
+            condition: (*c)?,
+            value: value(s)?,
+        })
+    });
+    Some(ExprKind::Select {
+        arms: arms.collect::<Option<_>>()?,
+        otherwise: value(otherwise)?,
+    })
 }
 
 /// What an assignment gives to its target.

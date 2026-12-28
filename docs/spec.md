@@ -1007,7 +1007,7 @@ A process is lowered as a whole or refused as a whole. A refusal has the process
 | `activity` | The process drives a signal whose activity the design observes (WS-2) | the attributes are not supported (8.6.6) |
 | `resolution` | A signal with a resolution function of the user | ignored (8.2.4) |
 
-In this version of the stage the reason `side_effect` comes from a file or an access value that a statement reads directly, as `b <= endfile(input);` and `p := null;` do. Allocators, dereferences, methods of protected objects and impure effects are in constructs refused with `unknown`.
+In this version of the stage the reason `side_effect` comes from a file or an access value that a statement reads directly, as `b <= endfile(input);` and `p := null;` do. An allocator, an assignment to what an access value designates, a method of a protected object and an impure effect are in constructs refused with `unknown`.
 
 The reasons have these codes:
 
