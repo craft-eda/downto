@@ -10,8 +10,9 @@
 //!
 //! It reads the design alone, and of the sources only what a part that the
 //! design does not have could hold. This version lowers concurrent signal
-//! assignments, and processes with a sensitivity list or `all` that have no
-//! loop, case statement or call, where they assign their target on every path.
+//! assignments, and processes with one place to wait that have no loop, case
+//! statement or call, where they assign their target on every path or store it
+//! at an edge.
 mod activity;
 mod expr;
 mod lower;
@@ -99,9 +100,11 @@ fn units(
     limits: WordLimits,
 ) -> Vec<WordUnit> {
     let units = design.units.iter().zip(without).enumerate();
-    units
+    let mut units: Vec<WordUnit> = units
         .map(|(i, (d, without))| lower::unit(d, i, observed, hidden, without, limits.max_steps))
-        .collect()
+        .collect();
+    activity::mark_driven(design, &mut units);
+    units
 }
 
 /// Why the statements of each unit are not elaborated, if they are not: its

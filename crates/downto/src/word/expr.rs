@@ -237,4 +237,34 @@ impl super::Item {
             out.extend(on);
         }
     }
+
+    /// Put the expression `to(x)` in place of each expression `x` it uses.
+    pub(super) fn rename(&mut self, to: &impl Fn(ExprId) -> ExprId) {
+        use super::{ItemKind, Start};
+        let set = |x: &mut ExprId| *x = to(*x);
+        match &mut self.kind {
+            ItemKind::Assign { data } => set(data),
+            ItemKind::Register {
+                asynchronous,
+                clocks,
+                ..
+            } => {
+                for a in asynchronous {
+                    set(&mut a.condition);
+                    set(&mut a.value);
+                }
+                for c in clocks {
+                    set(&mut c.edge.clock);
+                    set(&mut c.data);
+                }
+            }
+            ItemKind::Latch { enable, data, .. } | ItemKind::Tristate { enable, data, .. } => {
+                set(enable);
+                set(data);
+            }
+        }
+        if let Start::Wait(on) = &mut self.start {
+            on.iter_mut().for_each(set);
+        }
+    }
 }

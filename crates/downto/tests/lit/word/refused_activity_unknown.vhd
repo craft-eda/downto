@@ -18,7 +18,7 @@
 -- CHECK-NEXT: without item: s
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design has something it does not know, which can read the activity of o
 -- CHECK-NEXT: without item: o
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process without a sensitivity list is not lowered by this version of the stage
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the design does not know a name of the sensitivity clause
 -- CHECK-NEXT: without item: c
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK: unit 2: work.stated(rtl)
@@ -51,8 +51,9 @@
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of c has no item: a procedure call is not lowered by this version of the stage (in work.callee(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of s has no item: the design has something it does not know, which can read the activity of s (in work.named(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of o has no item: the design has something it does not know, which can read the activity of o (in work.named(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of c has no item: a process without a sensitivity list is not lowered by this version of the stage (in work.named(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a name of the sensitivity clause is not evaluated (object) (in work.named(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of c has no item: the design does not know a name of the sensitivity clause (in work.named(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: a name of the sensitivity clause is not evaluated (object) (in work.named(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of s has no item: the design has something it does not know, which can read the activity of s (in work.stated(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the value assigned is an aggregate of several dimensions, which is not lowered (in work.stated(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of mn has no item: the design does not know the value assigned (in work.stated(rtl))

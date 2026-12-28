@@ -7,7 +7,8 @@
 //! evaluation of static expressions: each generated assignment stands once
 //! with signals and once for each of several sets of constants, whose items
 //! have the values that the tool computed. Generated processes are executed by a
-//! model of the sequential statements ([`processes`]).
+//! model of the sequential statements ([`processes`]), and those with edges by a
+//! model of the simulation cycle ([`registers`]).
 use downto::SourceId;
 use downto::api::{Severity, ElabRequest, Session, WordLimits, WordReport};
 use downto::design::{
@@ -24,6 +25,8 @@ use std::fmt::Write as _;
 mod common;
 #[path = "word/processes.rs"]
 mod processes;
+#[path = "word/registers.rs"]
+mod registers;
 
 use common::mutate::Rng;
 use common::pool;
@@ -136,16 +139,43 @@ pub fn check_report(report: &WordReport) -> Counts<'static> {
                 let item = &w.items[id.index()];
                 assert_eq!(item.process.index(), i);
                 assert!(!item.spans.is_empty());
-                let ItemKind::Assign { data } = &item.kind else {
-                    panic!("an item that this version has not: {item:?}");
+                below.clear();
+                item.operands(&mut below);
+                below.iter().for_each(|b| used[b.index()] = true);
+                let mut values = Vec::new();
+                match &item.kind {
+                    ItemKind::Assign { data } => values.push(*data),
+                    ItemKind::Register { asynchronous, clocks, .. } => {
+                        assert!(!clocks.is_empty(), "a register without a clock");
+                        values.extend(asynchronous.iter().map(|a| a.value));
+                        values.extend(clocks.iter().map(|c| c.data));
+                        for c in clocks {
+                            let sets = [&c.edge.from, &c.edge.to];
+                            assert!(sets.iter().all(|s| !s.is_empty() && s.is_sorted()));
+                        }
+                    }
+                    k => panic!("an item that this version has not: {k:?}"),
+                }
+                // What is stored is read in the data of a clock branch alone.
+                let mut todo = match &item.kind {
+                    ItemKind::Register { asynchronous, .. } => {
+                        asynchronous.iter().flat_map(|a| [a.condition, a.value]).collect()
+                    }
+                    _ => values.clone(),
                 };
-                used[data.index()] = true;
+                let mut seen = HashSet::new();
+                while let Some(x) = todo.pop() {
+                    if seen.insert(x) {
+                        let kind = &w.exprs[x.index()].kind;
+                        assert!(!matches!(kind, ExprKind::Hold), "a hold in {item:?}");
+                        kind.operands(&mut todo);
+                    }
+                }
                 let range = |t: TypeId| static_range(d, w, t);
-                assert_eq!(
-                    range(item.ty),
-                    range(w.exprs[data.index()].ty),
-                    "the index values of {item:?}"
-                );
+                for v in values {
+                    let of = w.exprs[v.index()].ty;
+                    assert_eq!(range(item.ty), range(of), "the index values of {item:?}");
+                }
                 let kind = match item.target.of {
                     Driven::Object(o) => &u.objects[o.index()].kind,
                     Driven::Global(g) => &u.globals[g.index()].kind,
@@ -387,6 +417,8 @@ struct Eval<'a> {
     signals: &'a HashMap<ObjectId, V>,
     /// The values so far: an expression can have many users.
     known: RefCell<HashMap<ExprId, Option<V>>>,
+    /// What the item has stored.
+    hold: Option<V>,
 }
 
 impl Eval<'_> {
@@ -466,6 +498,7 @@ impl Eval<'_> {
                 let a = alternatives.iter().find(|a| a.choices.iter().any(is));
                 return self.expr(a.expect("one alternative is chosen").value);
             }
+            ExprKind::Hold => self.hold.clone().expect("a stored value"),
             ExprKind::Update { base, part, value } => {
                 let v = self.expr(*value)?;
                 let whole = self.expr(*base)?;
@@ -1368,6 +1401,7 @@ fn items_have_the_values_of_the_source() {
                 w,
                 signals: &signals,
                 known: RefCell::default(),
+                hold: None,
             };
             for (k, (a, b)) in block(0).iter().zip(block(n + 1)).enumerate() {
                 let (Outcome::Items(a), Outcome::Items(b)) = (&a.1.outcome, &b.1.outcome) else {
@@ -1423,7 +1457,9 @@ enum Gives {
 /// with the signals of [`LOCALS`].
 const SHAPES: &[(&str, Gives)] = {
     use Gives::{Above2, Items, Refused};
-    use Reason::{Activity, Attribute, Delay, Force, Postponed, Sensitivity, Type, Unknown};
+    use Reason::{
+        Activity, Attribute, Clock, Delay, Force, Postponed, Sensitivity, StoredOff, Type, Unknown, Wait,
+    };
     &[
         ("y <= a and c;", Items(1)),
         ("y <= '1';", Items(1)),
@@ -1448,7 +1484,9 @@ const SHAPES: &[(&str, Gives)] = {
         ("y <= a when c = '1' else y;", Refused(Unknown)),
         ("(y, z) <= std_logic_vector'(a & z);", Refused(Unknown)),
         ("z(i) <= a;", Refused(Unknown)),
-        ("y <= a when rising_edge(c) else c;", Refused(Unknown)),
+        ("y <= a when rising_edge(c) else c;", Refused(Clock)),
+        ("y <= '0' when a = '1' else c when rising_edge(c);", Items(1)),
+        ("z <= v when rising_edge(c) and n > 2;", Above2),
         ("y <= 'Z' when c = '1' else a;", Refused(Unknown)),
         ("z <= (0 => 'Z', others => a);", Refused(Unknown)),
         ("process (a) begin y <= a; end process;", Items(1)),
@@ -1465,12 +1503,38 @@ const SHAPES: &[(&str, Gives)] = {
              x(i).g(1) := c; m <= x; end process;", Items(1)),
         ("process (all) begin if n > 2 then y <= a; end if; end process;", Above2),
         ("process (all) begin if c then y <= a; end if; end process;", Refused(Unknown)),
-        ("process (all) begin if rising_edge(c) then y <= a; end if; end process;", Refused(Unknown)),
+        ("process (all) begin if rising_edge(c) then y <= a; end if; end process;", Items(1)),
+        ("process (c, a) begin if a then y <= '0'; z <= v; elsif c'event and c = '1' then y <= v(i); \
+             z <= z(0) & z(n - 1 downto 1); end if; end process;", Refused(Sensitivity)),
+        ("process (c, a) begin if rising_edge(c) then y <= v(i); z(i) <= y; end if; \
+             if a then y <= '0'; end if; end process;", Items(2)),
+        ("process (c) begin if a then y <= '0'; elsif rising_edge(c) then y <= v(0); end if; end process;",
+            Refused(Sensitivity)),
+        ("process (all) begin if rising_edge(c) then y <= v(0); end if; \
+             if rising_edge(a) then y <= v(n - 1); end if; end process;", Items(1)),
+        ("process (all) begin if rising_edge(c) then y <= v(0); end if; \
+             if rising_edge(a) and i = 0 then y <= v(n - 1); end if; end process;", Refused(Clock)),
+        ("process (all) begin if a then y <= '0'; end if; if rising_edge(c) then y <= v(0); end if; \
+             end process;", Refused(Clock)),
+        ("process (all) begin if c'event then y <= a; end if; end process;", Refused(Clock)),
+        ("process (all) begin if rising_edge(c) then y <= 'Z'; end if; end process;", Refused(StoredOff)),
+        ("process (all) begin if rising_edge(c) then r <= 1.0; end if; end process;", Refused(Type)),
+        ("process (all) begin if rising_edge(c) then watched <= a; end if; end process;", Refused(Activity)),
+        ("process (all) variable x : std_logic; begin if rising_edge(c) then y <= x; x := a; end if; \
+             end process;", Refused(Unknown)),
+        ("process begin wait until rising_edge(c); y <= a; z <= v; end process;", Items(2)),
+        ("process begin wait on c until c = '1' and a = '1'; m(i).f <= a; end process;", Items(1)),
+        ("process begin wait until a = '1' or rising_edge(c); if a = '1' then y <= '0'; else y <= v(i); \
+             end if; end process;", Items(1)),
+        ("process begin y <= a; wait until rising_edge(c); end process;", Refused(Wait)),
+        ("process begin y <= a; wait for 1 ns; end process;", Refused(Wait)),
+        ("process begin wait until rising_edge(c); y <= a; wait until rising_edge(c); end process;",
+            Refused(Wait)),
         ("process (all) variable x : std_logic; begin y <= x; x := a; end process;", Refused(Unknown)),
         ("process (all) begin y <= f(a); end process;", Refused(Unknown)),
         ("process (all) begin for j in z'range loop z(j) <= a; end loop; end process;",
             Refused(Unknown)),
-        ("process begin y <= a; wait on a; end process;", Refused(Unknown)),
+        ("process begin y <= a; wait on a; end process;", Items(1)),
         ("process (a) begin y <= a and c; end process;", Refused(Sensitivity)),
         ("process (all) begin watched <= a; end process;", Refused(Activity)),
         ("process (all) begin y <= a after 1 ns; y <= c after 1 ns; end process;", Refused(Delay)),
@@ -1480,7 +1544,7 @@ const SHAPES: &[(&str, Gives)] = {
         ("process (all) begin y <= force a; end process;", Refused(Force)),
         ("y <= guarded a;", Refused(Unknown)),
         ("y <= f(a);", Refused(Unknown)),
-        ("y <= a'last_value;", Refused(Unknown)),
+        ("y <= a'last_value;", Refused(Attribute)),
         ("y <= a, c after 1 ns;", Refused(Delay)),
         ("y <= a after i * 1 ns;", Refused(Delay)),
         ("y <= a when c = '1' else c after 1 ns;", Refused(Delay)),
@@ -1593,7 +1657,7 @@ fn render(report: &WordReport) -> String {
 /// (WS-12, WS-14). `WORD_SEED` and `WORD_HIERARCHIES` run others.
 #[test]
 fn shapes_have_items_or_their_reason_in_every_place() {
-    let trees = number("WORD_HIERARCHIES", if cfg!(debug_assertions) { 24 } else { 120 });
+    let trees = number("WORD_HIERARCHIES", if cfg!(debug_assertions) { 40 } else { 120 });
     let seed = number("WORD_SEED", 0x5EED_0000_1076_0002);
     let inputs: Vec<u64> = (0..trees).collect();
     let results = pool::map(&inputs, |i| format!("tree {i}"), Reused::new, |r, k| {
@@ -1752,6 +1816,37 @@ fn a_process_statement_has_a_budget_of_steps() {
                       end if;"), 7 + 6);
     // The whole has two parts, and is read with both.
     assert_eq!(steps("n := v; n(0) := a; w <= n;"), 3 + 1 + 1);
+    // The runs, the values that are compared, and each edge with each run and
+    // with each other one: a run with an edge takes one step for the part too.
+    assert_eq!(steps("if rising_edge(c) then x <= a; end if;"), (1 + 3) + 5 + (2 + 1));
+    assert_eq!(
+        steps("if rising_edge(c) then x <= a; elsif falling_edge(c) then x <= b; end if;"),
+        (1 + 3 + 3) + 7 + (6 + 4)
+    );
+}
+
+/// A process with more edges than a set of them can have is refused, and so is
+/// one with too many sets that can occur in one cycle (WS-7, WS-15).
+#[test]
+fn edges_have_a_limit() {
+    let run = |clocks: usize| {
+        let mut body = String::new();
+        for k in 0..clocks {
+            let _ = writeln!(body, "if rising_edge(c({k})) then x({k}) <= a; end if;");
+        }
+        let text = format!(
+            "entity top is port (a : in bit; c : in bit_vector(0 to {clocks})); end entity;\n\
+             architecture rtl of top is signal x : bit_vector(0 to {clocks}); begin\n\
+             process (all) begin\n{body}end process;\nend architecture;\n"
+        );
+        let report = words(&text);
+        let counts = check_report(&report);
+        (counts, report.units[0].refusals.first().map(|r| r.message.clone()))
+    };
+    let limit = |message: &str| (Counts::from([("limit", 1)]), Some(message.to_owned()));
+    assert_eq!(run(6), (Counts::from([("items", 1)]), None));
+    assert_eq!(run(64), limit("the process takes more than 1048576 steps to execute"));
+    assert_eq!(run(65), limit("the process has more than 64 edges"));
 }
 
 /// A process has the steps of its assignments and joined values (WS-15): 3
@@ -2154,6 +2249,51 @@ fn processes_are_linear_and_need_no_stack() {
             let counts = check_report(&report);
             assert_eq!(counts, Counts::from([("items", 3)]), "{:?}", report.diagnostics.last());
             let w = &report.units[0];
+            w.exprs.len() + w.items.len() + dump::word(&report).len() / 40
+        };
+        let (a, b) = (count(n), count(4 * n));
+        assert!(a > 6 * n && b < 5 * a, "{a} entries and {b}");
+    };
+    let thread = std::thread::Builder::new().stack_size(2 << 20);
+    thread.spawn(run).unwrap().join().unwrap();
+}
+
+/// Many registers of one process, long lists of conditions and nested if
+/// statements behind an edge, and a condition for each of its branches again
+/// give entries that grow with the source and not faster (WS-7, WS-15).
+#[test]
+fn registers_are_linear_and_need_no_stack() {
+    let n = if cfg!(debug_assertions) { 150 } else { 2_000 };
+    let run = move || {
+        let count = |n: usize| {
+            let mut list = [(); 6].map(|()| String::new());
+            for k in 0..n {
+                let _ = writeln!(list[0], "w({}) <= '0';", k + 1);
+                let _ = writeln!(list[1], "if i = {k} then w({}) <= a; end if;", k + 1);
+                let _ = writeln!(list[2], "{} i = {k} then y <= a;", ["elsif", "if"][usize::from(k == 0)]);
+                let _ = writeln!(list[3], "u(i) <= b; if i = {k} then u({}) <= a; end if;", k + 1);
+                let _ = write!(list[4], "s({}) = '1' or ", k + 1);
+                let word = ["elsif", "if"][usize::from(k == 0)];
+                let _ = writeln!(list[5], "{word} s({}) = '1' then z <= t({});", k + 1, k + 1);
+            }
+            let [resets, enables, chain, updates, any, each] = list;
+            // The parser has a limit on this one.
+            let nested = "if a then\nif b then\nv <= b;\n".repeat(30) + &"end if;\nend if;\n".repeat(30);
+            let text = format!(
+                "entity top is port (a, b, c, r : in bit; i : in natural; s, t : in bit_vector(1 to {n})); \
+                 end entity;\narchitecture rtl of top is\nsignal v, y, z : bit; \
+                 signal w, u : bit_vector(1 to {n});\nbegin\n\
+                 process (all) begin\nif r then\n{resets}elsif rising_edge(c) then\n{enables}end if;\n\
+                 end process;\nprocess (all) begin\nif rising_edge(c) then\n{chain}end if;\n{nested}\
+                 end if;\nend process;\nprocess begin\nwait until rising_edge(c);\n{updates}end process;\n\
+                 process (all) begin\nif {any}rising_edge(c) then\n{each}else z <= a; end if;\nend if;\n\
+                 end process;\nend architecture;\n"
+            );
+            let report = words(&text);
+            let counts = check_report(&report);
+            assert_eq!(counts, Counts::from([("items", 4)]), "{:?}", report.diagnostics.last());
+            let w = &report.units[0];
+            assert_eq!(w.items.len(), n + 4);
             w.exprs.len() + w.items.len() + dump::word(&report).len() / 40
         };
         let (a, b) = (count(n), count(4 * n));
