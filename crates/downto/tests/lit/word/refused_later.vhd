@@ -1,7 +1,7 @@
 -- What a later version of the stage lowers is refused with `unknown`: concurrent
--- calls, a selected assignment that can keep the value of its target, guards,
--- calls of functions with a body, an index of the target of a concurrent
--- assignment that is not static, and a driver that is 'Z' in part. An edge or an
+-- calls, guards, calls of functions with a body, an index of the target of a
+-- concurrent assignment that is not static, and a driver that is 'Z' in part. A
+-- selected assignment that can keep the value of its target is lowered. An edge or an
 -- attribute that no version lowers in its place, and a signal that a process does
 -- not wait for, have the reason of that (WS-6 to WS-10, WS-12).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
@@ -25,8 +25,11 @@
 -- CHECK-NEXT: enable: (c = '1')
 -- CHECK-NEXT: data: a
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the target keeps its value where the waveform is unaffected, which this version of the stage does not lower
--- CHECK-NEXT: without item: s(4)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 2
+-- CHECK-NEXT: item 2: latch s(4) : type 3, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: enable: case v, "0000" (0 to 3): true, others: false
+-- CHECK-NEXT: data: a
+-- CHECK-NEXT: initial: 0, default
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (clock) at t.vhd:{{[0-9.]+}}: s(5) is assigned without an edge on every path, and another value with one
 -- CHECK-NEXT: without item: s(5)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (clock) at t.vhd:{{[0-9.]+}}: an event is used without the level that the signal has after it, which gives an edge its direction
@@ -48,7 +51,6 @@
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0713]: the drivers of s(0) and other signals have no items: the process does not wait for b (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(1) has no item: a concurrent procedure call is not lowered by this version of the stage (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(4) has no item: the target keeps its value where the waveform is unaffected, which this version of the stage does not lower (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0712]: the driver of s(5) has no item: s(5) is assigned without an edge on every path, and another value with one (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0712]: the driver of s(6) has no item: an event is used without the level that the signal has after it, which gives an edge its direction (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0705]: the driver of s(7) has no item: the attribute last_value reads an earlier value outside an edge (in work.top(rtl))

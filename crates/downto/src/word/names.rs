@@ -308,6 +308,11 @@ pub(super) trait Exprs {
             _ => None,
         }
     }
+
+    /// The range that a dynamic one has where its bounds are known.
+    fn range(&self, _: &crate::design::DynamicRange) -> Option<Range> {
+        None
+    }
 }
 
 impl Exprs for [Expr] {
@@ -414,10 +419,13 @@ pub(super) fn name_in(
             }
             ExprKind::Slice { range, .. } => match range {
                 Bounds::Static(r) => Some(Selector::Slice(*r)),
-                Bounds::Dynamic(r) => {
-                    super::expr::range_operands(r, &mut n.dynamic);
-                    None
-                }
+                Bounds::Dynamic(r) => match exprs.range(r) {
+                    Some(r) => Some(Selector::Slice(r)),
+                    None => {
+                        super::expr::range_operands(r, &mut n.dynamic);
+                        None
+                    }
+                },
             },
             ExprKind::Field { field, .. } => Some(Selector::Field(*field)),
             _ => return None,

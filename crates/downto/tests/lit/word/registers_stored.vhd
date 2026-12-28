@@ -33,12 +33,13 @@
 -- CHECK-NEXT: item 4: register s : type 0, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: rising c from '0' 'L' to '1' 'H': select (r = '1'): s, else d
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a case statement in a process is not lowered by this version of the stage
--- CHECK-NEXT: without item: q(2)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 5
+-- CHECK-NEXT: item 5: register q(2) : type 3, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: rising c from '0' 'L' to '1' 'H': case d, '1': '0', others: hold
+-- CHECK-NEXT: initial: 0, default
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0713]: the driver of m has no item: the process does not wait for i (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0713]: the driver of q(0) has no item: the process does not wait for d (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of q(2) has no item: a case statement in a process is not lowered by this version of the stage (in work.top(rtl))
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

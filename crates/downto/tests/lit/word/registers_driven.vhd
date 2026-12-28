@@ -68,14 +68,14 @@
 -- CHECK-NEXT: item 10: register q(6) : type 3, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: rising late from '0' 'L' to '1' 'H' driven by an item: d
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a case statement in a process is not lowered by this version of the stage
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (wait) at t.vhd:{{[0-9.]+}}: the process waits in more than one place
 -- CHECK-NEXT: without item: none
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 11
 -- CHECK-NEXT: item 11: register q(7) : type 3, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: rising none from '0' 'L' to '1' 'H': d
 -- CHECK-NEXT: initial: 0, default
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of none has no item: a case statement in a process is not lowered by this version of the stage (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0707]: the driver of none has no item: the process waits in more than one place (in work.top(rtl))
 -- FILE: t.vhd
 package p is
   signal pulse : bit;
@@ -126,6 +126,6 @@ begin
   process (c, en) begin if en = '1' then late <= c; end if; end process;
   process (late) begin if rising_edge(late) then q(6) <= d; end if; end process;
   -- No item drives this one.
-  process (c, en) begin case en is when '1' => none <= c; when others => none <= '0'; end case; end process;
+  process begin wait on c; none <= c; wait on en; none <= '0'; end process;
   process (none) begin if rising_edge(none) then q(7) <= d; end if; end process;
 end architecture;
