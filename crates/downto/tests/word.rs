@@ -2529,6 +2529,20 @@ fn calls_are_linear_and_need_no_stack() {
     thread.spawn(run).unwrap().join().unwrap();
 }
 
+/// An assertion in a procedure is one of the process, however often that calls
+/// it (WS-5, WS-9).
+#[test]
+fn an_assertion_in_a_procedure_is_listed_once() {
+    let report = words(
+        "entity top is port (a, b : in bit; y : out bit); end entity;\n\
+         architecture rtl of top is\n\
+         procedure check(x : bit) is begin assert x = '1'; end procedure;\nbegin\n\
+         process (all) begin check(a); check(b); y <= a; end process;\nend architecture;\n",
+    );
+    assert_eq!(check_report(&report), Counts::from([("items", 1)]));
+    assert_eq!(report.units[0].processes[0].assertions.len(), 1);
+}
+
 /// The JSON form of every table and variant, those of later versions of the
 /// tool too: the unit is built by hand (WS-4, WS-13).
 #[test]

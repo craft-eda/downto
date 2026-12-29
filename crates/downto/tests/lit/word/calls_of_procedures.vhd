@@ -15,7 +15,7 @@
 -- CHECK-NEXT: expr 18 : type 7 = (a, i)
 -- CHECK-NEXT: expr 41 : type 5 = (not a)
 -- CHECK-NEXT: expr 44 : type 8 = (b = '1')
--- CHECK-NEXT: expr 62 : type 12 = v as type 12
+-- CHECK-NEXT: expr 68 : type 12 = v as type 12
 -- CHECK-NEXT: process swapped in block 0 at t.vhd:{{[0-9.]+}}: items 0
 -- CHECK-NEXT: item 0: assign z : type 2, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: (3 => v(0), 2 downto 1 => v(2 downto 1), 0 => v(3))
@@ -47,7 +47,7 @@
 -- CHECK-NEXT: process parts in block 0 at t.vhd:{{[0-9.]+}}: items 10, 11, 12
 -- CHECK-NEXT: item 10: assign w(3) : type 0, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: select (a = '1'): v(3), else a
--- CHECK-NEXT: item 11: assign w(2 downto 1) : type 15, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 11: assign w(2 downto 1) : type 16, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: v(2 downto 1)
 -- CHECK-NEXT: item 12: assign w(0) : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: a
@@ -59,41 +59,48 @@
 -- CHECK-NEXT: process initial in block 0 at t.vhd:{{[0-9.]+}}: items 15
 -- CHECK-NEXT: item 15: assign y(12) : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: ((not a) and b)
--- CHECK-NEXT: process once in block 0 at t.vhd:{{[0-9.]+}}: items 16
--- CHECK-NEXT: item 16: assign y(13) : type 0, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: process nested in block 0 at t.vhd:{{[0-9.]+}}: items 16, 17, 18
+-- CHECK-NEXT: item 16: assign r(3) : type 0, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: a
+-- CHECK-NEXT: item 17: assign r(2) : type 0, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: select (a = '1'): '0', else a
+-- CHECK-NEXT: item 18: assign r(1 downto 0) : type 17, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: "10" (1 downto 0)
+-- CHECK-NEXT: process once in block 0 at t.vhd:{{[0-9.]+}}: items 19
+-- CHECK-NEXT: item 19: assign y(13) : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: '1'
--- CHECK-NEXT: process sliced in block 0 at t.vhd:{{[0-9.]+}}: items 17, 18, 19, 20
--- CHECK-NEXT: item 17: latch s(3) : type 0, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: process sliced in block 0 at t.vhd:{{[0-9.]+}}: items 20, 21, 22, 23
+-- CHECK-NEXT: item 20: latch s(3) : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: enable: select (b = '1'): false, else true
 -- CHECK-NEXT: data: b
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: item 18: latch s(2 downto 2) : type 16, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 21: latch s(2 downto 2) : type 18, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: enable: false
 -- CHECK-NEXT: data: hold
 -- CHECK-NEXT: initial: (0) (2 downto 2), default
--- CHECK-NEXT: item 19: assign s(1) : type 0, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 22: assign s(1) : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: b
--- CHECK-NEXT: item 20: assign s(0) : type 0, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 23: assign s(0) : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: a
--- CHECK-NEXT: process turned in block 0 at t.vhd:{{[0-9.]+}}: items 21, 22
--- CHECK-NEXT: item 21: assign x(3) : type 0, start run, from t.vhd:{{[0-9.]+}}
--- CHECK-NEXT: data: expr 62(3)
--- CHECK-NEXT: item 22: assign x(2 downto 0) : type 17, start run, from t.vhd:{{[0-9.]+}}
--- CHECK-NEXT: data: expr 62(0 to 2) as type 13 as type 17
--- CHECK-NEXT: process concurrent in block 0 at t.vhd:{{[0-9.]+}}: items 23
--- CHECK-NEXT: item 23: register y(11) : type 0, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: process turned in block 0 at t.vhd:{{[0-9.]+}}: items 24, 25
+-- CHECK-NEXT: item 24: assign x(3) : type 0, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: expr 68(3)
+-- CHECK-NEXT: item 25: assign x(2 downto 0) : type 19, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: expr 68(0 to 2) as type 13 as type 19
+-- CHECK-NEXT: process concurrent in block 0 at t.vhd:{{[0-9.]+}}: items 26
+-- CHECK-NEXT: item 26: register y(11) : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: rising c from '0' to '1': b
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: process latched in block 0 at t.vhd:{{[0-9.]+}}: items 24, 25, 26
--- CHECK-NEXT: item 24: latch u(3) : type 0, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: process latched in block 0 at t.vhd:{{[0-9.]+}}: items 27, 28, 29
+-- CHECK-NEXT: item 27: latch u(3) : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: enable: select (a = '1'): false, else true
 -- CHECK-NEXT: data: a
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: item 25: latch u(2 downto 1) : type 15, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 28: latch u(2 downto 1) : type 16, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: enable: false
 -- CHECK-NEXT: data: hold
 -- CHECK-NEXT: initial: (0, 0) (2 downto 1), default
--- CHECK-NEXT: item 26: assign u(0) : type 0, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 29: assign u(0) : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: a
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- FILE: t.vhd
@@ -103,7 +110,7 @@ end entity;
 architecture rtl of top is
   type rec is record f : bit; k : integer range 0 to 3; end record;
   signal y : bit_vector(0 to 13);
-  signal z, w, u, x, s : bit_vector(3 downto 0);
+  signal z, w, u, x, s, r : bit_vector(3 downto 0);
   procedure swap(variable x, y : inout bit) is
     constant t : bit := x;
   begin
@@ -152,6 +159,12 @@ architecture rtl of top is
       return;
     end if;
     q(q'high) <= d;
+  end procedure;
+  -- `part` sees the index range of `q`, and not that of the signal.
+  procedure through(signal d : in bit; signal q : inout bit_vector(0 to 3)) is
+  begin
+    q(1 to 3) <= "010";
+    part(d, q(0 to 1));
   end procedure;
 begin
   swapped : process (all)
@@ -221,6 +234,7 @@ begin
     end if;
   end process;
   initial : begun(a, b, y(12));
+  nested : process (all) begin through(a, r); end process;
   -- It waits for nothing, so it runs once (LRM 11.4).
   once : begun('0', '1', y(13));
   sliced : process (all) begin part(b, s(3 downto 1)); s(0) <= a; end process;
