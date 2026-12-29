@@ -1278,6 +1278,7 @@ fn compare(count: u64, kind: Kind) -> (Forms, usize, usize, usize) {
             let mut stored = None;
             match &item.kind {
                 ItemKind::Assign { data } => of.push(*data),
+                ItemKind::Tristate { enable, data, .. } => of.extend([*enable, *data]),
                 ItemKind::Register { asynchronous, clocks, initial } => {
                     of.extend(asynchronous.iter().flat_map(|a| [a.condition, a.value]));
                     of.extend(clocks.iter().map(|c| c.edge.clock));
@@ -1287,7 +1288,6 @@ fn compare(count: u64, kind: Kind) -> (Forms, usize, usize, usize) {
                     of.extend([*enable, *data]);
                     stored = Some(super::from_value(&initial.value));
                 }
-                k => panic!("{k:?}"),
             }
             if let Start::Wait(on) = &item.start {
                 of.clone_from(on);
@@ -1358,7 +1358,9 @@ fn compare(count: u64, kind: Kind) -> (Forms, usize, usize, usize) {
                 let of = Eval { d, w, signals: &seen, known: RefCell::default(), hold: p.stored.clone(), states: &states };
                 let value = |x: ExprId| of.expr(x).unwrap_or_else(|| panic!("an error: {}", shown()));
                 let value = match &p.item.kind {
-                    ItemKind::Assign { data } => value(*data),
+                    ItemKind::Assign { .. } | ItemKind::Tristate { .. } => {
+                        of.given(p.item).unwrap_or_else(|| panic!("an error: {}", shown()))
+                    }
                     ItemKind::Register { asynchronous, clocks, .. } => {
                         let arm = asynchronous.iter().find(|a| value(a.condition).int() == 1);
                         let clock = clocks.iter().find(|c| {
@@ -1385,7 +1387,6 @@ fn compare(count: u64, kind: Kind) -> (Forms, usize, usize, usize) {
                         }
                         p.stored.clone().unwrap()
                     }
-                    k => panic!("{k:?}"),
                 };
                 if let Driven::State(s) = p.item.target.of {
                     next_states[s.index()] = value;

@@ -1573,14 +1573,14 @@ impl<'a> Lower<'a> {
         value.ok()
     }
 
-    fn or_fault<T>(&self, r: Result<T, Fault>, faults: &mut Faults<'_>) -> Option<T> {
+    pub(super) fn or_fault<T>(&self, r: Result<T, Fault>, faults: &mut Faults<'_>) -> Option<T> {
         r.map_err(|f| faults.put(f.reason, f.span, f.unknown, || f.message))
             .ok()
     }
 
     /// The part of the value `x` that `way` leads to, as one of the subtype
     /// `to`.
-    fn taken(
+    pub(super) fn taken(
         &mut self,
         entries: &mut Entries,
         x: ExprId,
@@ -2141,10 +2141,11 @@ impl<'a> Lower<'a> {
         }
         // The states come first.
         found.sort_by_key(|(i, _)| (run.signals[*i], *i));
-        let (of, mut items): (Vec<usize>, Vec<Item>) = found.into_iter().unzip();
+        let (of, items): (Vec<usize>, Vec<Item>) = found.into_iter().unzip();
         let parts = self.values(run, first);
-        self.off_in_part(run, &items, &of, &parts, first, faults);
+        self.stores_off(run, &items, &of, &parts, first, faults);
         self.keeps(run, id, &items, &of, &parts, first, faults);
+        let (mut items, of) = self.with_high_impedance(run, items, of, &parts, first, faults);
         let reads = self.reads(run, &items, first);
         self.waits_for(waits.on, reads, faults);
         if waits.when == When::First {
@@ -2372,6 +2373,7 @@ impl<'a> Lower<'a> {
             own: false,
             is_name: false,
         };
+        let mut changes = FastMap::default();
         for i in first..self.out.exprs.len() {
             let of = |x: ExprId| out[x.index() - first];
             let all = |list: &mut dyn Iterator<Item = ExprId>| {
@@ -2418,10 +2420,15 @@ impl<'a> Lower<'a> {
                     | design::ExprKind::Field { prefix, .. } => {
                         let of = of(*prefix);
                         match of.is_name {
-                            true => Made {
-                                off: other.off,
-                                ..of
-                            },
+                            true => {
+                                let id = ExprId(i as u32);
+                                let known =
+                                    of.off.some.then(|| self.off_in_part_of(id, &mut changes));
+                                Made {
+                                    off: known.flatten().unwrap_or(other.off),
+                                    ..of
+                                }
+                            }
                             false => of,
                         }
                     }
@@ -2465,10 +2472,8 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// Look for a driver that is `'Z'` on some paths or in some elements
-    /// alone, and for a store that has such a value. `of` has the atom of each
-    /// item.
-    fn off_in_part(
+    /// Look for a store that has the value `'Z'`. `of` has the atom of each item.
+    fn stores_off(
         &self,
         run: &Run<'_>,
         items: &[Item],
@@ -2486,13 +2491,6 @@ impl<'a> Lower<'a> {
         };
         for (i, atom) in items.iter().zip(of) {
             let (values, what): (Vec<ExprId>, _) = match &i.kind {
-                ItemKind::Assign { data } => {
-                    let off = parts[data.index() - first].off;
-                    if off.some && off.other {
-                        later(faults, place(*data), "a driver that is 'Z' in part");
-                    }
-                    continue;
-                }
                 ItemKind::Register {
                     asynchronous,
                     clocks,
@@ -2503,7 +2501,7 @@ impl<'a> Lower<'a> {
                     (values.collect(), "register")
                 }
                 ItemKind::Latch { data, .. } => (vec![*data], "latch"),
-                ItemKind::Tristate { .. } => continue,
+                ItemKind::Assign { .. } | ItemKind::Tristate { .. } => continue,
             };
             for x in values.into_iter().filter(|x| some(*x)) {
                 let message = format!(
@@ -2793,8 +2791,8 @@ pub(super) struct New {
 
 /// What the elements of an expression are.
 #[derive(Clone, Copy)]
-struct Made {
-    off: Off,
+pub(super) struct Made {
+    pub off: Off,
     /// Whether some can be those of a signal that the process drives.
     own: bool,
     /// Whether it is the name of an object or of a part of it.
@@ -2802,7 +2800,7 @@ struct Made {
 }
 
 /// The choice of an aggregate for an element or slice.
-fn choice(s: &Selector) -> Choice {
+pub(super) fn choice(s: &Selector) -> Choice {
     match s {
         Selector::Index(i) => Choice::Value(Value::Integer(i.first().copied().unwrap_or(0))),
         Selector::Slice(r) => Choice::Range(*r),
