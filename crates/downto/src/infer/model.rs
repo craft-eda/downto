@@ -150,6 +150,10 @@ pub struct Inferred {
     /// Conditions that are not BOOLEAN and are converted by the condition
     /// operator `??` (LRM 9.2.9), with the operator chosen.
     pub conditions: Vec<(ExprId, Overload)>,
+    /// The function called without arguments by the prefix of an indexed name,
+    /// as `f` in `f(1)` where `f` returns an array: by the indexed name, which
+    /// alone has a type.
+    pub indexed_calls: Vec<(ExprId, Overload)>,
     /// Simple names as choices of array aggregates, which name resolution
     /// leaves to typing, with the declaration each denotes.
     pub choices: Vec<(ExprId, crate::resolve::DeclKey)>,

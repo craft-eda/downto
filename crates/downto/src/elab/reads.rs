@@ -5,8 +5,8 @@
 //! these call in turn. The rule of 11.3 is applied to the statements of each,
 //! without the formal signal parameters of the subprogram and its parents. A
 //! call counts for the innermost process or subprogram around it, and one in
-//! the default expression of a parameter for the subprogram that has the
-//! parameter. One query per subprogram body keeps what the body reads itself
+//! the subtype or the default expression of a parameter for the subprogram that
+//! has the parameter. One query per subprogram body keeps what the body reads itself
 //! and what it calls; the set of a process follows the calls from there, each
 //! body once.
 //!
@@ -19,14 +19,13 @@ use crate::base::FastMap;
 use crate::base::FastSet;
 use crate::db::{Db, Origin, Project, SourceFile};
 use crate::hir::{
-    self, BodyId, BodyKey, DeclData, DeclKind, Expr, ExprId, ItemTree, ListKind, Purity,
-    SubprogramForm,
+    self, Actual, BodyId, BodyKey, DeclData, DeclKind, Expr, ExprId, ItemTree, ListKind, Purity,
+    Scheme, StmtKind, SubprogramForm, Values, Waveforms,
 };
 use crate::index::FileAstId;
-use crate::infer::{Fact, Inferred, Via};
+use crate::infer::{Denotes, Fact, Inferred, Via, decl_denotes};
 use crate::resolve::{Arena, DeclKey, Def, Res};
-use crate::ty::{self, AliasTy, DeclTy, Overload};
-use std::ops::RangeInclusive;
+use crate::ty::{self, AliasTy, Class, DeclTy, Lang, Overload, Ty};
 
 /// A name in a sensitivity set, and the signal it names as a whole, if it is
 /// the name of one: one entry of the set does for all such names.
@@ -150,7 +149,8 @@ pub fn reads_query(
         an.all_rule(&st.kind, &mut names);
     }
     db.note_steps("process shape", an.body.stmts.len());
-    let mut out = defaults(db, project, id, own_calls(&an));
+    let mut out = parameters(db, project, id, own_calls(&an));
+    out.unknown = out.unknown.or(an.unknown.take());
     in_order(&mut names);
     let generic = !names.is_empty() && is_generic(db, project, id);
     let mut aliases = Aliases::default();
@@ -219,41 +219,90 @@ impl<'a> Aliases<'a> {
 
 /// What the expressions of the body of `an` call.
 pub(super) fn own_calls(an: &Analyser<'_>) -> Reads {
-    // The default expressions of the parameters of the subprograms the body
-    // declares are of these.
+    // The subtypes and default expressions of the parameters of the
+    // subprograms the body declares are of these.
     let decls = an.body.locals.decls.iter().zip(&an.body.decl_data);
-    let mut skipped = decls.filter_map(|(d, x)| default_of(&d.kind, x)).peekable();
+    let decls = decls.filter(|(d, _)| is_parameter(&d.kind));
+    let skipped = parameter_trees(decls.map(|x| x.1), &an.body.exprs);
     let mut calls = Calls::of(an);
-    for e in 0..an.body.exprs.len() as u32 {
-        while skipped.next_if(|r| *r.end() < e).is_some() {}
-        if skipped.peek().is_none_or(|r| !r.contains(&e)) {
-            calls.add(ExprId(e));
+    for e in (0..an.body.exprs.len() as u32).map(ExprId) {
+        if !skipped.contains(&e) {
+            calls.add(e);
         }
     }
-    calls.out
+    let operators: FastMap<ExprId, &Overload> =
+        an.facts.conditions.iter().map(|(e, o)| (*e, o)).collect();
+    for st in &an.body.stmts {
+        for_each_condition(&st.kind, |c| calls.condition(c, operators.get(&c).copied()));
+    }
+    calls.finish(&an.body.decl_data)
 }
 
-/// The expressions of the default of a parameter of a subprogram, which
-/// follow those of its subtype.
-fn default_of(kind: &DeclKind, data: &DeclData) -> Option<RangeInclusive<u32>> {
-    match (kind, data) {
-        (
-            DeclKind::InterfaceObject {
-                list: ListKind::Parameter,
-                ..
-            },
-            DeclData::Object {
-                subtype,
-                init: Some(x),
-            },
-        ) => Some(subtype.0 + 1..=x.0),
-        _ => None,
+fn is_parameter(kind: &DeclKind) -> bool {
+    matches!(
+        kind,
+        DeclKind::InterfaceObject {
+            list: ListKind::Parameter,
+            ..
+        }
+    )
+}
+
+/// The expressions of the subtype indications and defaults of parameters,
+/// which each call of their subprogram elaborates (LRM 14.6), without those
+/// that are only the name of a type.
+fn parameter_trees<'d>(
+    parameters: impl Iterator<Item = &'d DeclData>,
+    exprs: &[Expr],
+) -> FastSet<ExprId> {
+    let mut roots = Vec::new();
+    for p in parameters {
+        if let DeclData::Object { subtype, init } = p {
+            if !matches!(exprs[subtype.0 as usize], Expr::Name(_)) {
+                roots.push(*subtype);
+            }
+            roots.extend(*init);
+        }
+    }
+    if roots.is_empty() {
+        return FastSet::default();
+    }
+    hir::expr_trees(|e| exprs[e.0 as usize].clone(), roots)
+}
+
+/// Call `f` for each condition of the statement, which the condition operator
+/// can be applied to (LRM 9.2.9).
+fn for_each_condition(kind: &StmtKind, mut f: impl FnMut(ExprId)) {
+    match kind {
+        StmtKind::Assert { condition, .. } => f(*condition),
+        StmtKind::If { branches } => branches.iter().filter_map(|b| b.0).for_each(f),
+        StmtKind::Loop {
+            scheme: Scheme::While(c),
+            ..
+        } => f(*c),
+        StmtKind::Next { condition, .. } | StmtKind::Exit { condition, .. } => {
+            condition.iter().copied().for_each(f)
+        }
+        StmtKind::Wait { until, .. } => until.iter().copied().for_each(&mut f),
+        StmtKind::SignalAssign {
+            value: Waveforms::Conditional(list),
+            ..
+        } => list.iter().filter_map(|w| w.1).for_each(f),
+        StmtKind::VariableAssign {
+            value: Values::Conditional(list),
+            ..
+        }
+        | StmtKind::Force {
+            value: Values::Conditional(list),
+            ..
+        } => list.iter().filter_map(|v| v.1).for_each(f),
+        _ => {}
     }
 }
 
-/// Add the calls in the defaults of the parameters of the subprogram whose
-/// body is `id` to `out`.
-fn defaults(db: &dyn Db, project: Project, id: BodyId, out: Reads) -> Reads {
+/// Add the calls in the subtypes and defaults of the parameters of the
+/// subprogram whose body is `id` to `out`.
+fn parameters(db: &dyn Db, project: Project, id: BodyId, out: Reads) -> Reads {
     let scope = hir::body_scope(db, id);
     let Some(d) = scope.decl else { return out };
     let (unit, body);
@@ -267,11 +316,7 @@ fn defaults(db: &dyn Db, project: Project, id: BodyId, out: Reads) -> Reads {
             (Arena::Body(b), &body.locals)
         }
     };
-    let mut parameters = tree.parameters(d);
-    parameters.retain(|p| {
-        let kind = &tree.decl(*p).kind;
-        matches!(kind, DeclKind::InterfaceObject { default: true, .. })
-    });
+    let parameters = tree.parameters(d);
     if parameters.is_empty() {
         return out;
     }
@@ -286,6 +331,12 @@ fn defaults(db: &dyn Db, project: Project, id: BodyId, out: Reads) -> Reads {
             (&body.decl_data, &body.exprs[..])
         }
     };
+    let list = parameters.iter().map(|p| &data[p.0 as usize]);
+    let mut trees: Vec<ExprId> = parameter_trees(list, exprs).into_iter().collect();
+    if trees.is_empty() {
+        return out;
+    }
+    trees.sort_unstable();
     let mut calls = Calls {
         db,
         exprs,
@@ -293,24 +344,25 @@ fn defaults(db: &dyn Db, project: Project, id: BodyId, out: Reads) -> Reads {
         arena,
         facts: &crate::infer::infer_arena(db, project, arena),
         res: &crate::infer::resolution(db, project, arena),
-        seen: out.calls.iter().copied().collect(),
+        indexed: None,
+        waiting: FastSet::default(),
+        found: Vec::new(),
         out,
     };
-    // Parameters declared together have one default.
-    let mut next = 0;
-    for p in parameters {
-        let Some(range) = default_of(&tree.decl(p).kind, &data[p.0 as usize]) else {
-            continue;
-        };
-        for e in next.max(*range.start())..=*range.end() {
-            calls.add(ExprId(e));
-        }
-        next = range.end() + 1;
+    for e in trees {
+        calls.add(e);
     }
-    calls.out
+    calls.finish(&[])
 }
 
 /// The calls of expressions of an arena.
+///
+/// Each expression is looked at on its own, by what typing says of it: a call
+/// with its subprogram, no call, or not known. An expression typing says
+/// nothing of is a part of another, a name that stands for no value, or a
+/// call that must not be passed over. So one that names a subprogram waits
+/// for the call it is the name in, or for the declaration that takes a
+/// subprogram, and is a call where there is none.
 struct Calls<'n> {
     db: &'n dyn Db,
     exprs: &'n [Expr],
@@ -318,11 +370,16 @@ struct Calls<'n> {
     arena: Arena,
     facts: &'n Inferred,
     res: &'n FastMap<ExprId, Res>,
-    seen: FastSet<BodyId>,
+    /// The functions called by the prefixes of indexed names.
+    indexed: Option<FastMap<ExprId, &'n Overload>>,
+    /// The names of subprograms that are no call yet.
+    waiting: FastSet<ExprId>,
+    found: Vec<(ExprId, Callee)>,
     out: Reads,
 }
 
 /// What a call adds to the set besides its actuals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Callee {
     /// Nothing.
     None,
@@ -340,63 +397,205 @@ impl<'n> Calls<'n> {
             arena: an.arena,
             facts: &an.facts,
             res: &an.res,
-            seen: FastSet::default(),
+            indexed: None,
+            waiting: FastSet::default(),
+            found: Vec::new(),
             out: Reads::default(),
         }
     }
 
-    /// Add what the expression `e` calls, if it is a call.
+    /// Add what the expression `e` itself calls, whose operands were added
+    /// before it.
     fn add(&mut self, e: ExprId) {
         let x = &self.exprs[e.0 as usize];
-        match self.facts.facts.get(e.0 as usize) {
-            Some(Fact::Typed(t)) => {
-                if let Via::Overload(Overload::Decl(k)) = &t.via {
-                    self.push(e, self.callee(k));
-                }
-            }
-            Some(Fact::Deferred(_) | Fact::Error) => self.push(e, self.untyped(x, e)),
-            _ => {}
+        if let Expr::Attribute { prefix, .. } = x
+            && self.is_of_an_entity(e)
+        {
+            self.waiting.remove(prefix);
         }
-        // The conversion functions in the formal parts of the association
-        // elements (6.5.7.1), which typing gives no fact.
-        if let Expr::Apply { args, .. } = x {
-            for f in args.iter().filter_map(|a| a.formal) {
-                if let Expr::Apply { prefix, .. } = &self.exprs[f.0 as usize]
-                    && matches!(self.facts.facts.get(f.0 as usize), Some(Fact::None) | None)
-                {
-                    self.push(f, self.named(*prefix));
+        let callee = match self.facts.fact(e) {
+            Some(Fact::Typed(t)) => match &t.via {
+                Via::Overload(o) => Some(self.overload(o)),
+                Via::Index => self.indexed_call(e),
+                Via::Value
+                | Via::Slice
+                | Via::Conversion
+                | Via::Qualified
+                | Via::Element(_)
+                | Via::Dereference
+                | Via::Attribute(_)
+                | Via::Range
+                | Via::Subaggregate => None,
+            },
+            Some(Fact::Deferred(_) | Fact::Error) => Some(self.untyped(x, e)),
+            Some(Fact::None) | None => {
+                if matches!(x, Expr::Unary { .. } | Expr::Binary { .. }) {
+                    self.push(e, Callee::Unknown);
+                } else if self.named(e) != Callee::None {
+                    self.waiting.insert(e);
                 }
+                return;
             }
+        };
+        if let Some(callee) = callee {
+            // The name in the call is accounted for.
+            if let Expr::Apply { prefix, .. } = x {
+                self.waiting.remove(prefix);
+            }
+            self.push(e, callee);
         }
+    }
+
+    /// Whether the prefix of the attribute name `e` can name a subprogram
+    /// itself, rather than a value: it can for a user-defined attribute and
+    /// for those that give the name or place of an entity (LRM 6.7, 16.2.5).
+    fn is_of_an_entity(&self, e: ExprId) -> bool {
+        match (self.res.get(&e), &self.exprs[e.0 as usize]) {
+            (Some(Res::PredefinedAttribute), Expr::Attribute { designator, .. }) => {
+                let name = designator.as_ref().map(|d| d.as_str());
+                matches!(name, Some("simple_name" | "instance_name" | "path_name"))
+            }
+            _ => true,
+        }
+    }
+
+    fn overload(&self, o: &Overload) -> Callee {
+        match o {
+            Overload::Decl(k) => self.callee(k),
+            // A predefined operation refers to no signal.
+            Overload::Implicit(..) => Callee::None,
+        }
+    }
+
+    /// What the prefix of the indexed name `e` calls, if it is a call without
+    /// arguments.
+    fn indexed_call(&mut self, e: ExprId) -> Option<Callee> {
+        let list = &self.facts.indexed_calls;
+        if list.is_empty() {
+            return None;
+        }
+        let new = || list.iter().map(|(e, o)| (*e, o)).collect();
+        let o = *self.indexed.get_or_insert_with(new).get(&e)?;
+        Some(self.overload(o))
+    }
+
+    /// Add what the condition operator that converts the condition `e` calls
+    /// (LRM 9.2.9). Typing has no `operator` for a condition of type BOOLEAN,
+    /// nor for one it leaves open.
+    fn condition(&mut self, e: ExprId, operator: Option<&Overload>) {
+        let callee = match (operator, self.facts.fact(e)) {
+            (Some(o), Some(Fact::Typed(_))) => self.overload(o),
+            (_, Some(Fact::Typed(t))) if self.is_boolean(&t.ty) => Callee::None,
+            _ => Callee::Unknown,
+        };
+        self.push(e, callee);
+    }
+
+    fn is_boolean(&self, t: &Ty) -> bool {
+        let lang = ty::lang_items_query(self.db, self.project);
+        matches!(t, Ty::Decl(k) if lang.of(k) == Some(Lang::Boolean))
     }
 
     fn push(&mut self, e: ExprId, callee: Callee) {
-        match callee {
-            Callee::None => {}
-            Callee::Body(b) => {
-                if self.seen.insert(b) {
-                    self.out.calls.push(b);
-                }
-            }
-            Callee::Unknown => {
-                self.out.unknown.get_or_insert(Lsp {
-                    arena: self.arena,
-                    expr: e,
-                });
-            }
+        if callee != Callee::None {
+            self.found.push((e, callee));
         }
     }
 
-    /// What the expression `x`, which has no type, can call: what name
-    /// resolution found, where that is one declaration.
+    /// The calls, in the order of the text. `data` is of the declarations of
+    /// the arena.
+    fn finish(mut self, data: &[DeclData]) -> Reads {
+        if !self.waiting.is_empty() {
+            for d in data {
+                subprograms_of(d, |e| {
+                    self.waiting.remove(&e);
+                });
+            }
+            for e in std::mem::take(&mut self.waiting) {
+                let callee = self.named(e);
+                self.push(e, callee);
+            }
+        }
+        self.found.sort_by_key(|f| f.0);
+        let mut seen: FastSet<BodyId> = self.out.calls.iter().copied().collect();
+        for (e, callee) in self.found {
+            match callee {
+                Callee::None => {}
+                Callee::Body(b) => {
+                    if seen.insert(b) {
+                        self.out.calls.push(b);
+                    }
+                }
+                Callee::Unknown => {
+                    self.out.unknown.get_or_insert(Lsp {
+                        arena: self.arena,
+                        expr: e,
+                    });
+                }
+            }
+        }
+        self.out
+    }
+
+    /// What the expression `x`, which typing leaves open, can call itself:
+    /// what name resolution found, where that is one declaration. Its
+    /// operands have facts of their own.
     fn untyped(&self, x: &Expr, e: ExprId) -> Callee {
-        let name = match x {
-            Expr::Unary { .. } | Expr::Binary { .. } => return Callee::Unknown,
-            Expr::Apply { prefix, .. } => *prefix,
-            Expr::Name(_) | Expr::Selected { .. } => e,
-            _ => return Callee::None,
-        };
-        self.named(name)
+        match x {
+            Expr::Unary { .. } | Expr::Binary { .. } => Callee::Unknown,
+            Expr::Apply { prefix, .. } => match &self.exprs[prefix.0 as usize] {
+                Expr::Name(_) | Expr::Selected { all: false, .. } => self.left_open(*prefix),
+                _ => Callee::None,
+            },
+            Expr::Name(_) | Expr::Selected { all: false, .. } => self.left_open(e),
+            // The parser reports what is missing.
+            Expr::Missing
+            | Expr::Literal(_)
+            | Expr::Physical { .. }
+            | Expr::Selected { .. }
+            | Expr::Attribute { .. }
+            | Expr::External { .. }
+            | Expr::Qualified { .. }
+            | Expr::Allocator(_)
+            | Expr::Aggregate(_)
+            | Expr::Paren(_)
+            | Expr::Range { .. }
+            | Expr::Subtype(_) => Callee::None,
+        }
+    }
+
+    /// [`Self::named`] for a name that typing leaves open: not known where
+    /// name resolution does not tell what it names either.
+    fn left_open(&self, name: ExprId) -> Callee {
+        match self.res.get(&name) {
+            Some(Res::Deferred(_) | Res::Unresolved) | None => {
+                if self.is_part_of_an_object(name) {
+                    Callee::None
+                } else {
+                    Callee::Unknown
+                }
+            }
+            Some(_) => self.named(name),
+        }
+    }
+
+    /// Whether the selected name `e` is an element of an object: the root of
+    /// it is an object that has no methods.
+    fn is_part_of_an_object(&self, mut e: ExprId) -> bool {
+        loop {
+            match (&self.exprs[e.0 as usize], self.res.get(&e)) {
+                (_, Some(Res::Def(Def::Decl(k)))) => {
+                    let t = ty::decl_type(self.db, self.project, k);
+                    return matches!(decl_denotes(self.db, self.project, k), Denotes::Object(_))
+                        && t.subtype()
+                            .and_then(|s| ty::type_def(self.db, self.project, &s.base))
+                            .is_some_and(|d| d.class() != Class::Protected);
+                }
+                (Expr::Selected { prefix, .. } | Expr::Apply { prefix, .. }, _)
+                | (Expr::Paren(prefix), _) => e = *prefix,
+                _ => return false,
+            }
+        }
     }
 
     /// What a call can add that has the name `name`, which can be that of
@@ -415,11 +614,11 @@ impl<'n> Calls<'n> {
         };
         match self.res.get(&name) {
             Some(Res::Def(d)) => one(d),
-            Some(Res::PredefinedAttribute | Res::Formal(_)) => Callee::None,
-            Some(Res::Overloaded(list)) if list.iter().all(|d| matches!(one(d), Callee::None)) => {
-                Callee::None
+            Some(Res::Overloaded(list)) if list.iter().any(|d| one(d) != Callee::None) => {
+                Callee::Unknown
             }
-            _ => Callee::Unknown,
+            // The formals and the names of elements are no calls.
+            _ => Callee::None,
         }
     }
 
@@ -456,6 +655,36 @@ impl<'n> Calls<'n> {
         match crate::ir::subprogram_body_query(db, project, k) {
             Some(b) => Callee::Body(b),
             None => Callee::Unknown,
+        }
+    }
+}
+
+/// Call `f` for each expression of a declaration that can name a subprogram
+/// without a call of it: the target of an alias, what an instance is of, a
+/// default and an actual of a generic subprogram, and a member of a group.
+fn subprograms_of(data: &DeclData, mut f: impl FnMut(ExprId)) {
+    let mut generic_map = &None;
+    match data {
+        DeclData::Alias { target, .. } => f(*target),
+        DeclData::Subprogram {
+            uninstantiated,
+            generic_map: map,
+            ..
+        }
+        | DeclData::Package {
+            uninstantiated,
+            generic_map: map,
+        } => {
+            uninstantiated.iter().copied().for_each(&mut f);
+            generic_map = map;
+        }
+        DeclData::InterfaceSubprogram { default, .. } => default.iter().copied().for_each(&mut f),
+        DeclData::Group { constituents, .. } => constituents.iter().copied().for_each(&mut f),
+        _ => {}
+    }
+    for a in generic_map.iter().flatten() {
+        if let Actual::Expr(x) | Actual::Inertial(x) = a.actual {
+            f(x);
         }
     }
 }

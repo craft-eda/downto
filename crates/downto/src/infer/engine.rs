@@ -742,6 +742,58 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Type the names of objects, and of parts of them, in the tree `e`, which
+    /// is deferred for the formals of a call: such a name has one type,
+    /// whatever its context. An error in one is left to the call.
+    fn objects_of(&mut self, e: ExprId) {
+        let mut stack = vec![e];
+        while let Some(x) = stack.pop() {
+            // The actuals in the prefixes of the name are taken with it.
+            let mut inner = Vec::new();
+            let mut root = x;
+            let object = loop {
+                let prefix = match self.src.expr(root) {
+                    Expr::Name(_) => {
+                        break matches!(&*self.meaning(root), Meaning::Object(_));
+                    }
+                    Expr::Selected { prefix, .. } => *prefix,
+                    Expr::Apply { prefix, args } => {
+                        let actuals = args.iter().rev().filter_map(|a| match a.actual {
+                            Actual::Expr(x) | Actual::Inertial(x) => Some(x),
+                            _ => None,
+                        });
+                        inner.extend(actuals);
+                        *prefix
+                    }
+                    Expr::Range { left, right, .. } => {
+                        inner.extend([*right, *left]);
+                        break false;
+                    }
+                    Expr::Subtype(_) | Expr::Missing => break false,
+                    other => {
+                        children(other, &mut inner);
+                        break false;
+                    }
+                };
+                if matches!(&*self.meaning(root), Meaning::Object(_)) {
+                    break true;
+                }
+                root = prefix;
+            };
+            if !object || self.opaque(x).is_some() {
+                stack.append(&mut inner);
+                continue;
+            }
+            let issues = self.out.issues.len();
+            self.check(x, &Want::Unknown);
+            if self.out.issues.len() > issues {
+                self.out.issues.truncate(issues);
+                self.forget(x);
+                self.defer_tree(x, Deferral::Formal);
+            }
+        }
+    }
+
     /// Report a type mismatch at `e`, unless the set is unknown.
     pub(super) fn mismatch(&mut self, e: ExprId, s: &Set, want: &Want) {
         let Want::Ty(t) = want else {
@@ -1704,6 +1756,9 @@ impl<'a> Engine<'a> {
         if let Some(d) = why {
             for &r in roots {
                 self.defer_tree(r, d);
+                if d == Deferral::Formal {
+                    self.objects_of(r);
+                }
             }
             return None;
         }
@@ -2909,7 +2964,7 @@ impl<'a> Engine<'a> {
                 element,
             } => {
                 self.indices(args, indices);
-                let _ = callee;
+                self.out.indexed_calls.push((e, callee.ov.clone()));
                 self.typed(e, element.clone(), want, Via::Index)
             }
             Interp::Index { .. } | Interp::Slice { .. } => {
@@ -3110,6 +3165,9 @@ impl<'a> Engine<'a> {
     pub(super) fn procedure_call(&mut self, e: ExprId) {
         if self.ctx == 0 {
             self.complete(&[e], |s| s.procedure_call(e));
+            if self.out.facts[e.0 as usize] == Fact::Deferred(Deferral::Formal) {
+                self.objects_of(e);
+            }
             return;
         }
         let (prefix, args) = match self.expr(e) {

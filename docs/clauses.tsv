@@ -102,7 +102,7 @@
 10.14	covered	-	lit/hir/body_return_and_null.vhd lit/tree/seq_null_and_labels.vhd	-
 11.1	covered	-	lit/bind/scope_diag_duplicate_statement_label.vhd lit/bind/scope_diag_block_label_clashes_with_signal.vhd	-
 11.2	covered	-	lit/elab/block_header.vhd lit/elab/diag_block_header.vhd lit/types/concurrent/diag_guard_source.vhd	-
-11.3	partial	#253 #377	lit/types/statements/diag_sensitivity_not_signal.vhd lit/elab/sensitivity_of_subprogram_signal_parameters.vhd lit/elab/sensitivity_of_called_subprograms.vhd	a process with all that calls a subprogram of another design unit which reads a signal is unreported
+11.3	partial	#253 #377	lit/types/statements/diag_sensitivity_not_signal.vhd lit/elab/sensitivity_of_subprogram_signal_parameters.vhd lit/elab/sensitivity_of_called_subprograms.vhd lit/elab/sensitivity_of_calls_by_form.vhd lit/elab/sensitivity_of_calls_in_parameters.vhd lit/elab/sensitivity_of_calls_with_formal_parts.vhd	a process with all that calls a subprogram of another design unit which reads a signal is unreported
 11.4	covered	-	lit/hir/body_concurrent_assertions_and_calls.vhd lit/types/concurrent/diag_passive.vhd	-
 11.5	partial	#251	lit/tree/conc_assertion.vhd lit/tree/conc_vhdl_assert_not_psl.vhd lit/tree/conc_psl_assert_directive.vhd	PSL directives are rejected although legal
 11.6	covered	-	lit/types/concurrent/diag_guard.vhd lit/types/concurrent/diag_guarded_target.vhd lit/types/concurrent/diag_concurrent_null.vhd lit/eval/diag_selected_choices.vhd	-
