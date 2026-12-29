@@ -1,7 +1,7 @@
 -- What later versions of the stage lower in a process is refused with `unknown`:
--- calls, drivers that are 'Z' in part, and some forms of targets and variables (WS-7
--- to WS-10, WS-12). A process with an edge, a loop, a case statement or a wait
--- statement at its end is lowered.
+-- a subprogram that drives a signal and is not called, drivers that are 'Z' in part,
+-- and some forms of targets and variables (WS-5, WS-7 to WS-10, WS-12). A process with
+-- an edge, a loop, a case statement, a call or a wait statement at its end is lowered.
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
 -- CHECK-NEXT: downto-design 5
@@ -31,36 +31,36 @@
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 6
 -- CHECK-NEXT: item 6: assign s(4) : type 3, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: case i, 0: a, others: b
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a procedure call is not lowered by this version of the stage
--- CHECK-NEXT: without item: s(5)
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a call of a function with a body is not lowered by this version of the stage
--- CHECK-NEXT: without item: s(6)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 7
--- CHECK-NEXT: item 7: assign s(7) : type 3, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 7: assign s(5) : type 3, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: a
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 8
+-- CHECK-NEXT: item 8: assign s(6) : type 3, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: ieee.std_logic_1164."not"[ieee.std_logic_1164.std_ulogic return ieee.std_logic_1164.std_ulogic](a)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 9
+-- CHECK-NEXT: item 9: assign s(7) : type 3, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: a
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a driver that is 'Z' in part is not lowered by this version of the stage
 -- CHECK-NEXT: without item: s(8)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a driver that is 'Z' in part is not lowered by this version of the stage
 -- CHECK-NEXT: without item: s(9)
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process that declares a subprogram with an assignment to a signal or a call of a procedure is not lowered by this version of the stage
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage
 -- CHECK-NEXT: without item: s(11)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a target of this form is not lowered by this version of the stage
 -- CHECK-NEXT: without item: t
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: an index of an alias that is not static is not lowered by this version of the stage
 -- CHECK-NEXT: without item: u
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 8, 9
--- CHECK-NEXT: item 8: latch state 0 : type 7, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 10, 11
+-- CHECK-NEXT: item 10: latch state 0 : type 7, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: enable: true
 -- CHECK-NEXT: data: hold with (0, 0) => a with (0, 1) => a with (1, 0) => b with (1, 1) => b
 -- CHECK-NEXT: initial: (0, 0, 0, 0) (0 to 1) (0 to 1), default
--- CHECK-NEXT: item 9: assign m : type 7, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 11: assign m : type 7, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: state 0 with (0, 0) => a with (0, 1) => a with (1, 0) => b with (1, 1) => b
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(5) has no item: a procedure call is not lowered by this version of the stage (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(6) has no item: a call of a function with a body is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(8) has no item: a driver that is 'Z' in part is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(9) has no item: a driver that is 'Z' in part is not lowered by this version of the stage (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(11) has no item: a process that declares a subprogram with an assignment to a signal or a call of a procedure is not lowered by this version of the stage (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(11) has no item: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of t has no item: a target of this form is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of u has no item: an index of an alias that is not static is not lowered by this version of the stage (in work.top(rtl))
 -- FILE: t.vhd

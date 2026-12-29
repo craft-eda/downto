@@ -3,8 +3,8 @@
 use super::model::Driven;
 use crate::base::FastMap;
 use crate::design::{
-    Bounds, Direction, Expr, ExprId, ExprKind, Index, IndexRange, Known, Range, Selector, Type,
-    TypeId, TypeKind, Unit, UnknownId, Value,
+    Bounds, Direction, Expr, ExprId, ExprKind, Index, IndexRange, Known, ObjectId, Range, Selector,
+    Type, TypeId, TypeKind, Unit, UnknownId, Value,
 };
 use std::fmt::Write as _;
 
@@ -267,6 +267,7 @@ pub(super) enum End {
 }
 
 /// The name of an object or of a part of it.
+#[derive(Clone)]
 pub(super) struct Name {
     pub of: Driven,
     /// The longest static prefix (LRM 8.1) as a part of the object, one
@@ -311,6 +312,12 @@ pub(super) trait Exprs {
 
     /// The range that a dynamic one has where its bounds are known.
     fn range(&self, _: &crate::design::DynamicRange) -> Option<Range> {
+        None
+    }
+
+    /// The signal that a parameter of a call is associated with, seen as the
+    /// parameter.
+    fn actual(&self, _: ObjectId) -> Option<&Name> {
         None
     }
 }
@@ -393,6 +400,13 @@ pub(super) fn name_in(
         }
     };
     let mut view = own;
+    if let Driven::Object(o) = of
+        && let Some(a) = exprs.actual(o)
+        && let Some(shape) = a.shape
+    {
+        n = a.clone();
+        (own, view) = (shape, a.view);
+    }
     for &link in chain.iter().rev() {
         let ended = n.end.is_some();
         if ended {
