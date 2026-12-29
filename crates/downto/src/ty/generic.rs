@@ -24,7 +24,7 @@
 //! result types only. Which subprogram an actual or an `is <>` default
 //! denotes, and every check of a generic map, is expression typing's.
 use super::arena::Typer;
-use super::hiding::Entry;
+use super::hiding::{Entries, Entry};
 use super::model::*;
 use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project};
@@ -473,28 +473,27 @@ fn visible(t: &mut Typer<'_>, site: &Container, name: ExprId, defs: Vec<Def>) ->
         region,
     };
     // Their types come from this typer, which may be typing them.
-    let entries: Vec<Entry> = crate::resolve::candidates_at(t.db(), t.project(), scope, pos, &n)
-        .into_iter()
-        .filter_map(|c| match c.def {
-            Def::Decl(k) => Some((t.type_of(&k), k, c.visibility)),
+    let mut entries = Entries::default();
+    for c in crate::resolve::candidates_at(t.db(), t.project(), scope, pos, &n) {
+        let Def::Decl(k) = c.def else { continue };
+        let signature = match t.type_of(&k) {
+            DeclTy::Subprogram(p) | DeclTy::Alias(AliasTy::Subprogram { profile: p, .. }) => {
+                Some(p.signature())
+            }
+            DeclTy::Literal(t) => Some(Signature {
+                params: Vec::new(),
+                result: Some(t),
+            }),
             _ => None,
-        })
-        .map(|(ty, k, visibility)| Entry {
-            signature: match ty {
-                DeclTy::Subprogram(p) | DeclTy::Alias(AliasTy::Subprogram { profile: p, .. }) => {
-                    Some(p.signature())
-                }
-                DeclTy::Literal(t) => Some(Signature {
-                    params: Vec::new(),
-                    result: Some(t),
-                }),
-                _ => None,
-            },
+        };
+        entries.push(Entry {
             overload: Overload::Decl(k),
-            visibility,
+            signature,
+            visibility: c.visibility,
             explicit: true,
-        })
-        .collect();
+        });
+    }
+    let entries = entries.list;
     let hiders = super::hiding::hiders(&entries);
     let hidden: FastSet<&DeclKey> = (entries.iter().zip(&hiders))
         .filter_map(|(e, by)| match &e.overload {
