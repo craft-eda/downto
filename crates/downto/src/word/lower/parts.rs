@@ -117,6 +117,17 @@ impl Part {
         out
     }
 
+    /// Leave the first `count` steps to an element, with their levels.
+    pub fn leave(&mut self, count: usize) {
+        let of = |s: &Selector| match s {
+            Selector::Index(list) => list.len(),
+            _ => 1,
+        };
+        let levels = self.part.iter().take(count).map(of).sum();
+        self.part.truncate(count);
+        self.levels.truncate(levels);
+    }
+
     fn pop(&mut self) {
         self.part.pop();
         self.levels.pop();

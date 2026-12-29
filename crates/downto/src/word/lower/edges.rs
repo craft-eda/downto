@@ -7,8 +7,10 @@
 //! until a later run has it.
 use super::process::Run;
 use super::{Faults, Lower, Waits};
+use crate::base::FastMap;
 use crate::design::{
-    self, BaseType, BinaryOp, Callee, ExprId, Operation, Segment, Selector, SpanId, UnaryOp, Value,
+    self, BaseType, BinaryOp, Callee, ExprId, ObjectId, Operation, Segment, Selector, SpanId,
+    UnaryOp, Value,
 };
 use crate::word::activity::is_edge;
 use crate::word::model::{Driven, EdgeDirection, ExprKind, Reason};
@@ -28,6 +30,8 @@ pub(super) struct Found {
     to: Set,
     pub direction: EdgeDirection,
     pub span: SpanId,
+    /// The signal GUARD whose condition has it, if not one of the process.
+    pub guard: Option<ObjectId>,
 }
 
 impl Found {
@@ -51,9 +55,17 @@ pub(super) struct Edges {
     pub alone: Option<Clock>,
     /// Whether there is one more than `now` has bits.
     pub is_over: bool,
+    /// The signals GUARD whose conditions are evaluated, the outermost first.
+    guards: Vec<ObjectId>,
 }
 
 impl Edges {
+    /// The signal that every evaluation has an event on. The condition of a
+    /// guard is not evaluated for the process.
+    fn alone(&self) -> Option<&Clock> {
+        self.alone.as_ref().filter(|_| self.guards.is_empty())
+    }
+
     /// For each clock the sets of its edges that one event on it, or none,
     /// can make occur.
     pub fn events(&self) -> Vec<Vec<u64>> {
@@ -90,6 +102,8 @@ enum Task {
     /// Join as many operands of `and` or `or` as given.
     Join(BinaryOp, usize, ExprId),
     Not(ExprId),
+    /// The condition of a guard is evaluated.
+    Leave,
 }
 
 /// The values of a type of a clock that stand for the two logic levels, and
@@ -115,7 +129,7 @@ pub(super) const MISUSED: &str =
     "an edge of a signal is used in another way than as a condition of a register";
 
 /// Which expressions of a unit have an edge or an attribute for one in them.
-pub(super) fn with_edges(unit: &design::Unit) -> Vec<bool> {
+pub(super) fn with_edges(unit: &design::Unit, guards: &FastMap<ObjectId, ExprId>) -> Vec<bool> {
     let own = |k: &design::ExprKind| match k {
         design::ExprKind::Call(c) => {
             matches!(&c.callee, Callee::Operation(o) if is_edge(unit, o))
@@ -129,14 +143,24 @@ pub(super) fn with_edges(unit: &design::Unit) -> Vec<bool> {
     if !out.contains(&true) {
         return Vec::new();
     }
-    // Each stands after its operands.
+    // Each stands after its operands, and can name a guard with an edge.
     let mut below = Vec::new();
-    for (i, e) in unit.exprs.iter().enumerate() {
-        below.clear();
-        super::operands(&e.kind, &mut below);
-        out[i] = out[i] || below.iter().any(|b| out[b.index()]);
+    let mut known = 0;
+    loop {
+        for (i, e) in unit.exprs.iter().enumerate() {
+            below.clear();
+            super::operands(&e.kind, &mut below);
+            if let (false, design::ExprKind::Object(o)) = (guards.is_empty(), &e.kind) {
+                below.extend(guards.get(o));
+            }
+            out[i] = out[i] || below.iter().any(|b| out[b.index()]);
+        }
+        let count = guards.values().filter(|c| out[c.index()]).count();
+        if count == known {
+            return out;
+        }
+        known = count;
     }
-    out
 }
 
 impl<'a> Lower<'a> {
@@ -167,9 +191,19 @@ impl<'a> Lower<'a> {
         while let Some(task) = todo.pop() {
             let truth = match task {
                 Task::Enter(e) => {
-                    let alone = run.edges.alone.is_some();
+                    let alone = run.edges.alone().is_some();
                     if !alone && !self.has_edge(e) {
                         done.push(self.leaf_condition(run, e, faults));
+                        continue;
+                    }
+                    if self.has_edge(e)
+                        && let Some(c) = self.guard(e)
+                    {
+                        if self.enter_guard(run, e, faults) {
+                            todo.extend([Task::Leave, Task::Enter(c)]);
+                        } else {
+                            done.push(None);
+                        }
                         continue;
                     }
                     if let Some((op, list)) = self.chain(e) {
@@ -189,7 +223,7 @@ impl<'a> Lower<'a> {
                     if let Some(edge) = self.function(run, e, faults) {
                         edge.map(Truth::Known)
                     } else if let (true, Some((clock, to))) = (alone, self.level(e))
-                        && run.edges.alone.as_ref() == Some(&clock.0)
+                        && run.edges.alone() == Some(&clock.0)
                     {
                         let edge = self.edge(run, clock, None, to, self.place_of(e), faults);
                         edge.map(Truth::Known)
@@ -211,6 +245,10 @@ impl<'a> Lower<'a> {
                     } else {
                         self.leaf_condition(run, e, faults)
                     }
+                }
+                Task::Leave => {
+                    run.edges.guards.pop();
+                    continue;
                 }
                 Task::Join(op, count, e) => {
                     let parts = done.split_off(done.len() - count);
@@ -237,6 +275,25 @@ impl<'a> Lower<'a> {
         done.pop().flatten()
     }
 
+    /// Begin with the condition of the signal GUARD that `e` names, which has an
+    /// edge. False with a fault.
+    fn enter_guard(&self, run: &mut Run<'a>, e: ExprId, faults: &mut Faults<'_>) -> bool {
+        let span = self.place_of(e);
+        if !run.is_assignment {
+            // Another process can wait for less than what it reads.
+            let what = "a guard condition with an edge that a process reads";
+            super::later(faults, span, what);
+            return false;
+        }
+        if !self.step(run, 1, span, faults) {
+            return false;
+        }
+        if let design::ExprKind::Object(o) = self.unit.exprs[e.index()].kind {
+            run.edges.guards.push(o);
+        }
+        true
+    }
+
     fn place_of(&self, e: ExprId) -> SpanId {
         self.unit.exprs[e.index()].span
     }
@@ -249,6 +306,11 @@ impl<'a> Lower<'a> {
         faults: &mut Faults<'_>,
     ) -> Option<Truth> {
         let x = self.evaluate(run, e, faults)?;
+        if let (Some(g), false) = (run.edges.guards.first(), run.has_call) {
+            // An event on a signal of it matters only where GUARD changes, as
+            // the assignment waits for all else that it reads.
+            run.guards.insert(x, *g);
+        }
         Some(self.settled(run, Truth::Value(x)))
     }
 
@@ -316,11 +378,20 @@ impl<'a> Lower<'a> {
         faults: &mut Faults<'_>,
     ) -> Option<(Vec<bool>, Vec<ExprId>)> {
         let events: Vec<Option<ExprId>> = list.iter().map(|e| self.event(*e)).collect();
+        if !run.edges.guards.is_empty() {
+            let is_kept = |e: &&ExprId| self.event(**e).is_some() && self.negated(**e).is_none();
+            let kept = list.iter().find(is_kept);
+            let last = || list.iter().find(|e| self.last(**e).is_some());
+            if let Some(e) = kept.or_else(last) {
+                faults.add(Reason::Clock, self.place_of(*e), KEPT);
+                return None;
+            }
+        }
         let mut levels: Vec<_> = list.iter().map(|e| self.level(*e)).collect();
         let mut before: Vec<_> = list.iter().map(|e| self.last(*e)).collect();
         // An event on the only signal waited for has occurred.
         let mut clocks: Vec<(Clock, ExprId, SpanId)> = Vec::new();
-        if let Some(alone) = &run.edges.alone
+        if let Some(alone) = run.edges.alone()
             && let Some(((_, name), _)) = levels.iter().flatten().find(|l| l.0.0 == *alone)
         {
             clocks.push((alone.clone(), *name, self.place_of(*name)));
@@ -376,7 +447,17 @@ impl<'a> Lower<'a> {
         faults: &mut Faults<'_>,
     ) -> Option<bool> {
         let (clock, name) = clock;
+        let guard = run.edges.guards.first().copied();
         self.check(name, None, false, faults);
+        if run
+            .edges
+            .list
+            .iter()
+            .any(|e| e.guard.is_some() != guard.is_some())
+        {
+            faults.add(Reason::Clock, span, BOTH);
+            return None;
+        }
         let levels = self.levels(name)?;
         let direction = if to & !levels.high == 0 {
             EdgeDirection::Rising
@@ -421,6 +502,7 @@ impl<'a> Lower<'a> {
                     to,
                     direction,
                     span,
+                    guard,
                 });
                 run.edges.list.len() - 1
             }
@@ -445,6 +527,10 @@ impl<'a> Lower<'a> {
         };
         if !is_edge(self.unit, o) {
             return None;
+        }
+        if !run.edges.guards.is_empty() {
+            faults.add(Reason::Clock, x.span, KEPT);
+            return Some(None);
         }
         let rises = match o {
             Operation::Predefined(n) => n.as_str() == "rising_edge",
@@ -471,6 +557,10 @@ impl<'a> Lower<'a> {
     fn scalar(&self, e: ExprId) -> Option<Clock> {
         self.levels(e)?;
         let n = self.name(e)?;
+        // GUARD is replaced by its condition, which is no clock.
+        if matches!(n.of, Driven::Object(o) if self.guards.contains_key(&o)) {
+            return None;
+        }
         (n.end.is_none() && self.is_signal(n.of)).then_some((n.of, n.part))
     }
 
@@ -581,6 +671,13 @@ impl<'a> Lower<'a> {
 
 /// A clock with the expression that names it.
 type Named = (Clock, ExprId);
+
+const KEPT: &str = "the guard condition has an edge by an event, a last value or an edge function, \
+                    so that GUARD keeps the value of the edge until a signal of the condition is \
+                    next active (LRM 14.7.4, 16.2.4)";
+
+const BOTH: &str = "the assignment has an edge of its own, and its guard has one, after which GUARD can \
+                    stay TRUE, so that another edge of the guard does not run it (LRM 11.6, 14.7.4)";
 
 const NO_CLOCK: &str = "an edge is of something else than a scalar signal of type BIT, BOOLEAN or \
                         STD_ULOGIC with a static name";

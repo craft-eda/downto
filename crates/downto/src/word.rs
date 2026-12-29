@@ -12,7 +12,7 @@
 //! design does not have could hold. This version lowers concurrent signal
 //! assignments, and processes with one place to wait with the subprograms that
 //! they call: combinational ones, registers and latches, with the variables
-//! that they store.
+//! that they store, and drivers that a guard or `null` turns off.
 mod activity;
 mod expr;
 mod lower;

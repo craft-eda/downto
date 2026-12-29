@@ -151,7 +151,7 @@ impl<'a> Lower<'a> {
     }
 
     /// Refuse the driver `i`, which has the value `x` without an edge.
-    fn mixed(&self, run: &Run<'_>, i: usize, x: ExprId, faults: &mut Faults<'_>) {
+    pub(super) fn mixed(&self, run: &Run<'_>, i: usize, x: ExprId, faults: &mut Faults<'_>) {
         let message = format!(
             "{} depends outside an edge on a variable that an edge stores and on what is present, \
              so that it changes at the edge and between edges",
