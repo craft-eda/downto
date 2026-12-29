@@ -177,14 +177,16 @@ impl Build<'_> {
         let Some(shape) = self.shapes().get(s).cloned() else {
             return broken("a concurrent statement has no sensitivity");
         };
-        let Sens::Implicit { names, .. } = &shape.sensitivity else {
+        let Sens::Implicit { names, unknown, .. } = &shape.sensitivity else {
             return broken("an equivalent process has no inferred sensitivity");
         };
         let guard = match kind {
             Source::SignalAssign { guarded: true, .. } => Some(self.guard_of(region)?),
             _ => None,
         };
-        let names = self.sensitive(names, guard.as_ref(), span)?;
+        let mut names = self.sensitive(names, guard.as_ref(), span)?;
+        let why = "is the actual of a formal whose mode is not known here";
+        names.extend(self.more(unknown.as_ref(), why, span));
         let body = match kind {
             Source::SignalAssign { .. } => self.assignment(kind, s, guard, span)?,
             _ => self.concurrent(kind, span)?,
@@ -230,18 +232,8 @@ impl Build<'_> {
                     return broken("a process sensitive to all signals has no such set");
                 };
                 let mut names = self.sensitive(names, None, span)?;
-                if let Some(Lsp { arena, expr }) = unknown {
-                    let gap = Gap::Read {
-                        at: vec![(*arena, Loc::Expr(*expr))],
-                        around: None,
-                        stop: Stop::Failed,
-                        limit: Some("is read in a subprogram whose signals are not known here"),
-                    };
-                    let what = "what else the process is sensitive to".to_owned();
-                    let at = self.at_expr(*arena, *expr, span);
-                    let u = self.unknown(gap, what, at);
-                    names.push(self.expr(Known::Unknown(u), ExprKind::Unknown(u), at));
-                }
+                let why = "is read in a subprogram whose signals are not known here";
+                names.extend(self.more(unknown.as_ref(), why, span));
                 Sensitivity::Inferred(names)
             }
         };
@@ -250,6 +242,22 @@ impl Build<'_> {
         self.body = around;
         self.replay()?.leave_process(outer);
         Ok((sensitivity, locals, list))
+    }
+
+    /// The unknown for what a process is sensitive to besides the names that
+    /// are known, where it is for the reason `why` at `unknown`.
+    fn more(&mut self, unknown: Option<&Lsp>, why: &'static str, span: SpanId) -> Option<ExprId> {
+        let Lsp { arena, expr } = unknown?;
+        let gap = Gap::Read {
+            at: vec![(*arena, Loc::Expr(*expr))],
+            around: None,
+            stop: Stop::Failed,
+            limit: Some(why),
+        };
+        let what = "what else the process is sensitive to".to_owned();
+        let at = self.at_expr(*arena, *expr, span);
+        let u = self.unknown(gap, what, at);
+        Some(self.expr(Known::Unknown(u), ExprKind::Unknown(u), at))
     }
 
     pub(super) fn stmt(&mut self, kind: StmtKind, span: SpanId) -> StmtId {

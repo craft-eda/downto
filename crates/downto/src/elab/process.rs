@@ -58,8 +58,13 @@ pub enum Sens {
     },
     /// The sensitivity clause of the final wait statement of an equivalent
     /// process (11.4 to 11.6); `guard` when it holds the signal GUARD of a
-    /// guarded assignment.
-    Implicit { names: Vec<Lsp>, guard: bool },
+    /// guarded assignment. `unknown` is an actual with the name of a signal
+    /// whose formal is not known, where the clause depends on its mode.
+    Implicit {
+        names: Vec<Lsp>,
+        guard: bool,
+        unknown: Option<Lsp>,
+    },
 }
 
 /// The shape of one process or equivalent process.
@@ -71,6 +76,9 @@ pub struct Shape {
     pub sensitivity: Sens,
     /// The longest static prefixes of the signals the process drives.
     pub drivers: Vec<Lsp>,
+    /// The first actual with the name of a signal whose formal is not known,
+    /// so that the process can drive it too.
+    pub unknown_driver: Option<Lsp>,
     /// The body of a process statement, whose declarative part is
     /// elaborated with the process.
     pub body: Option<BodyId>,
@@ -162,6 +170,7 @@ pub fn process_shape_query(
             postponed: false,
             sensitivity: Sens::None,
             drivers: Vec::new(),
+            unknown_driver: None,
             body: None,
         });
     };
@@ -198,6 +207,7 @@ pub fn process_shape_query(
     let mut an = Analyser::new(db, project, Arena::Body(id));
     let own = body.stmts.iter();
     own.for_each(|st| an.drivers(&st.kind, &mut drivers));
+    let mut unknown_driver = an.unknown_driver.take();
     db.note_steps("process shape", body.stmts.len());
     for b in &bodies[1..] {
         let mut an = Analyser::new(db, project, Arena::Body(*b));
@@ -207,6 +217,7 @@ pub fn process_shape_query(
         for st in an.body.clone().stmts.iter() {
             an.drivers(&st.kind, &mut drivers);
         }
+        unknown_driver = unknown_driver.or(an.unknown_driver.take());
         db.note_steps("process shape", an.body.stmts.len());
     }
     let sensitivity = match &body.sensitivity {
@@ -239,6 +250,7 @@ pub fn process_shape_query(
         postponed: false,
         sensitivity,
         drivers: dedup(drivers),
+        unknown_driver,
         body: Some(id),
     })
 }
@@ -321,6 +333,8 @@ pub(super) struct Analyser<'a> {
     /// formal that is not known, so that the rule of 11.3 for a call does not
     /// tell whether it adds the signal.
     pub(super) unknown: Option<Lsp>,
+    /// Such an actual for the drivers of a call (4.2.2.3).
+    unknown_driver: Option<Lsp>,
 }
 
 /// What an expression applied to others is.
@@ -347,6 +361,7 @@ impl<'a> Analyser<'a> {
             classes: Classes::new(db, project, arena),
             skip_parameters: false,
             unknown: None,
+            unknown_driver: None,
         }
     }
 
@@ -1045,8 +1060,14 @@ impl<'a> Analyser<'a> {
 
     fn call_drivers(&mut self, e: ExprId, out: &mut Vec<Lsp>) {
         for (x, formal) in self.actuals_of(e) {
-            if matches!(formal, Some((Mode::Out | Mode::Inout, true))) {
-                self.target(x, out);
+            match formal {
+                Some((Mode::Out | Mode::Inout, true)) => self.target(x, out),
+                Some(_) => {}
+                None => {
+                    let mut found = Vec::new();
+                    self.target(x, &mut found);
+                    self.unknown_driver = self.unknown_driver.take().or(found.into_iter().next());
+                }
             }
         }
     }
@@ -1056,6 +1077,7 @@ impl<'a> Analyser<'a> {
         let mut drivers = Vec::new();
         let mut names = Vec::new();
         let mut guard = false;
+        let mut unknown = None;
         let word = match kind {
             StmtKind::SignalAssign {
                 target,
@@ -1082,15 +1104,22 @@ impl<'a> Analyser<'a> {
                 // (11.4).
                 let actuals = self.actuals(*e);
                 let mut any = Vec::new();
+                let mut open = Vec::new();
                 for (x, mode) in &actuals {
-                    if matches!(mode, Some(Mode::In | Mode::Inout) | None) {
-                        self.rule(*x, &mut any);
+                    match mode {
+                        Some(Mode::In | Mode::Inout) => self.rule(*x, &mut any),
+                        Some(Mode::Out | Mode::Buffer | Mode::Linkage) => {}
+                        None => self.rule(*x, &mut open),
                     }
                 }
                 if !any.is_empty() {
                     for (x, _) in &actuals {
                         self.rule(*x, &mut names);
                     }
+                } else {
+                    // One whose mode is not known leaves open whether there
+                    // is a clause.
+                    unknown = open.into_iter().next().map(|n| n.1);
                 }
                 "call"
             }
@@ -1103,8 +1132,10 @@ impl<'a> Analyser<'a> {
             sensitivity: Sens::Implicit {
                 names: dedup(names.into_iter().map(|n| n.1).collect()),
                 guard,
+                unknown,
             },
             drivers: dedup(drivers),
+            unknown_driver: self.unknown_driver.take(),
             body: None,
         }
     }

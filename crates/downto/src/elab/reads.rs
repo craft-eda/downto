@@ -6,7 +6,10 @@
 //! without the formal signal parameters of the subprogram and its parents. A
 //! call counts for the innermost process or subprogram around it, and one in
 //! the subtype or the default expression of a parameter for the subprogram that
-//! has the parameter. One query per subprogram body keeps what the body reads itself
+//! has the parameter, as does one in the header of a generic subprogram. A
+//! package instance is a package with the declarations of its uninstantiated
+//! package and its body (4.9), so the calls in these count where the instance
+//! is declared. One query per subprogram body keeps what the body reads itself
 //! and what it calls; the set of a process follows the calls from there, each
 //! body once.
 //!
@@ -19,17 +22,29 @@ use crate::base::FastMap;
 use crate::base::FastSet;
 use crate::db::{Db, Origin, Project, SourceFile};
 use crate::hir::{
-    self, Actual, BodyId, BodyKey, DeclData, DeclKind, Expr, ExprId, ItemTree, ListKind, Purity,
-    Scheme, StmtKind, SubprogramForm, Values, Waveforms,
+    self, Actual, BodyId, BodyKey, DeclData, DeclId, DeclKind, Expr, ExprId, ItemTree, ListKind,
+    Purity, Scheme, StmtKind, SubprogramForm, Values, Waveforms,
 };
 use crate::index::FileAstId;
 use crate::infer::{Denotes, Fact, Inferred, Via, decl_denotes};
-use crate::resolve::{Arena, DeclKey, Def, Res};
-use crate::ty::{self, AliasTy, Class, DeclTy, Lang, Overload, Ty};
+use crate::resolve::{Arena, Container, DeclKey, Def, Res};
+use crate::ty::{self, AliasTy, Class, DeclTy, Lang, Overload, Ty, Uninstantiated};
 
 /// A name in a sensitivity set, and the signal it names as a whole, if it is
 /// the name of one: one entry of the set does for all such names.
 pub(super) type Read = (Lsp, Option<DeclKey>);
+
+/// What the declarations of an uninstantiated package and its body call, for
+/// the process or the subprogram that declares an instance of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct PackageCalls {
+    /// The bodies called that can read a signal, in the order of the text.
+    pub calls: Vec<BodyId>,
+    /// The uninstantiated packages of the instances declared in it.
+    pub held: Vec<Container>,
+    /// Whether it calls something that is not known.
+    pub unknown: bool,
+}
 
 /// What a process or the body of a subprogram reads and calls itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -221,9 +236,12 @@ impl<'a> Aliases<'a> {
 pub(super) fn own_calls(an: &Analyser<'_>) -> Reads {
     // The subtypes and default expressions of the parameters of the
     // subprograms the body declares are of these.
-    let decls = an.body.locals.decls.iter().zip(&an.body.decl_data);
-    let decls = decls.filter(|(d, _)| is_parameter(&d.kind));
-    let skipped = parameter_trees(decls.map(|x| x.1), &an.body.exprs);
+    let decls = &an.body.decl_data;
+    let headers = header_decls(&an.body.locals);
+    let mut headers: Vec<_> = headers.into_iter().collect();
+    headers.sort_unstable();
+    let headers = headers.iter().map(|d| &decls[d.0 as usize]);
+    let skipped = parameter_trees(headers, &an.body.exprs);
     let mut calls = Calls::of(an);
     for e in (0..an.body.exprs.len() as u32).map(ExprId) {
         if !skipped.contains(&e) {
@@ -235,22 +253,148 @@ pub(super) fn own_calls(an: &Analyser<'_>) -> Reads {
     for st in &an.body.stmts {
         for_each_condition(&st.kind, |c| calls.condition(c, operators.get(&c).copied()));
     }
-    calls.finish(&an.body.decl_data)
+    for (i, d) in an.body.locals.decls.iter().enumerate() {
+        if d.kind == DeclKind::PackageInstance {
+            calls.instance(DeclId(i as u32), decls);
+        }
+    }
+    calls.finish(decls)
 }
 
-fn is_parameter(kind: &DeclKind) -> bool {
-    matches!(
-        kind,
-        DeclKind::InterfaceObject {
-            list: ListKind::Parameter,
-            ..
+/// The generics and parameters of the subprograms that `tree` declares.
+fn header_decls(tree: &ItemTree) -> FastSet<DeclId> {
+    let subprogram = |d: &DeclId| matches!(tree.decl(*d).kind, DeclKind::Subprogram { .. });
+    (0..tree.decls.len() as u32)
+        .map(DeclId)
+        .filter(subprogram)
+        .flat_map(|d| header(tree, d))
+        .collect()
+}
+
+/// The generics and parameters of the subprogram `d`.
+fn header(tree: &ItemTree, d: DeclId) -> Vec<DeclId> {
+    let mut list = tree.interface_decls(d, ListKind::Generic);
+    list.extend(tree.parameters(d));
+    list
+}
+
+/// What the uninstantiated package `package` calls.
+#[salsa::tracked(returns(ref))]
+pub fn package_calls_query(db: &dyn Db, project: Project, package: Container) -> PackageCalls {
+    db.note_execution("package_calls");
+    let of = Uninstantiated::Package(package.clone());
+    let Some(shape) = ty::shape(db, project, &package, &of) else {
+        return PackageCalls {
+            unknown: true,
+            ..PackageCalls::default()
+        };
+    };
+    let mut out = PackageCalls::default();
+    let mut met: FastSet<BodyId> = FastSet::default();
+    let body = shape.body.unwrap_or(shape.spec);
+    let arenas = std::iter::once(shape.spec).chain((body != shape.spec).then_some(body));
+    for arena in arenas {
+        with_declarations(db, arena, |tree, data, exprs| {
+            let (file, ast, key) = crate::infer::split(arena);
+            let table = crate::resolve::table_query(db, file, ast, key);
+            let headers = header_decls(tree);
+            let path = |i: usize| {
+                let (region, _) = table.at.get(i)?;
+                table.region_paths.get(region.0 as usize)
+            };
+            let inside: Vec<DeclId> = (0..data.len())
+                .filter(|&i| path(i).is_some_and(|p| shape.holds(arena, p)))
+                .map(|i| DeclId(i as u32))
+                .filter(|d| !headers.contains(d))
+                .collect();
+            let mut roots = Vec::new();
+            for d in &inside {
+                crate::resolve::decl_roots(&data[d.0 as usize], &mut roots);
+            }
+            let mut trees: Vec<ExprId> = hir::expr_trees(|e| exprs[e.0 as usize].clone(), roots)
+                .into_iter()
+                .collect();
+            trees.sort_unstable();
+            db.note_steps("process shape", data.len() + trees.len());
+            let found = calls_in(db, project, arena, exprs, trees, data, Reads::default());
+            out.unknown |= found.unknown.is_some();
+            out.calls
+                .extend(found.calls.into_iter().filter(|b| met.insert(*b)));
+            for d in inside {
+                if tree.decl(d).kind != DeclKind::PackageInstance {
+                    continue;
+                }
+                match table.key(d).and_then(|k| instantiated(db, project, k)) {
+                    Some(p) => out.held.push(p),
+                    None => out.unknown = true,
+                }
+            }
+        });
+    }
+    out
+}
+
+/// The uninstantiated package of the package instance `k`.
+fn instantiated(db: &dyn Db, project: Project, k: &DeclKey) -> Option<Container> {
+    match &ty::instance_types(db, project, Container::Decl(k.clone())).of {
+        Some(Uninstantiated::Package(Container::Decl(p))) => {
+            Some(Container::Decl(p.uninstantiated()))
         }
-    )
+        Some(Uninstantiated::Package(p)) => Some(p.clone()),
+        _ => None,
+    }
+}
+
+/// Call `f` with the declarations of `arena`, what they are written as and
+/// the expressions of these.
+fn with_declarations(db: &dyn Db, arena: Arena, f: impl FnOnce(&ItemTree, &[DeclData], &[Expr])) {
+    match arena {
+        Arena::Unit(u) => {
+            let exprs = hir::decl_exprs(db, u);
+            f(&hir::item_tree(db, u), &exprs.decls, &exprs.exprs);
+        }
+        Arena::Body(b) => {
+            let body = hir::body(db, b);
+            f(&body.locals, &body.decl_data, &body.exprs);
+        }
+    }
+}
+
+/// `out` with the calls of the expressions `trees` of the declarations of
+/// `arena`, which are in the order of the text.
+fn calls_in(
+    db: &dyn Db,
+    project: Project,
+    arena: Arena,
+    exprs: &[Expr],
+    trees: Vec<ExprId>,
+    data: &[DeclData],
+    out: Reads,
+) -> Reads {
+    if trees.is_empty() {
+        return out;
+    }
+    let mut calls = Calls {
+        db,
+        exprs,
+        project,
+        arena,
+        facts: &crate::infer::infer_arena(db, project, arena),
+        res: &crate::infer::resolution(db, project, arena),
+        indexed: None,
+        waiting: FastSet::default(),
+        found: Vec::new(),
+        out,
+    };
+    for e in trees {
+        calls.add(e);
+    }
+    calls.finish(data)
 }
 
 /// The expressions of the subtype indications and defaults of parameters,
-/// which each call of their subprogram elaborates (LRM 14.6), without those
-/// that are only the name of a type.
+/// which each call of their subprogram elaborates (LRM 14.6), and of the
+/// generics in its header, without those that are only the name of a type.
 fn parameter_trees<'d>(
     parameters: impl Iterator<Item = &'d DeclData>,
     exprs: &[Expr],
@@ -300,59 +444,21 @@ fn for_each_condition(kind: &StmtKind, mut f: impl FnMut(ExprId)) {
     }
 }
 
-/// Add the calls in the subtypes and defaults of the parameters of the
-/// subprogram whose body is `id` to `out`.
+/// Add the calls in the subtypes and defaults of the parameters and generics
+/// of the subprogram whose body is `id` to `out`.
 fn parameters(db: &dyn Db, project: Project, id: BodyId, out: Reads) -> Reads {
     let scope = hir::body_scope(db, id);
     let Some(d) = scope.decl else { return out };
-    let (unit, body);
-    let (arena, tree): (_, &ItemTree) = match scope.parent {
-        None => {
-            unit = hir::item_tree(db, id.unit());
-            (Arena::Unit(id.unit()), &unit)
-        }
-        Some(b) => {
-            body = hir::body(db, b);
-            (Arena::Body(b), &body.locals)
-        }
-    };
-    let parameters = tree.parameters(d);
-    if parameters.is_empty() {
-        return out;
-    }
-    let (exprs, body);
-    let (data, exprs) = match arena {
-        Arena::Unit(u) => {
-            exprs = hir::decl_exprs(db, u);
-            (&exprs.decls, &exprs.exprs[..])
-        }
-        Arena::Body(b) => {
-            body = hir::body(db, b);
-            (&body.decl_data, &body.exprs[..])
-        }
-    };
-    let list = parameters.iter().map(|p| &data[p.0 as usize]);
-    let mut trees: Vec<ExprId> = parameter_trees(list, exprs).into_iter().collect();
-    if trees.is_empty() {
-        return out;
-    }
-    trees.sort_unstable();
-    let mut calls = Calls {
-        db,
-        exprs,
-        project,
-        arena,
-        facts: &crate::infer::infer_arena(db, project, arena),
-        res: &crate::infer::resolution(db, project, arena),
-        indexed: None,
-        waiting: FastSet::default(),
-        found: Vec::new(),
-        out,
-    };
-    for e in trees {
-        calls.add(e);
-    }
-    calls.finish(&[])
+    let arena = scope.parent.map_or(Arena::Unit(id.unit()), Arena::Body);
+    let mut all = Reads::default();
+    with_declarations(db, arena, |tree, data, exprs| {
+        let list = header(tree, d);
+        let list = list.iter().map(|p| &data[p.0 as usize]);
+        let mut trees: Vec<ExprId> = parameter_trees(list, exprs).into_iter().collect();
+        trees.sort_unstable();
+        all = calls_in(db, project, arena, exprs, trees, &[], out);
+    });
+    all
 }
 
 /// The calls of expressions of an arena.
@@ -389,6 +495,45 @@ enum Callee {
 }
 
 impl<'n> Calls<'n> {
+    /// Add what the package instance `d` calls, whose declaration is one of
+    /// `data`, and the instances declared in its package, each package once.
+    fn instance(&mut self, d: DeclId, data: &[DeclData]) {
+        let DeclData::Package {
+            uninstantiated: Some(at),
+            ..
+        } = data[d.0 as usize]
+        else {
+            return;
+        };
+        let (db, project) = (self.db, self.project);
+        let (file, ast, key) = crate::infer::split(self.arena);
+        let table = crate::resolve::table_query(db, file, ast, key);
+        let Some(first) = table.key(d).and_then(|k| instantiated(db, project, k)) else {
+            self.push(at, Callee::Unknown);
+            return;
+        };
+        let mut seen: FastSet<Container> = FastSet::default();
+        let mut todo = vec![first];
+        while let Some(p) = todo.pop() {
+            let unit = match &p {
+                Container::Unit(u) => *u,
+                Container::Decl(k) => k.arena.unit(),
+            };
+            if matches!(unit.file.origin(db), Origin::Bundled(_)) || !seen.insert(p.clone()) {
+                continue;
+            }
+            let found = package_calls_query(db, project, p);
+            db.note_steps("sensitivity of calls", 1 + found.calls.len());
+            for b in &found.calls {
+                self.push(at, Callee::Body(*b));
+            }
+            if found.unknown {
+                self.push(at, Callee::Unknown);
+            }
+            todo.extend(found.held.iter().rev().cloned());
+        }
+    }
+
     fn of(an: &'n Analyser<'_>) -> Self {
         Self {
             db: an.db,

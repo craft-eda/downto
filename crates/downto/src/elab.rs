@@ -67,7 +67,7 @@ pub(crate) use header::converted_object;
 pub(crate) use header::{Slot, interface};
 pub(crate) use parts::{At, ByFormal, Piece};
 pub use process::{process_shape_query, shapes_query};
-pub use reads::{reached_query, reads_query};
+pub use reads::{package_calls_query, reached_query, reads_query};
 pub(crate) use typed::{
     BoundPort, Component, Cut, Node, Outer, Replay, SubActual, TypeActual, TypeScope, Typed,
     denoted,

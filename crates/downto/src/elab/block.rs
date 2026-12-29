@@ -199,6 +199,9 @@ pub struct Proc {
     /// The parts of signals of other instances it drives through external
     /// names, by path.
     pub remote: Vec<(Arc<str>, String)>,
+    /// Whether it can drive signals besides: a call has an actual with the
+    /// name of one whose formal is not known.
+    pub unknown_driver: bool,
 }
 
 /// The declarations and statements of one block.
@@ -1149,8 +1152,13 @@ fn process<'a>(
             v.extend(unknown.as_ref().map(|_| UNKNOWN.to_owned()));
             Some((true, v))
         }
-        Sens::Implicit { names, guard } => {
+        Sens::Implicit {
+            names,
+            guard,
+            unknown,
+        } => {
             let mut v: Vec<String> = names.iter().flat_map(|l| render(l, cev, cx)).collect();
+            v.extend(unknown.as_ref().map(|_| UNKNOWN.to_owned()));
             if *guard {
                 v.push("guard".to_owned());
             }
@@ -1183,6 +1191,7 @@ fn process<'a>(
         items,
         drives: merged,
         remote: remote_lines,
+        unknown_driver: shape.unknown_driver.is_some(),
     }
 }
 

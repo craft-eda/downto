@@ -955,6 +955,9 @@ impl<'a> Walk<'a> {
                         .push(format!("driver {region} {name} {ppath}{part}"));
                 }
             }
+            if p.unknown_driver {
+                out.push(Work::Line(depth + 1, format!("drives {UNKNOWN}")));
+            }
         }
     }
 
