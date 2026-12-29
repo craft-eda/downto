@@ -2,6 +2,7 @@
 //! source order, under the limits of the request.
 use super::block::{self, Block, ChildKind, Generic, Header, ItemKind, Region, elab_block_query};
 use super::header::{self, Actuals};
+use super::show::UNKNOWN;
 use super::typed::{Cut, Node};
 use super::{ElabIssue, ElabMetrics, ElabReport, ElabRequest, Line, code};
 use crate::base::{Diagnostic, FastSet, Name};
@@ -954,6 +955,9 @@ impl<'a> Walk<'a> {
                     self.facts
                         .push(format!("driver {region} {name} {ppath}{part}"));
                 }
+            }
+            if p.unknown_driver {
+                out.push(Work::Line(depth + 1, format!("drives {UNKNOWN}")));
             }
         }
     }

@@ -13,15 +13,16 @@
 -- CHECK-NEXT: type 10: loc = work.pj(body).outer[std.standard.integer return std.standard.integer].loc record (a : type 9)
 -- CHECK-NEXT: type 11: e = work.pj(body).outer[std.standard.integer return std.standard.integer].mid[std.standard.integer return std.standard.integer].l1.e enumeration (red, green) range red to green
 -- CHECK-NEXT: type 12: work.pj(body).outer[std.standard.integer return std.standard.integer].mid[std.standard.integer return std.standard.integer].l1.e enumeration (red, green) range red to green
--- CHECK-NEXT: unknown 0: a part of the value returned: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: a part of the value returned is an alias of a package instance, which is not followed (in work.top(rtl))
--- CHECK-NEXT: unknown 1: the value returned: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the value returned is an alias of a package instance, which is not followed (in work.top(rtl))
--- CHECK-NEXT: unknown 2: a part of the value returned: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: a part of the value returned is an alias of a package instance, which is not followed (in work.top(rtl))
--- CHECK-NEXT: unknown 3: the value returned: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the value returned is an alias of a package instance, which is not followed (in work.top(rtl))
+-- CHECK-NEXT: unknown 0: what else the process is sensitive to: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: what else the process is sensitive to is read in a subprogram whose signals are not known here (in work.top(rtl))
+-- CHECK-NEXT: unknown 1: a part of the value returned: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: a part of the value returned is an alias of a package instance, which is not followed (in work.top(rtl))
+-- CHECK-NEXT: unknown 2: the value returned: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the value returned is an alias of a package instance, which is not followed (in work.top(rtl))
+-- CHECK-NEXT: unknown 3: a part of the value returned: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: a part of the value returned is an alias of a package instance, which is not followed (in work.top(rtl))
+-- CHECK-NEXT: unknown 4: the value returned: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the value returned is an alias of a package instance, which is not followed (in work.top(rtl))
 -- CHECK-NEXT: port i : in type 0, unresolved at
 -- CHECK-NEXT: port o : out type 0, unresolved at
 -- CHECK-NEXT: global 0 work.pi.gs : type 0, unresolved = 1 at
 -- CHECK-NEXT: global 1 work.pj.gs : type 0, unresolved = 1 at
--- CHECK-NEXT: process in block 0: process on i at
+-- CHECK-NEXT: process in block 0: process on i, unknown 0 at
 -- CHECK-NEXT: o <= (subprogram 3(i) + subprogram 7(i)) : type 1
 -- CHECK-NEXT: subprogram 0: impure function work.pi(body).outer[std.standard.integer return std.standard.integer].mid[std.standard.integer return std.standard.integer].l1.inner.df[std.standard.integer, work.pi(body).outer[std.standard.integer return std.standard.integer].mid[std.standard.integer return std.standard.integer].lp.u, work.pi(body).outer[std.standard.integer return std.standard.integer].mid[std.standard.integer return std.standard.integer].lp.e return std.standard.integer] return type 0 in subprogram 2 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
@@ -30,12 +31,12 @@
 -- CHECK-NEXT: variable k : type 5 = x at
 -- CHECK-NEXT: variable cc : type 6 = c at
 -- CHECK-NEXT: if (cc = red) : type 8
--- CHECK-NEXT: return value unknown 1
+-- CHECK-NEXT: return value unknown 2
 -- CHECK-NEXT: return value ((((((a + 7) + 9) + global 0) + 3) + n) + m) : type 1
 -- CHECK-NEXT: subprogram 1: impure function work.pi(body).outer[std.standard.integer return std.standard.integer].mid[std.standard.integer return std.standard.integer].l1.lf[std.standard.integer, work.pi(body).outer[std.standard.integer return std.standard.integer].mid[std.standard.integer return std.standard.integer].lp.u return std.standard.integer] return type 0 in subprogram 2 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
 -- CHECK-NEXT: parameter x : constant in type 5 at
--- CHECK-NEXT: return value (subprogram 0(a, x, green) + unknown 0) : type 1
+-- CHECK-NEXT: return value (subprogram 0(a, x, green) + unknown 1) : type 1
 -- CHECK-NEXT: subprogram 2: impure function work.pi(body).outer[std.standard.integer return std.standard.integer].mid[std.standard.integer return std.standard.integer] return type 0 in subprogram 3 at
 -- CHECK-NEXT: parameter m : constant in type 0 at
 -- CHECK-NEXT: constant y of work.pi(body).outer[std.standard.integer return std.standard.integer].mid[std.standard.integer return std.standard.integer].l1 : type 0 = 7 at
@@ -53,12 +54,12 @@
 -- CHECK-NEXT: variable k : type 10 = x at
 -- CHECK-NEXT: variable cc : type 11 = c at
 -- CHECK-NEXT: if (cc = red) : type 8
--- CHECK-NEXT: return value unknown 3
+-- CHECK-NEXT: return value unknown 4
 -- CHECK-NEXT: return value ((((((a + 7) + 9) + global 1) + 8) + n) + m) : type 1
 -- CHECK-NEXT: subprogram 5: impure function work.pj(body).outer[std.standard.integer return std.standard.integer].mid[std.standard.integer return std.standard.integer].l1.lf[std.standard.integer, work.pj(body).outer[std.standard.integer return std.standard.integer].mid[std.standard.integer return std.standard.integer].lp.u return std.standard.integer] return type 0 in subprogram 6 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
 -- CHECK-NEXT: parameter x : constant in type 10 at
--- CHECK-NEXT: return value (subprogram 4(a, x, green) + unknown 2) : type 1
+-- CHECK-NEXT: return value (subprogram 4(a, x, green) + unknown 3) : type 1
 -- CHECK-NEXT: subprogram 6: impure function work.pj(body).outer[std.standard.integer return std.standard.integer].mid[std.standard.integer return std.standard.integer] return type 0 in subprogram 7 at
 -- CHECK-NEXT: parameter m : constant in type 0 at
 -- CHECK-NEXT: constant y of work.pj(body).outer[std.standard.integer return std.standard.integer].mid[std.standard.integer return std.standard.integer].l1 : type 0 = 7 at

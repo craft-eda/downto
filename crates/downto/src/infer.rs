@@ -60,10 +60,10 @@ pub(crate) use report::arenas;
 pub(crate) use report::report_with;
 pub use report::{ExprsReport, ExprsUnit, report, unit_diagnostics};
 pub(crate) use staticness::instance_static_query;
-pub(crate) use staticness::static_package;
 pub(crate) use staticness::{Classes, Static as StaticClass};
 #[cfg(test)]
 pub(crate) use staticness::{Static, arena_static};
+pub(crate) use staticness::{is_object_of_a_call, static_package};
 pub use staticness::{report as static_report, stat_cycles_query, stat_decl_query, stat_res_query};
 pub(crate) use stmt::{Denotes, ObjClass, Origin, decl_denotes, external as external_denotes};
 pub use stmt::{alias_query, alias_res_query};
@@ -371,7 +371,7 @@ pub(crate) fn parameter_type(
 
 /// What each name expression of an arena denotes, by the resolution narrowed
 /// by profile: candidates hidden at the place are gone already.
-fn resolution(db: &dyn Db, project: Project, arena: Arena) -> FastMap<ExprId, Res> {
+pub(crate) fn resolution(db: &dyn Db, project: Project, arena: Arena) -> FastMap<ExprId, Res> {
     let resolved = crate::ty::narrowed(db, project, arena);
     let mut res = FastMap::default();
     for u in &resolved.uses {

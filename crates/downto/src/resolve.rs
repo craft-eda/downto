@@ -52,7 +52,7 @@ pub use bodies::{
 };
 pub(crate) use bodies::{declared_generic, generic_pairs, spec_region, subprogram_body};
 pub(crate) use bound::{default_entity, generate_parameter};
-pub(crate) use cycles::{CHAIN, components, mutual};
+pub(crate) use cycles::{CHAIN, components, decl_roots, mutual};
 pub use cycles::{
     cycle_peers_query, depends_on_itself, named_packages_query, naming_cycles_query,
     site_depends_on_itself,
