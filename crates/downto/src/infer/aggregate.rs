@@ -720,7 +720,7 @@ impl Engine<'_> {
 
     /// Whether `e` is an aggregate, enclosed in any number of parentheses or
     /// none: the checks of the contexts of LRM 9.3.3.3 see through them.
-    fn is_aggregate(&self, e: ExprId) -> bool {
+    pub(super) fn is_aggregate(&self, e: ExprId) -> bool {
         matches!(self.expr(self.unparen(e)), Expr::Aggregate(_))
     }
 

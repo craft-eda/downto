@@ -175,7 +175,7 @@ impl Ev<'_> {
 
     /// The subtypes of the formals of the declaration `key`, evaluated
     /// where it is declared.
-    fn spec_formals(&mut self, key: &DeclKey) -> Option<Rc<[Sub]>> {
+    pub(crate) fn spec_formals(&mut self, key: &DeclKey) -> Option<Rc<[Sub]>> {
         if let Some(f) = self.run.intrinsics.formals.get(key) {
             return f.clone();
         }

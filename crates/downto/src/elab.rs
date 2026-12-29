@@ -51,6 +51,7 @@ mod drivers;
 mod external;
 mod generate;
 mod header;
+mod parts;
 pub(crate) mod process;
 mod show;
 
@@ -61,7 +62,9 @@ pub use external::{
     deferred_constants_query, external_packages_query, external_sites_query, package_bodies_query,
     unit_packages_query,
 };
+pub(crate) use header::converted_object;
 pub(crate) use header::{Slot, interface};
+pub(crate) use parts::{At, ByFormal, Piece};
 pub use process::{process_shape_query, shapes_query};
 pub(crate) use typed::{
     BoundPort, Component, Cut, Node, Outer, Replay, SubActual, TypeActual, TypeScope, Typed,
@@ -193,6 +196,10 @@ pub mod code {
     pub const LIBRARY_STALLED: &str = "DT0469";
     /// The elaboration takes more work than the limit.
     pub const WORK: &str = "DT0471";
+    /// The associations of a formal by its parts leave an element out,
+    /// associate one twice, or give the index ranges it leaves open
+    /// differently (LRM 6.5.7.1, 5.3.2.2 e).
+    pub const PARTS: &str = "DT0472";
 }
 
 /// How an architecture is chosen for an entity named without one, where

@@ -1,7 +1,7 @@
--- A port associated by its parts or through a conversion and an expression of
--- a binding indication are not lowered: each is unknown, with a warning at its
--- place. An expression of signals is given (DS-9, DS-12, LRM 6.5.7.1,
--- 7.3.2.3).
+-- A port associated by its parts has a connection for each, and one through a
+-- conversion gives it (DS-7, LRM 6.5.7.1). An expression of a binding
+-- indication is not lowered: it is unknown, with a warning at its place. An
+-- expression of signals is given (DS-9, DS-12, LRM 7.3.2.3).
 -- RUN: downto design --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK: unit 0: work.leaf(rtl)
@@ -17,19 +17,18 @@
 -- CHECK-NEXT: type 1: real = std.standard.real range -1.7976931348623157e308 to 1.7976931348623157e308
 -- CHECK-NEXT: type 2: integer = std.standard.integer range -2147483648 to 2147483647
 -- CHECK-NEXT: type 3: std.standard.bit enumeration ('0', '1') range '0' to '1'
--- CHECK-NEXT: unknown 0: the actual of port d of instance a: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the actual of port d of instance a is not lowered where the parts of the port or a conversion of it are associated (in work.top(rtl))
--- CHECK-NEXT: unknown 1: the actual of port q of instance a: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the actual of port q of instance a is not lowered where the parts of the port or a conversion of it are associated (in work.top(rtl))
--- CHECK-NEXT: unknown 2: the actual of port d of instance c: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the actual of port d of instance c is an expression of a binding indication, which is not lowered (in work.top(rtl))
+-- CHECK-NEXT: unknown 0: the actual of port d of instance c: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the actual of port d of instance c is an expression of a binding indication, which is not lowered (in work.top(rtl))
 -- CHECK-NEXT: signal x : type 0, unresolved at
 -- CHECK-NEXT: signal y : type 0, unresolved at
 -- CHECK-NEXT: signal r : type 1, unresolved at
 -- CHECK-NEXT: signal n : type 2, unresolved at
 -- CHECK-NEXT: instance a in block 0: unit 0 at
--- CHECK-NEXT: port 0 => unknown 0
+-- CHECK-NEXT: port 0(0) => x
+-- CHECK-NEXT: port 0(1) => y
 -- CHECK-NEXT: port 1 => (x and y) : type 3
--- CHECK-NEXT: port 2 => unknown 1
+-- CHECK-NEXT: type 1(port 2) => r
 -- CHECK-NEXT: instance c in block 0: unit 0 [component work.top(rtl).box] at
--- CHECK-NEXT: port 0 => unknown 2
+-- CHECK-NEXT: port 0 => unknown 0
 -- CHECK-NEXT: port 1 => x
 -- CHECK-NEXT: port 2 => n
 -- FILE: t.vhd

@@ -1,7 +1,7 @@
 //! The instances of a unit with their associations, and the expressions
 //! these are made of: names of objects and values (LRM 6.5.7, 7.3.3, 8).
 use super::block::{Formals, MAX_PACKAGES, default_value};
-use super::subprogram::UNINSTANTIATED;
+use super::subprogram::{Shaped, UNINSTANTIATED};
 use super::*;
 use crate::elab::{BoundPort, Child, ChildKind, Component, Slot};
 use crate::hir::{Actual as HirActual, Assoc, Expr as HirExpr, StmtKind};
@@ -13,6 +13,31 @@ pub(super) struct Named {
     pub expr: ExprId,
     /// The subtype of the object it denotes so far.
     pub ty: Known<TypeId>,
+}
+
+/// What stands for the value of a port while the conversion of it in a formal
+/// part is lowered, and what that conversion is found to be.
+pub(super) struct PortValue {
+    /// The formal designator.
+    pub at: (Arena, hir::ExprId),
+    pub named: Named,
+    /// The shape of the last call.
+    pub shaped: Option<Shaped>,
+    pub converted: Option<Converted>,
+}
+
+/// A conversion, by what it is made of again.
+pub(super) enum Converted {
+    /// A call of `callee`, which gave `made`.
+    Call {
+        callee: SubActual,
+        outside: bool,
+        made: Callee,
+        shaped: Option<Shaped>,
+    },
+    /// One to a subtype, with the index range of the operand where it takes
+    /// that.
+    Type(Sub, Subtype, Option<IndexRange>),
 }
 
 /// What has the generics and ports that the maps of a statement associate.
@@ -613,11 +638,12 @@ impl Build<'_> {
         }
         let slots = self.maps().associate(&of.ports, map);
         let mut out = Vec::with_capacity(slots.len());
+        let mut named = None;
         for (i, slot) in slots.into_iter().enumerate() {
             let what = actual_of(&of.ports[i].1, &of.holder);
-            let formal = (&of.ports[i].1, of.subs[i].1.as_ref().ok());
-            let actual = self.slot(slot, map, formal, &what)?;
-            out.push(connection(i, actual));
+            let sub = of.subs[i].1.as_ref().map_err(|e| *e);
+            let port = (i, &of.ports[i].1, sub);
+            self.slot(slot, (map, &mut named), port, (i, sub), &what, &mut out)?;
         }
         Ok(out)
     }
@@ -638,6 +664,7 @@ impl Build<'_> {
         }
         let slots = self.maps().associate(&locals, map);
         let mut out = Vec::with_capacity(of.ports.len());
+        let mut named = None;
         for (i, b) in c.bound.iter().enumerate() {
             let formal = &of.ports[i].1;
             let what = actual_of(formal, &of.holder);
@@ -663,8 +690,10 @@ impl Build<'_> {
                             self.open_local(c, j, local, span)?
                         }
                         (Some(slot), Some((_, local))) => {
-                            let formal = (local, c.ports[j].1.as_ref().ok());
-                            self.slot(*slot, map, formal, &what)?
+                            let port = (j, local, c.ports[j].1.as_ref().map_err(|e| *e));
+                            let to = (i, of.subs[i].1.as_ref().map_err(|e| *e));
+                            self.slot(*slot, (map, &mut named), port, to, &what, &mut out)?;
+                            continue;
                         }
                         _ => return broken(format!("{what} is no port of the component")),
                     }
@@ -708,30 +737,292 @@ impl Build<'_> {
         }))
     }
 
-    /// The actual a slot of an association gives the port `formal`.
+    /// The connections that a slot of an association with the port `formal` of
+    /// the map at `at` gives the port `to` of the design entity, the same one
+    /// or one bound to it as a whole.
     fn slot(
         &mut self,
         slot: Slot,
-        map: Option<&[Assoc]>,
-        (formal, sub): (&DeclKey, Option<&Sub>),
+        (map, named): (Option<&[Assoc]>, &mut Option<elab::ByFormal>),
+        (at, formal, sub): (usize, &DeclKey, Result<&Sub, Stop>),
+        (to, bound): (usize, Result<&Sub, Stop>),
         what: &str,
-    ) -> R<Option<ExprId>> {
-        Ok(match slot {
+        out: &mut Vec<Connection>,
+    ) -> R<()> {
+        let actual = match slot {
             Slot::Open => None,
-            Slot::Whole(x) | Slot::Inertial(x) => Some(self.actual(x, Some(formal), sub, what)?),
+            Slot::Whole(x) | Slot::Inertial(x) => Some(match sub {
+                Ok(s) if self.other_lengths(x, formal, s, false)? => self.half_converted(x, what),
+                _ => self.actual(x, Some(formal), sub.ok(), what)?,
+            }),
             Slot::Parts => {
-                let maps = self.maps();
-                let Some(x) = map.and_then(|m| maps.formal_part(formal, m)) else {
+                let Some(map) = map else {
                     return broken(format!("{what} is of no association"));
                 };
-                let span = self.at_expr(self.statement_arena(), x, self.label);
-                let gap = Gap::Unsupported(
-                    "is not lowered where the parts of the port or a conversion of it are associated",
-                );
-                Some(self.unknown_expr(gap, what.to_owned(), span))
+                let maps = self.maps();
+                let named = named.get_or_insert_with(|| maps.named(map));
+                let list = named.get(formal).map_or(&[][..], Vec::as_slice);
+                let Some(first) = list.first().and_then(|i| map[*i].formal) else {
+                    return broken(format!("{what} is of no association"));
+                };
+                match self.parts(map, (at, list), (formal, sub), bound, what)? {
+                    Ok(pieces) => {
+                        out.extend(pieces.into_iter().map(|(part, conversions, actual)| {
+                            Connection {
+                                port: to as u32,
+                                part,
+                                conversions,
+                                actual: Some(actual),
+                            }
+                        }));
+                        return Ok(());
+                    }
+                    // One unknown stands for all of them.
+                    Err((mut at, stop)) => {
+                        let arena = self.statement_arena();
+                        at.push(first);
+                        let gap = Gap::Read {
+                            at: at.into_iter().map(|x| (arena, Loc::Expr(x))).collect(),
+                            around: self
+                                .statement
+                                .map(|s| Around::Statement(s, Some(formal.clone()))),
+                            stop,
+                            limit: Some(PARTS),
+                        };
+                        let span = self.at_expr(arena, first, self.label);
+                        Some(self.unknown_expr(gap, what.to_owned(), span))
+                    }
+                }
             }
             Slot::Local(_) => return broken(format!("{what} is a port of a component")),
-        })
+        };
+        out.push(connection(to, actual));
+        Ok(())
+    }
+
+    /// The parts of the port `formal` of the subtype `sub` that the
+    /// associations at `list` of the map are for, each as the part of the port
+    /// of the subtype `bound` that matches it (LRM 6.5.7.1, 9.2.3), with the
+    /// conversions of its formal part and its actual, in the order of the
+    /// source. Where they are not known, the places that can say why.
+    #[allow(clippy::type_complexity)]
+    fn parts(
+        &mut self,
+        map: &[Assoc],
+        (at, list): (usize, &[usize]),
+        (formal, sub): (&DeclKey, Result<&Sub, Stop>),
+        bound: Result<&Sub, Stop>,
+        what: &str,
+    ) -> R<Result<Vec<(Vec<Selector>, Vec<Conversion>, ExprId)>, (Vec<hir::ExprId>, Stop)>> {
+        let arena = self.statement_arena();
+        let maps = self.maps();
+        // The formal and the actual part of an association.
+        let sides = |i: &usize| {
+            let actual = match map[*i].actual {
+                HirActual::Expr(x) | HirActual::Inertial(x) => Some(x),
+                _ => None,
+            };
+            map[*i].formal.into_iter().chain(actual)
+        };
+        let sub = match sub {
+            Ok(s) => s,
+            Err(stop) => {
+                return Ok(Err((list.iter().flat_map(sides).collect(), stop)));
+            }
+        };
+        let ev = self.replay()?.ev(arena);
+        let found = maps.pieces(ev, map, (at, list), (formal, sub));
+        ev.take_issues();
+        let pieces = match found {
+            Ok(p) => p,
+            Err(f) => {
+                let own = list.iter().filter(|i| map[**i].formal == Some(f.at));
+                let own: Vec<_> = own.flat_map(sides).collect();
+                let at = if own.is_empty() { vec![f.at] } else { own };
+                return Ok(Err((at, f.stop)));
+            }
+        };
+        let bound = match bound {
+            Ok(b) => b,
+            Err(stop) => return Ok(Err((Vec::new(), stop))),
+        };
+        let mut places = Vec::with_capacity(pieces.len());
+        for (p, placed) in &pieces {
+            match matching(&placed.path, sub, bound, p.converted) {
+                Some(m) => places.push(m),
+                None => return Ok(Err((vec![p.at], Stop::NotStatic(Why::Unsupported)))),
+            }
+        }
+        let mut out = Vec::with_capacity(pieces.len());
+        for ((p, placed), (part, shifted)) in pieces.into_iter().zip(places) {
+            let mut conversions = Vec::new();
+            let actual = match p.converted {
+                _ if self.other_lengths(p.actual, formal, &placed.sub, p.converted)? => {
+                    self.half_converted(p.actual, what)
+                }
+                false => self.actual(p.actual, Some(formal), Some(&placed.sub), what)?,
+                true => match self.formal_conversion(arena, &p, &placed.sub, shifted, what)? {
+                    Ok(list) => {
+                        conversions = list;
+                        self.actual(p.actual, Some(formal), None, what)?
+                    }
+                    Err(u) => {
+                        let span = self.at_expr(arena, p.at, self.label);
+                        self.expr(Known::Unknown(u), ExprKind::Unknown(u), span)
+                    }
+                },
+            };
+            out.push((part, conversions, actual));
+        }
+        Ok(Ok(out))
+    }
+
+    /// Whether a port that reads and drives its actual, or a part of it, of
+    /// the subtype `sub` has a conversion in one direction alone, and the
+    /// object in the actual part `x` has other lengths. Where the
+    /// object has more elements, the text does not say what the other direction
+    /// gives (LRM 6.5.7.1); where it has fewer, the association is an error
+    /// that elaboration does not report (LRM 14.3.5).
+    fn other_lengths(
+        &mut self,
+        x: hir::ExprId,
+        formal: &DeclKey,
+        sub: &Sub,
+        formal_part: bool,
+    ) -> R<bool> {
+        if !matches!(sub, Sub::Array(_) | Sub::Record(_)) {
+            return Ok(false);
+        }
+        let (source, d) = self.declaration_of(&formal.uninstantiated())?;
+        let DeclKind::InterfaceObject {
+            mode: hir::Mode::Inout | hir::Mode::Linkage,
+            ..
+        } = source.tree().decl(d).kind
+        else {
+            return Ok(false);
+        };
+        let arena = self.statement_arena();
+        let ev = self.replay()?.ev(arena);
+        if !ev.is_typed(x) {
+            return Ok(false);
+        }
+        let converted = elab::converted_object(ev, x);
+        let object = match (formal_part, converted) {
+            (false, Some(s)) => Some(s),
+            (true, None) => ev.actual_sub(x).ok().flatten(),
+            _ => None,
+        };
+        ev.take_issues();
+        Ok(object.is_some_and(|o| same_ranges(sub, &o).is_none()))
+    }
+
+    /// The actual of such an association.
+    fn half_converted(&mut self, x: hir::ExprId, what: &str) -> ExprId {
+        let span = self.at_expr(self.statement_arena(), x, self.label);
+        let gap = Gap::Unsupported(
+            "is not lowered where a conversion of one direction alone is between objects of other lengths",
+        );
+        self.unknown_expr(gap, what.to_owned(), span)
+    }
+
+    /// The conversions of the formal part of `p`, which is for a part of a
+    /// port of the subtype `sub`, or why they are not known. With `shifted`
+    /// the port that the value comes from has other index ranges, and takes
+    /// those of `sub` before.
+    fn formal_conversion(
+        &mut self,
+        arena: Arena,
+        p: &elab::Piece,
+        sub: &Sub,
+        shifted: bool,
+        what: &str,
+    ) -> R<Result<Vec<Conversion>, UnknownId>> {
+        let before = self.mark();
+        let span = self.at_expr(arena, p.at, self.label);
+        let Some(t) = self.replay()?.ev(arena).seen_type(p.designator) else {
+            let stop = Stop::NotStatic(Why::Typing);
+            return Ok(Err(self.not_static(arena, p.at, stop, what, span)));
+        };
+        let of = Subtype::of(t);
+        let ty = match self.shown(sub, &of, what, span)? {
+            Known::Known(t) => t,
+            Known::Unknown(u) => return Ok(Err(self.undo_but(&before, u))),
+        };
+        // The conversion is lowered with an expression that stands for the
+        // value of the port. That goes with all that was made for it, and what
+        // the conversion is remains to be made again.
+        let stands = ExprId(self.exprs.len() as u32);
+        self.expr(Known::Known(ty), ExprKind::Convert(stands), span);
+        self.port_value = Some(PortValue {
+            at: (arena, p.designator),
+            named: Named {
+                expr: stands,
+                ty: Known::Known(ty),
+            },
+            shaped: None,
+            converted: None,
+        });
+        let lowered = self.tree(arena, p.at, None, what, span);
+        let converted = self.port_value.take().and_then(|v| v.converted);
+        let lowered = &self.exprs[lowered?.index()];
+        let unknown = match (&lowered.kind, lowered.ty) {
+            (&ExprKind::Unknown(u), _) | (_, Known::Unknown(u)) => Some(u),
+            (ExprKind::Call(_) | ExprKind::Convert(_), _) => None,
+            _ => return broken(format!("{what} has a formal part that converts nothing")),
+        };
+        if let Some(u) = unknown {
+            return Ok(Err(self.undo_but(&before, u)));
+        }
+        let Some(converted) = converted else {
+            return broken(format!("{what} has a formal part without a conversion"));
+        };
+        // Of a callee that is not lowered, the reason remains.
+        let missing = match &converted {
+            Converted::Call {
+                made: Callee::Unknown(u),
+                ..
+            } => Some(self.undo_but(&before, *u)),
+            _ => {
+                self.undo(&before);
+                None
+            }
+        };
+        let label = self.label;
+        let mut out = Vec::with_capacity(2);
+        if shifted && let Known::Known(t) = self.shown(sub, &of, what, label)? {
+            out.push(Conversion::Type(t));
+        }
+        out.push(match (converted, missing) {
+            (Converted::Call { callee, .. }, Some(u)) => {
+                if let SubActual::Declared(k) = &callee {
+                    self.note_not_lowered(k, u);
+                }
+                Conversion::Function(Callee::Unknown(u))
+            }
+            (
+                Converted::Call {
+                    callee,
+                    outside,
+                    made,
+                    shaped,
+                },
+                None,
+            ) => {
+                Conversion::Function(match (shaped, made) {
+                    (Some(s), _) => Callee::Subprogram(self.shaped_callee(s)?),
+                    // One that an expression before calls.
+                    (None, made @ Callee::Subprogram(_)) => made,
+                    (None, _) => self.callee((&callee, outside), &[], &[], label)?,
+                })
+            }
+            (Converted::Type(s, d, range), _) => {
+                match self.ranged_type(&s, &d, range, what, label)? {
+                    Known::Known(t) => Conversion::Type(t),
+                    Known::Unknown(_) => return broken(format!("{what} loses a type")),
+                }
+            }
+        });
+        Ok(Ok(out))
     }
 
     pub(super) fn expr(&mut self, ty: Known<TypeId>, kind: ExprKind, span: SpanId) -> ExprId {
@@ -1188,6 +1479,110 @@ fn lacks_differ(h: &Header, c: Option<&Component>, lacks: &[Lack]) -> bool {
         || generics.any(|(_, i)| given(c.bound_generics.get(i)))
         || ports.any(|(_, i)| given(c.bound.get(i)))
 }
+
+/// The part of an object of the subtype `to` that matches the part `path` of
+/// one of the subtype `from`: elements match by their position from the left
+/// (LRM 9.2.3). With it, whether the index ranges of the two parts differ,
+/// which matters where one is converted. None where a level that `path` leads
+/// through, or with `whole` a level of the part, has another length in `to`.
+fn matching(path: &[elab::At], from: &Sub, to: &Sub, whole: bool) -> Option<(Vec<Selector>, bool)> {
+    let mut out = Vec::with_capacity(path.len());
+    let (mut from, mut to) = (from.clone(), to.clone());
+    let mut shifted = false;
+    for at in path {
+        let next = match (&from, &to) {
+            (Sub::Record(f), Sub::Record(t)) => {
+                let elab::At::Field(i) = *at else {
+                    return None;
+                };
+                out.push(Selector::Field(i as u32));
+                (f.fields.get(i)?.1.clone(), t.fields.get(i)?.1.clone())
+            }
+            (Sub::Array(f), Sub::Array(t)) => {
+                let (f_dims, t_dims) = (f.bounds.as_ref()?, t.bounds.as_ref()?);
+                if !lengths_equal(f_dims, t_dims) {
+                    return None;
+                }
+                match at {
+                    elab::At::Index(v) => {
+                        let values = v.iter().zip(f_dims.iter().zip(t_dims));
+                        let values = values.map(|(v, (f, t))| shift(*v, f, t));
+                        out.push(Selector::Index(values.collect::<Option<_>>()?));
+                    }
+                    elab::At::Slice(b) => {
+                        let ([f], [t]) = (f_dims.as_slice(), t_dims.as_slice()) else {
+                            return None;
+                        };
+                        let b = match f == t {
+                            true => *b,
+                            false => eval::value::Bounds::new(
+                                shift(b.left, f, t)?,
+                                t.dir,
+                                shift(b.right, f, t)?,
+                            ),
+                        };
+                        shifted |= f != t;
+                        out.push(Selector::Slice(range(&b)));
+                    }
+                    elab::At::Field(_) => return None,
+                }
+                (f.element.clone(), t.element.clone())
+            }
+            _ => return None,
+        };
+        (from, to) = next;
+    }
+    if whole {
+        shifted |= !same_ranges(&from, &to)?;
+    }
+    Some((out, shifted))
+}
+
+/// The index value of the range `to` at the position that `v` has in `from`.
+fn shift(v: i64, from: &eval::value::Bounds, to: &eval::value::Bounds) -> Option<i64> {
+    if from == to {
+        return Some(v);
+    }
+    let offset = i64::try_from(from.offset(v)?).ok()?;
+    match to.dir {
+        Dir::To => to.left.checked_add(offset),
+        Dir::Downto => to.left.checked_sub(offset),
+    }
+}
+
+fn lengths_equal(a: &[eval::value::Bounds], b: &[eval::value::Bounds]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.len() == b.len())
+}
+
+/// Whether two subtypes of one type have the same index ranges at every
+/// level; none where they have other lengths.
+fn same_ranges(a: &Sub, b: &Sub) -> Option<bool> {
+    if a == b {
+        return Some(true);
+    }
+    match (a, b) {
+        (Sub::Array(a), Sub::Array(b)) => {
+            let (x, y) = (a.bounds.as_ref()?, b.bounds.as_ref()?);
+            if !lengths_equal(x, y) {
+                return None;
+            }
+            Some(same_ranges(&a.element, &b.element)? && x == y)
+        }
+        (Sub::Record(a), Sub::Record(b)) => {
+            let mut same = true;
+            for ((_, a), (_, b)) in a.fields.iter().zip(&b.fields) {
+                same &= same_ranges(a, b)?;
+            }
+            Some(same)
+        }
+        _ => Some(true),
+    }
+}
+
+/// Why the associations of a port by its parts are not lowered where no error
+/// is the reason.
+const PARTS: &str =
+    "is not lowered where the parts of the port or a conversion of it are associated";
 
 fn actual_of(port: &DeclKey, holder: &str) -> String {
     format!("the actual of port {} of {holder}", port.name)
