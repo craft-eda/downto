@@ -21,7 +21,11 @@
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 4
 -- CHECK-NEXT: item 4: assign y : type 1, start run, reject 2000000 fs inertial after 2000000 fs, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: select (c = '1'): a, else b
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of u: item 0; resolved
+-- CHECK-NEXT: sources of v: item 1; resolved
+-- CHECK-NEXT: sources of w: item 2; resolved
+-- CHECK-NEXT: sources of x: item 3; resolved
+-- CHECK-NEXT: sources of y: item 4; resolved
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

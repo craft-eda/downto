@@ -32,6 +32,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod home;
+mod resolver;
+pub(crate) use resolver::{Execution, Resolver};
 
 type R<T> = Result<T, Stop>;
 /// The body a called subprogram resolves to, the declaration of the root

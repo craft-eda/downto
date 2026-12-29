@@ -55,7 +55,16 @@
 -- CHECK-NEXT: data: b
 -- CHECK-NEXT: item 11: assign z : type 4, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: (3 downto 1 => (select expr 32: expr 35, else state 0), 0 => b)
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0; resolved
+-- CHECK-NEXT: sources of r: item 1; resolved
+-- CHECK-NEXT: sources of s: item 2; resolved
+-- CHECK-NEXT: sources of t: item 7; resolved
+-- CHECK-NEXT: sources of u: item 8; resolved
+-- CHECK-NEXT: sources of v: process 5; resolved
+-- CHECK-NEXT: sources of w: item 10; resolved
+-- CHECK-NEXT: sources of x: item 3; elements resolved
+-- CHECK-NEXT: sources of y: item 4, item 5, item 6; elements resolved
+-- CHECK-NEXT: sources of z: item 11; elements resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0714]: the driver of v has no item: v can change in a second run for the same signals, as it depends on n from the run before (LRM 6.4.2.4) (in work.top(rtl))
 -- FILE: t.vhd
 library ieee;

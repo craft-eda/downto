@@ -29,7 +29,13 @@
 -- CHECK-NEXT: data: select ieee.std_logic_1164."??"[ieee.std_logic_1164.std_ulogic return std.standard.boolean](a): c, else d
 -- CHECK-NEXT: item 6: assign w : type 1, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: d
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0; resolved
+-- CHECK-NEXT: sources of r: item 1; resolved
+-- CHECK-NEXT: sources of s: item 2; resolved
+-- CHECK-NEXT: sources of t: item 3; resolved
+-- CHECK-NEXT: sources of u: item 4; resolved
+-- CHECK-NEXT: sources of v: item 5; resolved
+-- CHECK-NEXT: sources of w: item 6; resolved
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

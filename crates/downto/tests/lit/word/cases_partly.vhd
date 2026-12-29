@@ -16,7 +16,7 @@
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 2
 -- CHECK-NEXT: item 2: assign q(1) : type 3, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: case i, 0: b, 1: (select (en = '1'): a, else b), 2 to 3: '1'
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0, item 1, item 2; elements resolved
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

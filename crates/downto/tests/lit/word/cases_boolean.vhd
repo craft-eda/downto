@@ -13,7 +13,7 @@
 -- CHECK-NEXT: without item: q(1)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a condition that a case statement makes in a design unit without the type BOOLEAN is not lowered by this version of the stage
 -- CHECK-NEXT: without item: q(2)
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0, process 1, process 2; unresolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of q(1) has no item: a condition that a case statement makes in a design unit without the type BOOLEAN is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of q(2) has no item: a condition that a case statement makes in a design unit without the type BOOLEAN is not lowered by this version of the stage (in work.top(rtl))
 -- FILE: t.vhd

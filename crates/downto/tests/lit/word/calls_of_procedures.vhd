@@ -105,7 +105,13 @@
 -- CHECK-NEXT: process beside in block 0 at t.vhd:{{[0-9.]+}}: items 30
 -- CHECK-NEXT: item 30: assign y(14) : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: a
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of y: item 1, item 2, item 3, item 4, item 5, item 6, item 7, item 8, item 9, item 13, item 14, item 15, item 19, item 26, item 30; unresolved
+-- CHECK-NEXT: sources of z: item 0; unresolved
+-- CHECK-NEXT: sources of w: item 10, item 11, item 12; unresolved
+-- CHECK-NEXT: sources of u: item 27, item 28, item 29; unresolved
+-- CHECK-NEXT: sources of x: item 24, item 25; unresolved
+-- CHECK-NEXT: sources of s: item 20, item 21, item 22, item 23; unresolved
+-- CHECK-NEXT: sources of r: item 16, item 17, item 18; unresolved
 -- FILE: t.vhd
 entity top is
   port (c, a, b : in bit; v : in bit_vector(3 downto 0); i : in integer range 0 to 3);

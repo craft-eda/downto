@@ -24,7 +24,10 @@
 -- CHECK-NEXT: without item: u
 -- CHECK-NEXT: process p_in in block 0 at t.vhd:{{[0-9.]+}}: no items
 -- CHECK-NEXT: process p_unaffected in block 0 at t.vhd:{{[0-9.]+}}: no items
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of s: unknown; resolved
+-- CHECK-NEXT: sources of u: process 7, process 8, process 9, unknown, forced; resolved
+-- CHECK-NEXT: sources of v: process 4, unknown; resolved
+-- CHECK-NEXT: sources of w: unknown; resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the target is an external name, which is not lowered (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_target has no items: the design does not know the target (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: the target is an external name, which is not lowered (in work.top(rtl))

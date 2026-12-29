@@ -22,7 +22,7 @@
 -- CHECK-NEXT: enable: (en = '1')
 -- CHECK-NEXT: data: ieee.std_logic_1164."not"[ieee.std_logic_1164.std_ulogic return ieee.std_logic_1164.std_ulogic](d)
 -- CHECK-NEXT: initial: 3, given
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0, process 0, process 1, process 2, process 3; elements resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0714]: the driver of q(0) has no item: v can change in a second run for the same signals, as it depends on v from the run before (LRM 6.4.2.4) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0713]: the driver of q(1) has no item: the process does not wait for en, d (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0715]: the driver of q(2) has no item: v depends outside an edge on a variable that an edge stores and on what is present, so that it changes at the edge and between edges (in work.top(rtl))

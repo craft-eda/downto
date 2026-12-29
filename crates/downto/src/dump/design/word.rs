@@ -4,8 +4,8 @@ use super::{Text, scalar, static_range, top};
 use crate::design::{self, Bounds, Elements, ExprId, Known, SpanId, TypeId, TypeKind, Value};
 use crate::word::{
     Alternative, Arm, Delay, Driven, EdgeDirection, ExprKind, FORMAT, Initial, Item, ItemKind,
-    Mechanism, Off, Outcome, Refusal, Refused, Source, Start, Step, Target, VERSION, WordReport,
-    WordUnit, shown,
+    Mechanism, Merge, Off, Outcome, Refusal, Refused, Rule, Signal, Source, Start, Step, Target,
+    VERSION, WordReport, WordUnit, shown,
 };
 use std::fmt::Write as _;
 
@@ -143,24 +143,7 @@ impl Words<'_> {
             }
         }
         for s in &self.words.signals {
-            let list: Vec<String> = s
-                .sources
-                .iter()
-                .map(|s| match s {
-                    Source::Item(i) => format!("item {}", i.0),
-                    Source::Process(p) => format!("process {}", p.0),
-                    Source::Instance {
-                        instance,
-                        connection,
-                    } => format!("instance {} connection {connection}", instance.0),
-                })
-                .collect();
-            let _ = writeln!(
-                out,
-                "  sources of {}: {}",
-                shown(u, s.signal, &[]),
-                list.join(", ")
-            );
+            self.signal(s, out);
         }
         for r in &self.words.refusals {
             if let Refused::Signal(s) = r.of {
@@ -170,6 +153,97 @@ impl Words<'_> {
         }
         for p in &self.words.pending {
             let _ = writeln!(out, "  not yet emitted: {} ({})", p.word(), p.requirement());
+        }
+    }
+
+    /// The sources of a signal, and what its functions give for them.
+    fn signal(&self, s: &Signal, out: &mut String) {
+        let one = |s: &Source| match s {
+            Source::Item(i) => format!("item {}", i.0),
+            Source::Process(p) => format!("process {}", p.0),
+            Source::Block { region, connection } => {
+                format!("block {} connection {connection}", region.0)
+            }
+            Source::Instance {
+                instance,
+                connection,
+            } => format!("instance {} connection {connection}", instance.0),
+            Source::Unknown => "unknown".to_owned(),
+        };
+        let mut list: Vec<String> = s.sources.iter().map(one).collect();
+        if s.forced {
+            list.push("forced".to_owned());
+        }
+        let u = &self.text.unit.unit;
+        let ty = match s.signal {
+            Driven::Object(o) => u.objects[o.index()].ty.known(),
+            Driven::Global(g) => u.globals[g.index()].ty.known(),
+            Driven::State(_) => None,
+        };
+        let mut functions = Vec::new();
+        let _ = writeln!(
+            out,
+            "  sources of {}: {}; {}",
+            shown(u, s.signal, &[]),
+            list.join(", "),
+            self.rule(&s.resolution, ty.copied(), &mut functions)
+        );
+        for (ty, values, merges) in functions {
+            for (i, m) in merges.iter().enumerate() {
+                let value = (m.value.as_ref()).map_or("nothing".into(), |v| self.value(v, ty));
+                let _ = write!(out, "    {i}: {value}");
+                // The sources that lead to one entry stand together.
+                let mut order: Vec<u32> = Vec::new();
+                order.extend(m.next.iter().flatten());
+                order.sort_unstable();
+                order.dedup();
+                for to in order {
+                    let from = m.next.iter().zip(values);
+                    let from = from.filter(|(n, _)| **n == Some(to));
+                    let from: Vec<String> = from.map(|(_, v)| self.value(v, ty)).collect();
+                    let _ = write!(out, ", {} to {to}", from.join(" "));
+                }
+                out.push('\n');
+            }
+        }
+    }
+
+    /// A rule in words. The functions in it are added to `functions`.
+    fn rule<'w>(
+        &self,
+        r: &'w Rule,
+        ty: Option<TypeId>,
+        functions: &mut Vec<(Option<TypeId>, &'w [Value], &'w [Merge])>,
+    ) -> String {
+        let kind = ty.map(|t| &self.text.entry(t).kind);
+        match r {
+            Rule::Unresolved => "unresolved".to_owned(),
+            Rule::Resolved => "resolved".to_owned(),
+            Rule::Function {
+                function,
+                values,
+                merges,
+            } => {
+                functions.push((ty, values, merges));
+                format!("by {}", self.text.unit.unit.expanded_name(*function))
+            }
+            Rule::Elements(r) => {
+                let ty = match kind {
+                    Some(TypeKind::Array { element, .. }) => Some(*element),
+                    _ => None,
+                };
+                format!("elements {}", self.rule(r, ty, functions))
+            }
+            Rule::Fields(list) => {
+                let of = |i: usize| match kind {
+                    Some(TypeKind::Record { fields }) => fields.get(i).map(|f| f.ty),
+                    _ => None,
+                };
+                let list = list.iter().enumerate();
+                let list = list.map(|(i, r)| self.rule(r, of(i), functions));
+                format!("fields ({})", list.collect::<Vec<_>>().join(", "))
+            }
+            Rule::Refused(_) => "refused".to_owned(),
         }
     }
 

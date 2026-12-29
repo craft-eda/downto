@@ -12,7 +12,10 @@
 -- CHECK-NEXT: without item: s
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the design does not know subprogram count_bit
 -- CHECK-NEXT: without item: c
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of a: unknown; unresolved
+-- CHECK-NEXT: sources of b: unknown; unresolved
+-- CHECK-NEXT: sources of c: process 1, unknown; unresolved
+-- CHECK-NEXT: sources of s: process 0, unknown; unresolved
 -- CHECK: unit 1: work.named(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design has something it does not know, which can read the activity of s
 -- CHECK-NEXT: without item: s
@@ -20,32 +23,44 @@
 -- CHECK-NEXT: without item: o
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the design does not know a name of the sensitivity clause
 -- CHECK-NEXT: without item: c
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of a: unknown; unresolved
+-- CHECK-NEXT: sources of b: unknown; unresolved
+-- CHECK-NEXT: sources of o: process 1, unknown; unresolved
+-- CHECK-NEXT: sources of c: process 2, unknown; unresolved
+-- CHECK-NEXT: sources of s: process 0, unknown; unresolved
 -- CHECK: unit 2: work.stated(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design has something it does not know, which can read the activity of s
 -- CHECK-NEXT: without item: s
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the design does not know the value assigned
 -- CHECK-NEXT: without item: mn
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of a: unknown; unresolved
+-- CHECK-NEXT: sources of s: process 0, unknown; unresolved
+-- CHECK-NEXT: sources of mn: process 1, unknown; unresolved
 -- CHECK: unit 3: work.below(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design reads the activity of o
 -- CHECK-NEXT: without item: o
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of o: process 0; unresolved
 -- CHECK: unit 4: work.parts(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: no items
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of y: instance 0 connection 1; unresolved
+-- CHECK-NEXT: sources of z: instance 0 connection 2; unresolved
 -- CHECK: unit 5: work.clean(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: items 0
 -- CHECK-NEXT: item 0: assign s : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: a
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design has something it does not know, which can read the activity of work.p.common
 -- CHECK-NEXT: without item: work.p.common
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of s: item 0; unresolved
+-- CHECK-NEXT: sources of work.p.common: process 1; unresolved
 -- CHECK: unit 6: work.top(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: items 0
 -- CHECK-NEXT: item 0: assign s : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: a
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of a: unknown; unresolved
+-- CHECK-NEXT: sources of b: unknown; unresolved
+-- CHECK-NEXT: sources of o: instance 1 connection 2, unknown; unresolved
+-- CHECK-NEXT: sources of v: unknown; unresolved
+-- CHECK-NEXT: sources of s: item 0, unknown; unresolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of s has no item: the design has something it does not know, which can read the activity of s (in work.callee(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: subprogram count_bit is an instance of a generic subprogram, which is not lowered (in work.callee(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of c has no item: the design does not know subprogram count_bit (in work.callee(rtl))

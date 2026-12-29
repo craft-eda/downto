@@ -18,6 +18,7 @@ mod expr;
 mod lower;
 mod model;
 mod names;
+mod resolution;
 mod sources;
 
 pub use model::*;
@@ -28,6 +29,7 @@ use crate::db::{Db, Project};
 use crate::design::{Design, DesignReport, DesignUnit, SourceSpan};
 use crate::elab::ElabRequest;
 use activity::Observed;
+use resolution::Functions;
 use sources::{Drivers, Sources};
 use std::sync::Arc;
 
@@ -72,14 +74,29 @@ pub(crate) fn report(
     } = crate::design::report(db, project, req)?;
     let failed = (diagnostics.iter()).any(|(_, d)| d.severity == Severity::Error);
     let hidden = Drivers::new(db, project, &design);
+    let functions = Functions::new(db, project, &design, limits.max_steps);
     let units = if failed {
         let why = "the run has an error, and only a design without one has items";
         let without = vec![Some((Reason::Unknown, why)); design.units.len()];
-        units(&design, &Observed::default(), &hidden, without, limits)
+        units(
+            &design,
+            &Observed::default(),
+            &hidden,
+            &functions,
+            without,
+            limits,
+        )
     } else {
         let sources = Sources::new(db, project, &design);
         let observed = Observed::new(&design, sources);
-        units(&design, &observed, &hidden, outside(&design), limits)
+        units(
+            &design,
+            &observed,
+            &hidden,
+            &functions,
+            outside(&design),
+            limits,
+        )
     };
     diagnostics.extend(warnings(&design, &units));
     crate::design::sort(&mut diagnostics);
@@ -98,12 +115,23 @@ fn units(
     design: &Design,
     observed: &Observed,
     hidden: &Drivers<'_>,
+    functions: &Functions<'_>,
     without: Vec<Without>,
     limits: WordLimits,
 ) -> Vec<WordUnit> {
     let units = without.into_iter().enumerate();
     let mut units: Vec<WordUnit> = units
-        .map(|(i, without)| lower::unit(design, i, observed, hidden, without, limits.max_steps))
+        .map(|(i, without)| {
+            lower::unit(
+                design,
+                i,
+                observed,
+                hidden,
+                functions,
+                without,
+                limits.max_steps,
+            )
+        })
         .collect();
     activity::mark_driven(design, &mut units);
     units

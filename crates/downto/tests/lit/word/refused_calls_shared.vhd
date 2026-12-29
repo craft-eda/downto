@@ -52,7 +52,7 @@
 -- CHECK-NEXT: process chosen in block 0 at t.vhd:{{[0-9.]+}}: items 4
 -- CHECK-NEXT: item 4: assign y(18) : type 1, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: ieee.std_logic_1164."not"[ieee.std_logic_1164.std_ulogic_vector return ieee.std_logic_1164.std_ulogic_vector]((v, v, v)(0 to 1)(1)) as type 4(0)
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of y: item 0, item 1, item 2, item 3, item 4, process 0, process 1, process 2, process 3, process 4, process 5, process 6, process 7, process 8, process 9, process 10, process 11, process 12, process 15; elements resolved
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

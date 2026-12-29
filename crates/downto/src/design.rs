@@ -18,7 +18,7 @@ mod model;
 
 #[cfg(test)]
 pub(crate) use lower::declaration_names;
-pub(crate) use lower::{Limits, design_unit_query};
+pub(crate) use lower::{Limits, design_unit_query, evaluated, value};
 pub use model::*;
 
 use crate::base::{Diagnostic, FastMap, FastSet, FileId, Severity};

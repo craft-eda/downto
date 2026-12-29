@@ -48,7 +48,7 @@
 -- CHECK-NEXT: rising a from '0' 'L' to '1' 'H': x
 -- CHECK-NEXT: rising b from '0' 'L' to '1' 'H': x
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0, item 1, item 2, item 3, item 4, item 5, item 6, item 7; elements resolved
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

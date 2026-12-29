@@ -25,7 +25,10 @@
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (force) at t.vhd:{{[0-9.]+}}: a signal is forced or released (LRM 10.5.2.1)
 -- CHECK-NEXT: without item: s1
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (force) at t.vhd:{{[0-9.]+}}: a signal is forced or released (LRM 10.5.2.1)
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of s1: item 0, forced; resolved
+-- CHECK-NEXT: sources of s2: item 1, forced; resolved
+-- CHECK-NEXT: sources of s3: item 2, forced; resolved
+-- CHECK-NEXT: sources of s4: item 3; resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0704]: the driver of s1 has no item: a signal is forced or released (LRM 10.5.2.1) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0704]: the process has no items: a signal is forced or released (LRM 10.5.2.1) (in work.top(rtl))
 -- FILE: t.vhd

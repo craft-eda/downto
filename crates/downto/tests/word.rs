@@ -29,6 +29,8 @@ mod processes;
 mod registers;
 #[path = "word/guards.rs"]
 mod guards;
+#[path = "word/signals.rs"]
+mod signals;
 
 use common::mutate::Rng;
 use common::pool;
@@ -232,6 +234,7 @@ pub fn check_report(report: &WordReport) -> Counts<'static> {
             }
         }
         assert_eq!(next, w.items.len());
+        refused += signals::check(d, w, refused, &warnings);
         assert_eq!(refused, w.refusals.len());
         assert_eq!(states, w.states.len());
         for e in &w.exprs {
@@ -2573,7 +2576,7 @@ fn words_have_a_json_form() {
     use downto::word::{
         Alternative, Arm, Clock, Delay, Edge, EdgeDirection, Expr, Initial, Item, ItemId,
         Mechanism, Off, Part, Process, Refusal, RefusalId, Signal, Source, Start, State, StateId,
-        Step, Target,
+        Step, Target, Merge, Rule,
     };
     // The ids below are of entries this design has.
     let mut report = words(
@@ -2748,11 +2751,30 @@ fn words_have_a_json_form() {
             sources: vec![
                 Source::Item(ItemId(0)),
                 Source::Process(design::ProcessId(1)),
+                Source::Block {
+                    region: design::RegionId(1),
+                    connection: 2,
+                },
                 Source::Instance {
                     instance: design::InstanceId(2),
                     connection: 3,
                 },
+                Source::Unknown,
             ],
+            forced: true,
+            resolution: Rule::Fields(vec![
+                Rule::Unresolved,
+                Rule::Elements(Box::new(Rule::Resolved)),
+                Rule::Function {
+                    function: design::DeclarationId(0),
+                    values: vec![Value::Integer(0), Value::Integer(1)],
+                    merges: vec![
+                        Merge { value: None, next: vec![Some(1), Some(1)] },
+                        Merge { value: Some(Value::Integer(1)), next: vec![None, Some(1)] },
+                    ],
+                },
+                Rule::Refused(RefusalId(19)),
+            ]),
         }],
         processes: vec![
             Process {
@@ -2867,7 +2889,11 @@ fn words_have_a_json_form() {
             ])
         ),
         "\"signals\":[{\"signal\":{\"global\":1},\"sources\":[{\"item\":0},{\"process\":1},\
-         {\"instance\":{\"instance\":2,\"connection\":3}}]}]"
+         {\"block\":{\"region\":1,\"connection\":2}},\
+         {\"instance\":{\"instance\":2,\"connection\":3}},\"unknown\"],\"forced\":true,\
+         \"resolution\":{\"fields\":[\"unresolved\",{\"elements\":\"resolved\"},\
+         {\"function\":{\"function\":0,\"values\":[0,1],\
+         \"merges\":[{\"value\":null,\"next\":[1,1]},{\"value\":1,\"next\":[null,1]}]}},{\"refused\":19}]}}]"
             .into(),
         "\"processes\":[{\"outcome\":{\"items\":[0,1,2,3,4]},\"assertions\":[@]},\
          {\"outcome\":{\"refused\":0},\"assertions\":[]}]"

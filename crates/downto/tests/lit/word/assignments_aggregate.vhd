@@ -35,7 +35,12 @@
 -- CHECK-NEXT: data: expr 29(0 to 1) as type 4
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the target names an element of s twice, which is an error (LRM 10.5.2.1)
 -- CHECK-NEXT: without item: s(3 downto 1), s(2)
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of c: item 2; resolved
+-- CHECK-NEXT: sources of d: item 0; resolved
+-- CHECK-NEXT: sources of e: item 3; resolved
+-- CHECK-NEXT: sources of s: item 1, process 4; elements resolved
+-- CHECK-NEXT: sources of t: item 6, item 7, item 8; elements resolved
+-- CHECK-NEXT: sources of r: item 4, item 5; fields (resolved, elements resolved)
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the drivers of s(3 downto 1) and other signals have no items: the target names an element of s twice, which is an error (LRM 10.5.2.1) (in work.top(rtl))
 -- FILE: t.vhd
 library ieee;

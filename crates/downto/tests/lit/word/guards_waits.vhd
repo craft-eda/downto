@@ -33,7 +33,12 @@
 -- CHECK-NEXT: enable: (en = '1')
 -- CHECK-NEXT: data: d
 -- CHECK-NEXT: off: null
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of b1: process 2; resolved
+-- CHECK-NEXT: sources of b3: item 2; resolved
+-- CHECK-NEXT: sources of b4: item 4; resolved
+-- CHECK-NEXT: sources of k1: item 0; resolved
+-- CHECK-NEXT: sources of k3: item 1; resolved
+-- CHECK-NEXT: sources of k5: item 3; resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0707]: process l4 has no items: the process waits after its other statements, which give b1 a value in a first run without the condition (LRM 14.7.5.2) (in work.top(rtl))
 -- FILE: t.vhd
 library ieee;

@@ -98,7 +98,8 @@ structs! {
     Edge { clock, direction, from, to }
     Initial { value, given }
     Delay { after, mechanism }
-    Signal { signal, sources }
+    Signal { signal, sources, forced, resolution }
+    Merge { value, next }
     Process { outcome, assertions }
     Refusal { of, reason, span, message, unknown, drivers }
 }
@@ -122,7 +123,16 @@ enums! {
     Off { HighImpedance, Null;; }
     Start { Run; Wait; }
     Mechanism { Transport;; Inertial { reject } }
-    Source {; Item, Process; Instance { instance, connection } }
+    Source {
+        Unknown;
+        Item, Process;
+        Block { region, connection }, Instance { instance, connection }
+    }
+    Rule {
+        Unresolved, Resolved;
+        Elements, Fields, Refused;
+        Function { function, values, merges }
+    }
     Outcome {; Items, Refused; }
     Refused {; Process, Signal; }
     Reason {

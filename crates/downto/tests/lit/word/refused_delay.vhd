@@ -18,7 +18,7 @@
 -- CHECK-NEXT: without item: y(4)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (delay) at t.vhd:{{[0-9.]+}}: the delay is negative, which is an error (LRM 10.5.2.2)
 -- CHECK-NEXT: without item: y(5)
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of y: process 0, process 1, process 2, process 3, process 4, process 5; elements resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0710]: the driver of y(0) has no item: the waveform has 2 elements (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0710]: the driver of y(1) has no item: the delay is not static (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0710]: the driver of y(2) has no item: the paths of the assignment have different delays (in work.top(rtl))

@@ -43,7 +43,17 @@
 -- CHECK-NEXT: item 11: register y(0, 0) : type 8, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: rising c from '0' 'L' to '1' 'H': y(1, 1)
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0; resolved
+-- CHECK-NEXT: sources of p: item 1; resolved
+-- CHECK-NEXT: sources of v: item 2; elements resolved
+-- CHECK-NEXT: sources of u: item 3; elements resolved
+-- CHECK-NEXT: sources of i: item 4; unresolved
+-- CHECK-NEXT: sources of n: item 5; unresolved
+-- CHECK-NEXT: sources of o: item 6; fields (resolved, unresolved, unresolved)
+-- CHECK-NEXT: sources of m: item 7; elements fields (resolved, unresolved, unresolved)
+-- CHECK-NEXT: sources of m1: item 8, item 9; elements fields (resolved, unresolved, unresolved)
+-- CHECK-NEXT: sources of x: item 10; unresolved
+-- CHECK-NEXT: sources of y: item 11; unresolved
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

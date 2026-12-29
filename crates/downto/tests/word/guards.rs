@@ -36,7 +36,7 @@ const TARGETS: usize = 4;
 const BLOCKS: usize = 3;
 
 /// The function `resolved` of two values (LRM 16.7).
-const RESOLVED: [&str; 9] = [
+pub const RESOLVED: [&str; 9] = [
     "UUUUUUUUU",
     "UXXXXXXXX",
     "UX0X0000X",

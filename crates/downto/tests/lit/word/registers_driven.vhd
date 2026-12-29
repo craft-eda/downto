@@ -9,13 +9,13 @@
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: items 0
 -- CHECK-NEXT: item 0: assign g : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: ieee.std_logic_1164."and"[ieee.std_logic_1164.std_ulogic, ieee.std_logic_1164.std_ulogic return ieee.std_logic_1164.std_ulogic](c, en)
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of g: item 0; resolved
 -- CHECK: unit 1: work.leaf(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: items 0
 -- CHECK-NEXT: item 0: register q : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: rising c from '0' 'L' to '1' 'H' driven by an item: d
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0; resolved
 -- CHECK: unit 2: work.top(rtl)
 -- CHECK: global 0 work.p.pulse : type 1, unresolved at t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: instance g in block 0: unit 0 at t.vhd:{{[0-9.]+}}
@@ -74,7 +74,14 @@
 -- CHECK-NEXT: item 11: register q(7) : type 3, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: rising none from '0' 'L' to '1' 'H': d
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 1, item 3, item 4, item 6, item 8, item 10, item 11, instance 1 connection 2; elements resolved
+-- CHECK-NEXT: sources of gc: item 0; resolved
+-- CHECK-NEXT: sources of pc: instance 0 connection 2; resolved
+-- CHECK-NEXT: sources of half: item 2; resolved
+-- CHECK-NEXT: sources of late: item 9; resolved
+-- CHECK-NEXT: sources of none: process 11; resolved
+-- CHECK-NEXT: sources of v: item 7; elements resolved
+-- CHECK-NEXT: sources of work.p.pulse: item 5; unresolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0707]: the driver of none has no item: the process waits in more than one place (in work.top(rtl))
 -- FILE: t.vhd
 package p is

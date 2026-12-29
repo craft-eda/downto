@@ -16,8 +16,8 @@
 //! The enumerations are exhaustive on purpose, as those of the design are.
 use crate::base::Diagnostic;
 use crate::design::{
-    Bounds, Choice, Design, DesignUnit, ExprId, GlobalId, InstanceId, ObjectId, ProcessId,
-    Selector, SpanId, Type, TypeId, UnknownId, Value,
+    Bounds, Choice, DeclarationId, Design, DesignUnit, ExprId, GlobalId, InstanceId, ObjectId,
+    ProcessId, RegionId, Selector, SpanId, Type, TypeId, UnknownId, Value,
 };
 use std::sync::Arc;
 
@@ -330,24 +330,76 @@ pub enum Mechanism {
     },
 }
 
-/// A signal with its sources (WS-10).
+/// A signal of the unit, or one outside of it that the unit has a source of,
+/// with its sources and how they give it one value (WS-10). The kind of a
+/// guarded signal is that of its object.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Signal {
     pub signal: Driven,
+    /// At least one: the items by number, the processes that are refused, the
+    /// ports of blocks and of instances, and what is unknown.
     pub sources: Vec<Source>,
+    /// Whether a statement of the unit forces or releases it or a part of it.
+    pub forced: bool,
+    pub resolution: Rule,
 }
 
-/// A source of a signal (LRM 6.4.2.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// A source of a signal or of a part of it (LRM 6.4.2.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Source {
     Item(ItemId),
-    /// The driver of a process that is refused.
+    /// What a process that is refused drives of it.
     Process(ProcessId),
+    /// A port of a block statement, by the position of its connection.
+    Block {
+        region: RegionId,
+        connection: u32,
+    },
     /// A port of an instance, by the position of its connection.
     Instance {
         instance: InstanceId,
         connection: u32,
     },
+    /// Something that the design does not know, or an external name, can be a
+    /// source.
+    Unknown,
+}
+
+/// How a signal, or each part of it, gets one value from its sources: the form
+/// of its [`Resolution`](crate::design::Resolution), with the results of the
+/// functions in place of their names (LRM 4.6, 14.7.3.2).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Rule {
+    /// It has the value of its one source.
+    Unresolved,
+    /// By the function RESOLVED of the logic package (LRM 16.7).
+    Resolved,
+    /// By another function, which gives the value of the whole.
+    Function {
+        function: DeclarationId,
+        /// The values that a source can have.
+        values: Vec<Value>,
+        /// What the sources give together. The first entry is for none; each
+        /// source that is not off, in any order, leads on by its value.
+        merges: Vec<Merge>,
+    },
+    /// An array whose elements resolve so.
+    Elements(Box<Rule>),
+    /// A record whose elements resolve so, in order.
+    Fields(Vec<Rule>),
+    /// The stage does not say.
+    Refused(RefusalId),
+}
+
+/// What a resolution function gives for some sources.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Merge {
+    /// The value for these sources alone; none where the signal never has these
+    /// alone.
+    pub value: Option<Value>,
+    /// By the position of the value of one more source in the values of the
+    /// function, the entry for all of them; none where there never is one more.
+    pub next: Vec<Option<u32>>,
 }
 
 /// What becomes of a process.

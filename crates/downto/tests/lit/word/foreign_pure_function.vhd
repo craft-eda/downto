@@ -13,7 +13,8 @@
 -- CHECK-NEXT: item 1: assign t : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: a
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (foreign) at t.vhd:{{[0-9.]+}}: work.p.probe[std.standard.bit return std.standard.integer] has no body in VHDL
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of s: item 0; unresolved
+-- CHECK-NEXT: sources of t: item 1; unresolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0702]: the process has no items: work.p.probe[std.standard.bit return std.standard.integer] has no body in VHDL (in work.top(rtl))
 -- FILE: t.vhd
 package p is
