@@ -1140,6 +1140,7 @@ impl Ev<'_> {
     /// [`Self::enter`], with the values `given` of the actuals another
     /// evaluator evaluated instead of `actuals`.
     #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
     fn enter_with(
         &mut self,
         e: ExprId,
@@ -1293,6 +1294,7 @@ impl Ev<'_> {
 
     /// The subtypes of the parameters and the result of `ir`, evaluated
     /// where the body is declared.
+    #[inline(always)]
     fn formals(&mut self, ir: &IrBody) -> R<Rc<Formals>> {
         let key = (ir.parent, ir.spec, self.inst.cur);
         if let Some(f) = self.run.formals.get(&key) {
@@ -1568,7 +1570,9 @@ impl Ev<'_> {
     }
 
     /// Execute operation `op` of frame `fi`: Some with the value the frame
-    /// at `base` returns once it returns.
+    /// at `base` returns once it returns. Like what enters a call it is inlined,
+    /// as calls of resolution functions make a second user of it.
+    #[inline(always)]
     fn op(
         &mut self,
         base: usize,

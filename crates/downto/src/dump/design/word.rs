@@ -32,7 +32,11 @@ const ELEMENTS: usize = 64;
 ///   process in block 0 at t.vhd:190..191: refused (delay) at t.vhd:195..196:
 ///   the waveform has 2 elements
 ///     without item: x
-///   not yet emitted: sources of signals (WS-10)
+///   sources of x: process 1; unresolved
+///   sources of y: item 0, block 1 connection 0; by work.p.wired[work.p.bits return std.standard.bit]
+///     0: '0', '0' to 0, '1' to 1
+///     1: '1', '0' '1' to 1
+///   sources of z: item 1; elements resolved
 /// ```
 pub fn word(report: &WordReport) -> String {
     let d = &report.design;

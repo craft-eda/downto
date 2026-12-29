@@ -75,7 +75,8 @@ pub struct WordUnit {
     /// What becomes of each process of the design unit, in the same order.
     pub processes: Vec<Process>,
     pub refusals: Vec<Refusal>,
-    /// The tables that this version of the tool does not fill.
+    /// The tables that are left out, which is the case where the run has an
+    /// error.
     pub pending: Vec<Part>,
 }
 

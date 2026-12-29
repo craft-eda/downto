@@ -9,6 +9,7 @@
 -- CHECK-NEXT: sources of n: process 3, unknown; unresolved
 -- CHECK-NEXT: sources of s: item 0, unknown; refused
 -- CHECK-NEXT: sources of u: item 2, unknown; unresolved
+-- CHECK-NEXT: sources of v: item 3, unknown; unresolved
 -- CHECK-NEXT: signal s: refused (unknown) at t.vhd:{{[0-9.]+}}: it is resolved by work.p.wired[work.p.wires return std.standard.bit], and something the design does not know can be a source
 -- FILE: t.vhd
 library ieee;
@@ -34,11 +35,15 @@ use work.p.all;
 entity top is port (a : in bit; c : in std_logic; q : out std_logic; n : out integer); end entity;
 architecture rtl of top is
   signal s : wired bit;
-  signal u : bit;
+  signal u, v : bit;
   constant k : integer := f(1);
 begin
   s <= a;
   q <= c;
   u <= a;
   n <= k;
+  -- Nothing can be a source of the implicit signal GUARD.
+  b : block (a = '1') is begin
+    v <= guarded a;
+  end block;
 end architecture;

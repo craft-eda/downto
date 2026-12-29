@@ -12,7 +12,8 @@
 //! design does not have could hold. This version lowers concurrent signal
 //! assignments, and processes with one place to wait with the subprograms that
 //! they call: combinational ones, registers and latches, with the variables
-//! that they store, and drivers that a guard or `null` turns off.
+//! that they store, and drivers that a guard or `null` turns off. It lists the
+//! sources of each signal and how they resolve.
 mod activity;
 mod expr;
 mod lower;
@@ -48,7 +49,7 @@ pub struct WordLimits {
     /// value joined, once for each choice where a case statement chooses it, a
     /// part that an assignment or a read takes beyond the first, an expression
     /// followed to a value that a driver keeps, or one looked at to compare
-    /// what two runs leave.
+    /// what two runs leave. How a signal is resolved has the same limit.
     pub max_steps: u64,
 }
 

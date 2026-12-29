@@ -8,7 +8,7 @@ use crate::word::*;
 /// the format. It has the types of [`crate::word`] by the rule of
 /// [`design_json`](super::design_json). A unit has the unit of the design,
 /// whole, as its member `design`, and its other members refer to that. The
-/// table `signals` is `null` while it is empty and `pending` lists it.
+/// table `signals` is `null` where `pending` lists it.
 pub fn word_json(report: &WordReport) -> String {
     let WordReport {
         design,
