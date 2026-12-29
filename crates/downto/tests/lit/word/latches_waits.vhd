@@ -23,7 +23,7 @@
 -- CHECK-NEXT: initial: 0, default
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (wait) at t.vhd:{{[0-9.]+}}: the process waits after its other statements, which give q(3) a value in a first run without the condition (LRM 14.7.5.2)
 -- CHECK-NEXT: without item: q(3)
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0, item 1, item 2, process 3; elements resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0707]: the driver of q(3) has no item: the process waits after its other statements, which give q(3) a value in a first run without the condition (LRM 14.7.5.2) (in work.top(rtl))
 -- FILE: t.vhd
 library ieee;

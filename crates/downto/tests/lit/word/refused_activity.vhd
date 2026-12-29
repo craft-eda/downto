@@ -9,11 +9,11 @@
 -- CHECK: unit 0: work.leaf(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design reads the activity of o
 -- CHECK-NEXT: without item: o
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of o: process 0; resolved
 -- CHECK: unit 1: work.watch(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (attribute) at t.vhd:{{[0-9.]+}}: the attribute active reads the time, the activity or a driver
 -- CHECK-NEXT: without item: o
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of o: process 0; unresolved
 -- CHECK: unit 2: work.top(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design reads the activity of c
 -- CHECK-NEXT: without item: c
@@ -34,7 +34,15 @@
 -- CHECK-NEXT: data: a
 -- CHECK-NEXT: process in block 2 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design reads the activity of k
 -- CHECK-NEXT: without item: k
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of c: process 0; resolved
+-- CHECK-NEXT: sources of d: process 1; resolved
+-- CHECK-NEXT: sources of e: instance 0 connection 1; resolved
+-- CHECK-NEXT: sources of f: process 3; resolved
+-- CHECK-NEXT: sources of g: process 5; resolved
+-- CHECK-NEXT: sources of h: item 0; resolved
+-- CHECK-NEXT: sources of k: process 9; resolved
+-- CHECK-NEXT: sources of l: item 1; resolved
+-- CHECK-NEXT: sources of o: instance 1 connection 1; unresolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of o has no item: the design reads the activity of o (in work.leaf(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0705]: the driver of o has no item: the attribute active reads the time, the activity or a driver (in work.watch(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0707]: the process has no items: the process waits in a procedure (in work.top(rtl))

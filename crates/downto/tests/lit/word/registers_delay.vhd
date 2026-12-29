@@ -21,7 +21,10 @@
 -- CHECK-NEXT: initial: 0, default
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (delay) at t.vhd:{{[0-9.]+}}: x is assigned with different delays
 -- CHECK-NEXT: without item: x
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0; resolved
+-- CHECK-NEXT: sources of p: item 1; resolved
+-- CHECK-NEXT: sources of t: item 2; resolved
+-- CHECK-NEXT: sources of x: process 3; resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0710]: the driver of x has no item: x is assigned with different delays (in work.top(rtl))
 -- FILE: t.vhd
 library ieee;

@@ -8,11 +8,13 @@
 -- CHECK: unit 0: work.mid(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the design does not know subprogram active
 -- CHECK-NEXT: without item: o
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of p: unknown; unresolved
+-- CHECK-NEXT: sources of o: process 0, unknown; unresolved
 -- CHECK: unit 1: work.top(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design has something it does not know, which can read the activity of s
 -- CHECK-NEXT: without item: s
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of z: instance 0 connection 1; unresolved
+-- CHECK-NEXT: sources of s: process 0; unresolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: subprogram active is declared around an instance of the design entity, which is not followed (in work.mid(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of o has no item: the design does not know subprogram active (in work.mid(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: subprogram active is declared around an instance of the design entity, which is not followed (in work.mid(rtl))

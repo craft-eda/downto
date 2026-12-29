@@ -22,7 +22,7 @@
 -- CHECK-NEXT: item 0: register q(6) : type 2, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: rising c from '0' 'L' to '1' 'H': select (s = '1'): ieee.std_logic_1164."and"[ieee.std_logic_1164.std_ulogic, ieee.std_logic_1164.std_ulogic return ieee.std_logic_1164.std_ulogic](a, d), else hold
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0, process 0, process 1, process 2, process 3, process 4, process 5; elements resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0713]: the driver of q(0) has no item: the process does not wait for r (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0713]: the driver of q(1) has no item: the process does not wait for a (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0713]: the driver of q(2) has no item: the process does not wait for c (in work.top(rtl))

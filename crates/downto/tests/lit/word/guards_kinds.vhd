@@ -69,7 +69,22 @@
 -- CHECK-NEXT: enable: false
 -- CHECK-NEXT: data: hold
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of pb: item 1; resolved
+-- CHECK-NEXT: sources of q: item 5, item 6, item 7, item 8, item 10, item 12; elements resolved
+-- CHECK-NEXT: sources of b: item 0, item 11; resolved
+-- CHECK-NEXT: sources of one: item 2; resolved
+-- CHECK-NEXT: sources of two: item 3, item 9; resolved
+-- CHECK-NEXT: sources of w: item 4; by work.top(rtl).wired[ieee.std_logic_1164.std_ulogic_vector return ieee.std_logic_1164.std_ulogic]
+-- CHECK-NEXT: 0: nothing, 'U' to 1, 'X' to 2, '0' to 3, '1' to 4, 'Z' to 5, 'W' to 6, 'L' to 7, 'H' to 8, '-' to 9
+-- CHECK-NEXT: 1: 'U'
+-- CHECK-NEXT: 2: 'X'
+-- CHECK-NEXT: 3: '0'
+-- CHECK-NEXT: 4: '1'
+-- CHECK-NEXT: 5: 'Z'
+-- CHECK-NEXT: 6: 'W'
+-- CHECK-NEXT: 7: 'L'
+-- CHECK-NEXT: 8: 'H'
+-- CHECK-NEXT: 9: '-'
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

@@ -25,7 +25,13 @@
 -- CHECK-NEXT: without item: v
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (delay) at t.vhd:{{[0-9.]+}}: the waveform has 2 elements
 -- CHECK-NEXT: without item: w
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0; resolved
+-- CHECK-NEXT: sources of r: item 1; resolved
+-- CHECK-NEXT: sources of s: item 2; resolved
+-- CHECK-NEXT: sources of t: process 3; resolved
+-- CHECK-NEXT: sources of u: process 4; resolved
+-- CHECK-NEXT: sources of v: process 5; resolved
+-- CHECK-NEXT: sources of w: process 6; resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0710]: the driver of t has no item: t is assigned twice in one run with a pulse rejection limit, where the first assignment can remove a value that is still to come and that the last one alone would keep (LRM 10.5.2.2) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0710]: the driver of u has no item: u is assigned with different delays (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0710]: the driver of v has no item: v is assigned with different delays (in work.top(rtl))

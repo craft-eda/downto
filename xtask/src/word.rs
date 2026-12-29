@@ -3,11 +3,11 @@
 //!
 //! The counts of every top are recorded in `xtask/word-expected.txt`. A
 //! process counts once for each unit of the design it is in, however many
-//! instances share the unit.
+//! instances share the unit. So does a signal whose resolution is refused.
 use crate::util::root;
 use downto::SourceId;
 use downto::api::{ArchDefault, ElabRequest, Session, WordLimits};
-use downto::word::Outcome;
+use downto::word::{Outcome, Reason, Refused, Source};
 use downto_testdata::corpus::{Design, load};
 use downto_testdata::pool;
 use std::collections::BTreeMap;
@@ -15,8 +15,9 @@ use std::fmt::Write as _;
 
 const HEADER: &str = "\
 # cargo xtask word: the processes of each corpus top by what the word stage makes of them (WS-12).
-# DESIGN N lowered L [REASON COUNT]...
+# DESIGN N lowered L [REASON COUNT]... [signals REASON COUNT...], where the last part counts signals
 # total tops T complete C lowered L [REASON COUNT]..., where a complete top has no refusal
+# total signals S several M [REASON COUNT]..., where M have more than one source
 ";
 
 /// The processes lowered and those refused by reason, in the order of the
@@ -24,16 +25,29 @@ const HEADER: &str = "\
 #[derive(Default)]
 struct Counts {
     lowered: usize,
-    refused: BTreeMap<downto::word::Reason, usize>,
+    refused: BTreeMap<Reason, usize>,
+    /// The signals with a source, those with several, and those refused.
+    signals: usize,
+    several: usize,
+    unresolved: BTreeMap<Reason, usize>,
+}
+
+fn reasons(counts: &BTreeMap<Reason, usize>) -> String {
+    let each = counts.iter().map(|(r, n)| format!(" {} {n}", r.word()));
+    each.collect()
 }
 
 impl Counts {
     fn row(&self) -> String {
-        let mut out = format!("lowered {}", self.lowered);
-        for (reason, n) in &self.refused {
-            let _ = write!(out, " {} {n}", reason.word());
+        format!("lowered {}{}", self.lowered, reasons(&self.refused))
+    }
+
+    /// What a row says of the signals.
+    fn signals(&self) -> String {
+        match self.unresolved.is_empty() {
+            true => String::new(),
+            false => format!(" signals{}", reasons(&self.unresolved)),
         }
-        out
     }
 }
 
@@ -49,6 +63,23 @@ fn count(design: &Design) -> Result<Vec<Counts>, String> {
         let report = s.word(&req, WordLimits::default())?;
         let mut counts = Counts::default();
         for u in &report.units {
+            counts.signals += u.signals.len();
+            // The items of a process for the parts of a signal are one source.
+            counts.several += (u.signals.iter())
+                .filter(|s| {
+                    let of = |s: &Source| match s {
+                        Source::Item(i) => Source::Process(u.items[i.index()].process),
+                        s => *s,
+                    };
+                    let first = s.sources.first().map(of);
+                    s.sources.iter().any(|s| Some(of(s)) != first)
+                })
+                .count();
+            for r in &u.refusals {
+                if let Refused::Signal(_) = r.of {
+                    *counts.unresolved.entry(r.reason).or_default() += 1;
+                }
+            }
             for p in &u.processes {
                 match &p.outcome {
                     Outcome::Items(_) => counts.lowered += 1,
@@ -93,16 +124,27 @@ pub fn main(args: &[String]) -> i32 {
             }
         };
         for (n, c) in list.iter().enumerate() {
-            let _ = writeln!(text, "{} {} {}", d.name, n + 1, c.row());
+            let _ = writeln!(text, "{} {} {}{}", d.name, n + 1, c.row(), c.signals());
             tops += 1;
-            complete += usize::from(c.refused.is_empty());
+            complete += usize::from(c.refused.is_empty() && c.unresolved.is_empty());
             total.lowered += c.lowered;
             for (reason, n) in &c.refused {
                 *total.refused.entry(*reason).or_default() += n;
             }
+            total.signals += c.signals;
+            total.several += c.several;
+            for (reason, n) in &c.unresolved {
+                *total.unresolved.entry(*reason).or_default() += n;
+            }
         }
     }
-    let last = format!("total tops {tops} complete {complete} {}\n", total.row());
+    let last = format!(
+        "total tops {tops} complete {complete} {}\ntotal signals {} several {}{}\n",
+        total.row(),
+        total.signals,
+        total.several,
+        reasons(&total.unresolved)
+    );
     text += &last;
     print!("{last}");
     let path = root().join("xtask/word-expected.txt");

@@ -15,6 +15,7 @@ mod owners;
 mod parts;
 mod process;
 mod register;
+mod signals;
 mod stored;
 mod switched;
 
@@ -27,6 +28,7 @@ use super::model::{
 use super::names::{
     Difference, End, Exprs, Name, Shape, Types, at, length, name, name_in, overlap, position, shown,
 };
+use super::resolution::Functions;
 use super::sources::Drivers;
 use crate::base::{FastHasher, FastMap, FastSet};
 use crate::design::{
@@ -239,6 +241,8 @@ pub(super) struct Lower<'a> {
     /// The sources of its signals, and its type BOOLEAN, once they are needed.
     owners: OnceCell<owners::Owners>,
     boolean: OnceCell<Option<TypeId>>,
+    /// The number of scalar elements of each type, once it is needed.
+    sizes: OnceCell<Vec<Option<i128>>>,
     max_steps: u64,
     types: Types<'a>,
     classes: Vec<Class>,
@@ -321,6 +325,7 @@ pub(super) fn unit(
     number: usize,
     observed: &Observed,
     hidden: &Drivers<'_>,
+    functions: &Functions<'_>,
     without: Option<(Reason, &'static str)>,
     max_steps: u64,
 ) -> WordUnit {
@@ -346,6 +351,7 @@ pub(super) fn unit(
         external: observed.external,
         owners: OnceCell::new(),
         boolean: OnceCell::new(),
+        sizes: OnceCell::new(),
         max_steps,
         types: Types::new(&unit.types),
         classes: classes(&unit.types),
@@ -360,13 +366,15 @@ pub(super) fn unit(
         bound: calls::Bound::default(),
         declared: declared(unit),
         spare: process::Spare::default(),
-        out: WordUnit {
-            pending: vec![Part::Signals],
-            ..WordUnit::default()
-        },
+        out: WordUnit::default(),
     };
     for i in 0..unit.processes.len() as u32 {
         lower.process(ProcessId(i));
+    }
+    match without {
+        // The run has an error.
+        Some((Reason::Unknown, _)) => lower.out.pending.push(Part::Signals),
+        _ => lower.signals(functions),
     }
     lower.out.types = lower.types.added;
     lower.out

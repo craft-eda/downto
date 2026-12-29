@@ -54,7 +54,26 @@
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 5
 -- CHECK-NEXT: item 5: assign x : type 7, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: (1, 2) (0 to 1)
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of r: process 0; unresolved
+-- CHECK-NEXT: sources of r2: process 2; unresolved
+-- CHECK-NEXT: sources of r3: item 0; unresolved
+-- CHECK-NEXT: sources of r4: item 1; unresolved
+-- CHECK-NEXT: sources of t: process 1; unresolved
+-- CHECK-NEXT: sources of p: process 3; unresolved
+-- CHECK-NEXT: sources of v: process 4; unresolved
+-- CHECK-NEXT: sources of w: process 8; unresolved
+-- CHECK-NEXT: sources of x: item 5; unresolved
+-- CHECK-NEXT: sources of i: process 7; unresolved
+-- CHECK-NEXT: sources of j: process 9; unresolved
+-- CHECK-NEXT: sources of k: process 10; unresolved
+-- CHECK-NEXT: sources of l: process 12; unresolved
+-- CHECK-NEXT: sources of m: process 14; unresolved
+-- CHECK-NEXT: sources of c: process 11; unresolved
+-- CHECK-NEXT: sources of d: process 13; unresolved
+-- CHECK-NEXT: sources of e: process 15; unresolved
+-- CHECK-NEXT: sources of f: item 3; unresolved
+-- CHECK-NEXT: sources of q: item 2; unresolved
+-- CHECK-NEXT: sources of q2: item 4; unresolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0706]: the driver of r has no item: a physical or floating-point value is not static (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0706]: the driver of t has no item: a physical or floating-point value is not static (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0706]: the driver of r2 has no item: a physical or floating-point value is not static (in work.top(rtl))

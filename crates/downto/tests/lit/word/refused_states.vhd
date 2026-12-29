@@ -24,7 +24,9 @@
 -- CHECK-NEXT: without item: r
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (type) at t.vhd:{{[0-9.]+}}: a register or latch would store a physical or floating-point value
 -- CHECK-NEXT: without item: t
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: process 0, process 1, process 2, process 3, process 4, process 5; elements resolved
+-- CHECK-NEXT: sources of r: process 6; unresolved
+-- CHECK-NEXT: sources of t: process 7; unresolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0712]: the driver of q(0) has no item: q(0) gets a value from edges that occur in one cycle that no order of clock branches gives (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0715]: the driver of q(1) has no item: q(1) depends outside an edge on a variable that an edge stores and on what is present, so that it changes at the edge and between edges (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0715]: the driver of q(5) has no item: q(5) depends outside an edge on a variable that an edge stores and on what is present, so that it changes at the edge and between edges (in work.top(rtl))

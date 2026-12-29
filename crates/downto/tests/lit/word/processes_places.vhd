@@ -11,7 +11,7 @@
 -- CHECK-NEXT: item 0: assign x : type 0, start run, from t.vhd:162..169, t.vhd:214..221
 -- CHECK-NEXT: data: select (c = '1'): (a and c), else a
 -- CHECK-NEXT: left out: assertion at t.vhd:238..253
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of x: item 0; unresolved
 -- FILE: t.vhd
 entity top is
   port (a, c : in bit; x : out bit);

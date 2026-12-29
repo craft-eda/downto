@@ -16,7 +16,10 @@
 -- CHECK-NEXT: without item: work.p.common
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design has something it does not know, which can read the activity of t
 -- CHECK-NEXT: without item: t
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of s: item 0; unresolved
+-- CHECK-NEXT: sources of t: process 2; unresolved
+-- CHECK-NEXT: sources of u: instance 0 connection 1; unresolved
+-- CHECK-NEXT: sources of work.p.common: process 1; unresolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the value of constant on_file is not evaluated (file) (in work.mid(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: what generate statement g generates is not evaluated (file) (in work.mid(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of work.p.common has no item: the design has something it does not know, which can read the activity of work.p.common (in work.top(rtl))

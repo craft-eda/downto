@@ -44,7 +44,11 @@
 -- CHECK-NEXT: rising c from '0' 'L' to '1' 'H': case v, "00" (0 to 1): '0', "11" (0 to 1): a, others: hold
 -- CHECK-NEXT: initial: 0, default
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: no items
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0, item 1, item 2, item 4; elements resolved
+-- CHECK-NEXT: sources of z: item 3; resolved
+-- CHECK-NEXT: sources of r: item 5; resolved
+-- CHECK-NEXT: sources of s: item 6; resolved
+-- CHECK-NEXT: sources of t: item 7; resolved
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

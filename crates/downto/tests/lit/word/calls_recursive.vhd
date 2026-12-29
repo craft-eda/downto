@@ -28,7 +28,7 @@
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 5
 -- CHECK-NEXT: item 5: assign y(2) : type 1, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: (a and (expr 83 and (expr 83 xor v(1))))
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of y: item 0, item 1, item 2, item 3, item 4, item 5; unresolved
 -- FILE: t.vhd
 entity top is
   port (v : in bit_vector(0 to 3); a : in bit; y : out bit_vector(0 to 5));

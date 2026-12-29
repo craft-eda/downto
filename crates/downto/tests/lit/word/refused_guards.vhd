@@ -56,7 +56,23 @@
 -- CHECK-NEXT: without item: kf1
 -- CHECK-NEXT: process in block 8 at t.vhd:{{[0-9.]+}}: refused (sensitivity) at t.vhd:{{[0-9.]+}}: the process does not wait for en
 -- CHECK-NEXT: without item: kf2
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: process 8, process 9, process 11, process 13, process 19, process 20, process 21; elements resolved
+-- CHECK-NEXT: sources of kf1: process 22; resolved
+-- CHECK-NEXT: sources of kf2: process 23; resolved
+-- CHECK-NEXT: sources of b1: process 5; resolved
+-- CHECK-NEXT: sources of b2: process 17; resolved
+-- CHECK-NEXT: sources of b3: process 0; resolved
+-- CHECK-NEXT: sources of b4: process 1; resolved
+-- CHECK-NEXT: sources of b5: process 2; resolved
+-- CHECK-NEXT: sources of k1: process 6, process 7; resolved
+-- CHECK-NEXT: sources of k2: process 10; resolved
+-- CHECK-NEXT: sources of k3: process 12; resolved
+-- CHECK-NEXT: sources of k4: process 16; resolved
+-- CHECK-NEXT: sources of vb: process 18; elements resolved
+-- CHECK-NEXT: sources of vk: process 3; elements resolved
+-- CHECK-NEXT: sources of vn: process 4; elements resolved
+-- CHECK-NEXT: sources of t1: process 14; resolved
+-- CHECK-NEXT: sources of t2: process 15; resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0712]: the driver of b1 has no item: the guard has an edge, so that the driver of b1 is on for one cycle alone, and the signal does not keep its value by itself (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0712]: the driver of k1 has no item: the guard has an edge, so that the driver of k1 is on for one cycle alone, and the signal does not keep its value by itself (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0712]: the driver of k1 has no item: the guard has an edge, so that the driver of k1 is on for one cycle alone, and the signal does not keep its value by itself (in work.top(rtl))

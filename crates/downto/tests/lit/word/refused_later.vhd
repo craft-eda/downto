@@ -54,7 +54,9 @@
 -- CHECK-NEXT: process in block 1 at t.vhd:{{[0-9.]+}}: items 6
 -- CHECK-NEXT: item 6: assign s(11) : type 3, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: select (c = '1'): '1', else '0'
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of s: item 0, item 1, item 2, item 3, item 4, item 5, item 6, process 0, process 6, process 7, process 8, process 11; elements resolved
+-- CHECK-NEXT: sources of t: process 10; elements resolved
+-- CHECK-NEXT: sources of u: process 0, process 12; elements resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0713]: the drivers of s(0) and other signals have no items: the process does not wait for b (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0712]: the driver of s(5) has no item: s(5) is assigned without an edge on every path, and another value with one (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0712]: the driver of s(6) has no item: an event is used without the level that the signal has after it, which gives an edge its direction (in work.top(rtl))

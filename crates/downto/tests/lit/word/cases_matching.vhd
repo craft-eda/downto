@@ -41,7 +41,7 @@
 -- CHECK-NEXT: async case b, '1': true, others: false: '0'
 -- CHECK-NEXT: rising c from '0' 'L' to '1' 'H': '0'
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0, item 1, item 2, item 3, item 4, item 5, item 6, item 7, process 5, process 6; elements resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of q(7) has no item: the selector of the case statement has a value that is an error there (LRM 10.9) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0712]: the driver of q(8) has no item: an edge gives q(8) another value than the asynchronous branch does whose condition holds (in work.top(rtl))
 -- FILE: t.vhd

@@ -8,7 +8,7 @@
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: a PSL verification unit can read the activity of s (LRM 14.2)
 -- CHECK-NEXT: without item: s
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of s: process 0; unresolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of s has no item: a PSL verification unit can read the activity of s (LRM 14.2) (in work.top(rtl))
 -- FILE: t.vhd
 entity top is

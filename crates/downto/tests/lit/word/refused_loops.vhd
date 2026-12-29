@@ -27,7 +27,8 @@
 -- CHECK-NEXT: enable: true
 -- CHECK-NEXT: data: hold with (0) => a(0) with (1) => a(1) with (2) => a(2) with (3) => a(3) with (i) => c
 -- CHECK-NEXT: initial: (0, 0, 0, 0) (3 downto 0), default
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: process 0, process 1, process 2, process 3, process 5, process 6, process 7; elements resolved
+-- CHECK-NEXT: sources of t: item 0; elements resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0708]: the driver of q(0) has no item: the condition of the loop is not static, so the number of its iterations is not known (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0708]: the driver of q(1) has no item: the loop has a range that is not static (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0708]: the driver of q(2) has no item: the loop has no end that static values decide about (in work.top(rtl))
