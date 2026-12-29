@@ -140,6 +140,9 @@ impl Engine<'_> {
                 } = data
                 {
                     self.signature_attributes(s);
+                    if let Some(name) = uninstantiated {
+                        self.instance_signature(*name, s);
+                    }
                 }
                 match (uninstantiated, self.instantiated(d)) {
                     // An instantiation (LRM 4.4, 4.9).

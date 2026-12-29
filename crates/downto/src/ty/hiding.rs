@@ -139,6 +139,20 @@ pub fn hide_by_profile_query(
             }
         }
     }
+    for (e, hider) in entries.iter().zip(hiders(&entries)) {
+        db.note_execution("homograph_lookup");
+        match hider {
+            Some(j) => out
+                .hidden
+                .push((e.clone(), Hidden::By(entries[j].overload.clone()))),
+            None => out.visible.push(e.clone()),
+        }
+    }
+    Arc::new(out)
+}
+
+/// Per entry, the index of the homograph that hides it, if one does.
+pub(super) fn hiders(entries: &[Entry]) -> Vec<Option<usize>> {
     // Only homographs can hide each other, so candidates are grouped by
     // signature, and each group is summarised once: its deepest direct
     // declaration, the first explicit declaration at each depth, the first
@@ -151,21 +165,8 @@ pub fn hide_by_profile_query(
             groups.entry(sig).or_default().add(i, e);
         }
     }
-    for e in &entries {
-        let hider = e
-            .signature
-            .as_ref()
-            .and_then(|s| groups.get(s))
-            .and_then(|g| g.hider(e));
-        db.note_execution("homograph_lookup");
-        match hider {
-            Some(j) => out
-                .hidden
-                .push((e.clone(), Hidden::By(entries[j].overload.clone()))),
-            None => out.visible.push(e.clone()),
-        }
-    }
-    Arc::new(out)
+    let hider = |e: &Entry| groups.get(e.signature.as_ref()?)?.hider(e);
+    entries.iter().map(hider).collect()
 }
 
 fn stronger(a: Visibility, b: Visibility) -> bool {

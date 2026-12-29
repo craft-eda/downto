@@ -266,6 +266,40 @@ impl Engine<'_> {
         );
     }
 
+    /// Report the type marks of the signature `sig` of the instantiation that
+    /// names `name` which only a subprogram hidden there has as a generic type:
+    /// name resolution, which does not compare profiles, takes these for
+    /// visible (LRM 12.3, 12.4).
+    pub(super) fn instance_signature(&mut self, name: ExprId, sig: &crate::hir::Signature) {
+        for &e in sig.params.iter().chain(&sig.result) {
+            let (Expr::Name(n), Some(Res::Unresolved)) = (self.expr(e).clone(), self.res.get(&e))
+            else {
+                continue;
+            };
+            let resolved = crate::resolve::resolved(self.db, self.project, self.arena);
+            let use_of = |e: ExprId| {
+                let site = crate::resolve::Site::Expr(self.arena, e);
+                resolved.uses.iter().find(|u| u.site == site)
+            };
+            if use_of(e).is_none_or(|u| u.res == Res::Unresolved) {
+                continue;
+            }
+            let Some(at) = use_of(name).and_then(|u| u.at) else {
+                continue;
+            };
+            let v = crate::resolve::resolve_name_query(
+                self.db,
+                self.project,
+                at.scope,
+                at.pos,
+                n.clone(),
+            );
+            if let Some((code, message)) = crate::resolve::undenoted(self.db, &n, &v) {
+                self.issue(code, e, message);
+            }
+        }
+    }
+
     /// Check the generic map of the instantiation `site` whose
     /// uninstantiated unit is named by `name`.
     pub(super) fn instantiation(&mut self, site: Site, name: ExprId, map: &[Assoc]) {
