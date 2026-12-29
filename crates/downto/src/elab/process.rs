@@ -19,7 +19,6 @@
 //! static stage leaves unknown counts as static here: elaboration then
 //! evaluates the expression, and a value it cannot compute ends the prefix
 //! there.
-use crate::base::Name;
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{
     self, Actual, BodyId, BodyKey, Choice, DeclData, DeclKind, Expr, ExprId, Mode, Scheme,
@@ -29,7 +28,6 @@ use crate::index::{FileAstId, UnitSource};
 use crate::infer::{Classes, Denotes, Fact, ObjClass, Origin, StaticClass, Via, decl_denotes};
 use crate::ir::FastMap;
 use crate::resolve::{Arena, DeclKey, Def, Defer, Res};
-use crate::ty::Overload;
 use std::sync::Arc;
 
 /// The longest static prefix of a name in an arena, which can be, or be a
@@ -234,11 +232,12 @@ pub fn process_shape_query(
                 (l, object)
             }));
             // The process is a parent of the subprograms it calls (4.3).
-            let reads = super::reads::own_calls(&an);
-            let unknown = super::reads::called(db, project, &reads.calls, &mut names);
+            let calls = crate::validate::body_calls(db, project, id);
+            let unknown = super::reads::called(db, project, &calls.calls, &mut names);
+            let open = calls.unknown.map(|(arena, expr)| Lsp { arena, expr });
             Sens::All {
                 names: super::reads::once(names).into_iter().map(|n| n.0).collect(),
-                unknown: reads.unknown.or(an.unknown).or(unknown),
+                unknown: open.or(an.unknown).or(unknown),
             }
         }
         Some(Sensitivity::List(list)) => {
@@ -920,108 +919,14 @@ impl<'a> Analyser<'a> {
     /// The actuals of a procedure call with the mode of the formal each is
     /// associated with and whether it is of class signal.
     fn actuals_of(&self, e: ExprId) -> Vec<(ExprId, Option<(Mode, bool)>)> {
-        let Expr::Apply { args, .. } = self.expr(e).clone() else {
-            return Vec::new();
-        };
-        let formals = self.formals(e).unwrap_or_default();
-        // The formals by name, for named association.
-        let by_name: FastMap<&Name, usize> = formals
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| Some((p.0.as_ref()?, i)))
-            .collect();
-        let mut out = Vec::new();
-        for (i, a) in args.iter().enumerate() {
-            let Actual::Expr(x) = a.actual else { continue };
-            let i = match a.formal {
-                None => Some(i),
-                Some(f) => self.formal(f, &by_name),
-            };
-            let f = i.and_then(|i| formals.get(i));
-            out.push((x, f.map(|p| (p.1, p.2))));
-        }
-        out
-    }
-
-    /// The formal in the formal part `f`: the formal itself, an element or a
-    /// slice of it, or any of them in a conversion (LRM 6.5.7.1).
-    fn formal(&self, f: ExprId, by_name: &FastMap<&Name, usize>) -> Option<usize> {
-        let mut converted = f;
-        loop {
-            let mut root = converted;
-            while let Expr::Apply { prefix, .. } | Expr::Selected { prefix, .. } = self.expr(root) {
-                root = *prefix;
-            }
-            if let Expr::Name(n) = self.expr(root)
-                && let Some(i) = by_name.get(n)
-            {
-                return Some(*i);
-            }
-            match self.expr(converted) {
-                Expr::Apply { args, .. } => match args.as_slice() {
-                    [
-                        hir::Assoc {
-                            actual: Actual::Expr(x),
-                            ..
-                        },
-                    ] => converted = *x,
-                    _ => return None,
-                },
-                _ => return None,
-            }
-        }
-    }
-
-    /// The formals of the procedure a call names: name, mode, and whether
-    /// of class signal. None where typing leaves open what is called and name
-    /// resolution finds more than one subprogram, or none.
-    fn formals(&self, e: ExprId) -> Option<Vec<(Option<Name>, Mode, bool)>> {
-        let signal = |class| class == hir::ObjectClass::Signal;
-        let named = |k: &DeclKey| super::reads::called_subprogram(self.db, self.project, k);
-        let called = match (self.via(e), self.expr(e)) {
-            (Some(Via::Overload(Overload::Decl(k))), _) => named(k)?,
-            (Some(Via::Overload(o)), _) => o.clone(),
-            (None, Expr::Apply { prefix, .. }) => match self.res.get(prefix)? {
-                Res::Def(Def::Decl(k)) => named(k)?,
-                _ => return None,
-            },
-            _ => return None,
-        };
-        let base = match called {
-            Overload::Decl(k) => k,
-            Overload::Implicit(t, i) => {
-                let ops = crate::ty::implicit_ops(self.db, self.project, &t);
-                let params = ops.get(i as usize)?.params.iter();
-                let one =
-                    |p: &crate::ty::OpParam| (Some(Name::new(p.name)), p.mode, signal(p.class));
-                return Some(params.map(one).collect());
-            }
-        };
-        let (file, ast, key) = crate::infer::split(base.arena);
-        let table = crate::resolve::table_query(self.db, file, ast, key);
-        let d = table.find(&base)?;
-        let owned;
-        let arena_body;
-        let tree: &hir::ItemTree = match base.arena {
-            Arena::Unit(u) => {
-                owned = hir::item_tree(self.db, u);
-                &owned
-            }
-            Arena::Body(b) => {
-                arena_body = hir::body(self.db, b);
-                &arena_body.locals
-            }
-        };
-        let one = |p| {
-            let decl = tree.decl(p);
-            match decl.kind {
-                DeclKind::InterfaceObject { class, mode, .. } => {
-                    (decl.name.clone(), mode, signal(class))
-                }
-                _ => (decl.name.clone(), Mode::In, false),
-            }
-        };
-        Some(tree.parameters(d).into_iter().map(one).collect())
+        crate::validate::actuals_of(
+            self.db,
+            self.project,
+            &self.body.exprs,
+            &self.facts,
+            &self.res,
+            e,
+        )
     }
 
     /// The longest static prefixes of the signals a target names: of the

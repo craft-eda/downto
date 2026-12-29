@@ -65,7 +65,9 @@ pub(crate) use staticness::{Classes, Static as StaticClass};
 pub(crate) use staticness::{Static, arena_static};
 pub(crate) use staticness::{is_object_of_a_call, static_package};
 pub use staticness::{report as static_report, stat_cycles_query, stat_decl_query, stat_res_query};
-pub(crate) use stmt::{Denotes, ObjClass, Origin, decl_denotes, external as external_denotes};
+pub(crate) use stmt::{
+    Denotes, ObjClass, Origin, decl_denotes, external as external_denotes, reads_prefix,
+};
 pub use stmt::{alias_query, alias_res_query};
 
 use crate::base::FastMap;

@@ -1,4 +1,4 @@
--- RUN: downto design --top work.top t.vhd 2>&1 | FileCheck %s
+-- RUN: not downto design --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: type 0: integer = std.standard.integer range -2147483648 to 2147483647
 -- CHECK-NEXT: type 1: std.standard.integer range -2147483648 to 2147483647
@@ -72,6 +72,10 @@
 -- CHECK-NEXT: return value subprogram 6(n) : type 0
 -- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0600]: the value returned is an alias of a package instance, which is not followed (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a part of the value returned is an alias of a package instance, which is not followed (in work.top(rtl))
+-- CHECK: error[DT0420]: function df of package instance work.pi reads the signal ias,
+-- CHECK: error[DT0420]: function lf of package instance work.pi reads the signal ias,
+-- CHECK: error[DT0420]: function df of package instance work.pj reads the signal ias,
+-- CHECK: error[DT0420]: function lf of package instance work.pj reads the signal ias,
 
 -- FILE: t.vhd
 package gp is
