@@ -1039,7 +1039,9 @@ fn alias_index_cycle(
 }
 
 /// Whether a declaration of `name` in the frame's region has begun but not
-/// ended at the frame's position.
+/// ended at the frame's position. A unit's own name begins its scope after
+/// the context clause (LRM 12.2), so no place there is within its
+/// declaration.
 fn declaring(held: &Held, frame: &Frame, name: &Name) -> bool {
     let t = held.table();
     t.region(held.lookup(frame.scope.region))
@@ -1048,7 +1050,8 @@ fn declaring(held: &Held, frame: &Frame, name: &Name) -> bool {
         .is_some_and(|items| {
             items
                 .iter()
-                .any(|i| !i.overloadable && i.start <= frame.pos && i.pos >= frame.pos)
+                .filter(|i| !i.overloadable && !matches!(i.def, ItemDef::Unit))
+                .any(|i| i.start <= frame.pos && i.pos >= frame.pos)
         })
 }
 
@@ -1731,12 +1734,17 @@ pub(super) fn resolve_overloads(
 
 /// The frames of `frames` that belong to the construct `def` names: an
 /// enclosing entity, architecture, subprogram, process, block, generate or
-/// loop.
+/// loop. A place in a context clause is in the root region of a unit but
+/// outside the unit itself (LRM 12.1, 13.1), which does not enclose it.
 fn enclosed_frames(db: &dyn Db, frames: &[Frame], def: &Def) -> Vec<Frame> {
     match def {
         Def::Unit(u) => frames
             .iter()
-            .filter(|f| f.scope.arena == Arena::Unit(*u) && f.scope.region == ItemTree::ROOT)
+            .filter(|f| {
+                f.scope.arena == Arena::Unit(*u)
+                    && f.scope.region == ItemTree::ROOT
+                    && f.pos > table(db, f.scope.arena).context_end
+            })
             .copied()
             .collect(),
         Def::Decl(k) => {

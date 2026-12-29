@@ -253,8 +253,12 @@ fn candidates(
             {
                 return None;
             }
+            // A directly visible declaration that a use clause names too is
+            // no homograph of itself and stays directly visible (LRM 12.3):
+            // the direct candidates come first and replace the imported ones.
             let seen: FastMap<Def, Visibility> = candidates_at(db, project, at.scope, at.pos, name)
                 .into_iter()
+                .rev()
                 .map(|c| (c.def, c.visibility))
                 .collect();
             Some(
