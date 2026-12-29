@@ -294,13 +294,13 @@ impl Source {
             let bare = of.clone();
             let of = self.closed(&of, 3);
             let t = match self.r.below(6) {
-                4 if open => {
+                3 | 4 if open => {
                     let n = format!("loose_{n}");
                     let e = bare.mark();
                     let _ = writeln!(self.types, "  type {n} is array (integer range <>) of {e};");
                     Ty::Array(n, Box::new(bare))
                 }
-                4 | 5 if open => {
+                3..=5 if open => {
                     let n = format!("loose_{n}");
                     let e = bare.mark();
                     let _ = writeln!(self.types, "  type {n} is record f0 : bit; f1 : {e}; end record;");
@@ -767,6 +767,12 @@ fn random(seed: u64) -> Case {
         let mode = [Mode::In, Mode::Out, Mode::Inout][s.r.below(3)];
         let mode = if generic { Mode::In } else { mode };
         let mut ty = s.whole();
+        // Values with elements of open subtypes, which few of the types have.
+        for _ in 0..12 {
+            if mode == Mode::In && !ty.varies() {
+                ty = s.whole();
+            }
+        }
         let mut open = false;
         let of_loose = matches!(&ty, Ty::Ranged(n, ..) if loose(n));
         if matches!(ty, Ty::Ranged(..)) && s.r.below(if of_loose { 2 } else { 3 }) == 0 {
@@ -855,7 +861,7 @@ fn random(seed: u64) -> Case {
             && f.open
             && f.mode == Mode::In
             && (f.parts || !f.generic)
-            && s.r.below(3) == 0
+            && s.r.below(2) == 0
             && let Some(j) = pieces.iter().position(|p| p.from != From::Nothing && p.ty.varies())
         {
             at = j;
@@ -1352,7 +1358,7 @@ fn random_maps_associate_every_scalar_once() {
         |c| format!("seeds from {}", c[0]),
         Reused::new,
         |session, part| {
-            let (mut wrong, mut faults, mut links) = (Vec::new(), 0, 0);
+            let (mut wrong, mut faults, mut links) = (Vec::new(), [0, 0], 0);
             for &seed in *part {
                 let case = random(seed);
                 let s = session.load(&[("t.vhd", "work", &case.text)]);
@@ -1361,7 +1367,8 @@ fn random_maps_associate_every_scalar_once() {
                     Some((i, _)) => check_fault(&case, i, &report),
                     None => check(&case, &report),
                 });
-                faults += usize::from(case.fault.is_some());
+                faults[0] += usize::from(case.fault.is_some());
+                faults[1] += usize::from(matches!(case.fault, Some((_, Fault::Uneven))));
                 links += case.links.len();
                 if let Err(e) = found {
                     let e = e.downcast_ref::<String>().cloned();
@@ -1372,13 +1379,14 @@ fn random_maps_associate_every_scalar_once() {
             (wrong, faults, links)
         },
     );
-    let (mut wrong, mut faults, mut links) = (Vec::new(), 0, 0);
+    let (mut wrong, mut faults, mut links) = (Vec::new(), [0, 0], 0);
     for (w, f, l) in results {
         wrong.extend(w);
-        faults += f;
+        faults = [faults[0] + f[0], faults[1] + f[1]];
         links += l;
     }
-    println!("{sources} sources, {faults} with a fault, {links} associations, {} wrong", wrong.len());
+    let [all, uneven] = faults;
+    println!("{sources} sources, {all} with a fault, {uneven} in the elements of a value, {links} associations, {} wrong", wrong.len());
     assert!(wrong.is_empty(), "{} of {sources}:\n{}", wrong.len(), wrong[..wrong.len().min(3)].join("\n"));
-    assert!(faults > 0 && links > 0);
+    assert!(uneven > 0 && links > 0);
 }
