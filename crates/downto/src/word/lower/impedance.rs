@@ -1031,6 +1031,9 @@ impl<'a> Lower<'a> {
             (width, self.width(whole), &self.types.get(whole.ty).kind)
             && indexes.len() == 1
         {
+            if (from, to) == (0, w) && self.types.get(ty).base == self.types.get(whole.ty).base {
+                return Some(self.fitted(&mut run.entries, x, ty, span));
+            }
             // Its subtype does not tell how many elements it has.
             let count =
                 i64::try_from(w / self.width((*element).into()).filter(|w| *w > 0)?).ok()?;
