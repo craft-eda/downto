@@ -1060,7 +1060,33 @@ impl UseClause<'_> {
     /// A use clause naming an uninstantiated package from outside it
     /// (LRM 12.4): only package instances may be used.
     fn uninstantiated(&mut self, c: &Container, site: Site) {
-        if uninstantiated_package(self.db, c) {
+        // A package whose header has a generic map is an instance of itself
+        // (LRM 4.7): only a generic package without one is uninstantiated.
+        let generic = match c {
+            Container::Unit(u) => {
+                let it = items(self.db, Arena::Unit(*u));
+                let tree = it.tree();
+                unit_kind(self.db, *u) == Some(UnitKind::Package)
+                    && !tree.has_generic_map(ItemTree::ROOT)
+                    && tree.regions.first().is_some_and(|root| {
+                        root.entries.iter().any(|e| {
+                            matches!(e.kind, EntryKind::Interface(l)
+                                if tree.region(l).owner
+                                    == crate::hir::Owner::Interface(crate::hir::ListKind::Generic))
+                        })
+                    })
+            }
+            Container::Decl(k) => {
+                let t = table(self.db, k.arena);
+                let it = items(self.db, k.arena);
+                t.find(k).is_some_and(|d| {
+                    let decl = it.tree().decl(d);
+                    matches!(decl.kind, DeclKind::Package { generic: true })
+                        && !decl.region.is_some_and(|r| it.tree().has_generic_map(r))
+                })
+            }
+        };
+        if generic {
             self.issue(
                 code::NOT_SELECTABLE,
                 site,
