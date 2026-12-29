@@ -1,7 +1,7 @@
 //! The table of the signals with their sources and resolution (WS-10).
 use super::*;
 use super::guards::RESOLVED;
-use downto::word::{Rule, Source};
+use downto::word::{Rule, Source, Target};
 
 /// How many signals of `report` are refused by reason.
 pub fn refused(report: &WordReport) -> Counts<'static> {
@@ -90,12 +90,12 @@ pub fn check(
     for (i, item) in w.items.iter().enumerate() {
         let is_state = matches!(item.target.of, Driven::State(_));
         let listed = items.contains_key(&downto::word::ItemId(i as u32));
-        assert_eq!(listed, !is_state, "{item:?}");
+        assert_eq!(listed, !is_state && !is_null(&item.target), "{item:?}");
     }
     // What a process that is refused would drive is there too.
     for r in &w.refusals {
         if let Refused::Process(p) = r.of {
-            for t in &r.drivers {
+            for t in r.drivers.iter().filter(|t| !is_null(t)) {
                 // A subprogram outside of the process forces it without a driver.
                 let forced = w.signals.iter().any(|s| s.signal == t.of && s.forced);
                 assert!(forced || processes.contains(&(t.of, p)), "{t:?} is not listed");
@@ -103,6 +103,13 @@ pub fn check(
         }
     }
     next - refused
+}
+
+/// Whether it is in a null slice, which has no element that could have a
+/// driver.
+fn is_null(target: &Target) -> bool {
+    let is_null = |s: &Selector| matches!(s, Selector::Slice(r) if values(r).is_empty());
+    target.part.iter().any(is_null)
 }
 
 /// The resolution functions of the generated designs: each folds its values
