@@ -1405,10 +1405,10 @@ fn sensitivity_is_linear_in_the_index_expressions_of_a_name() {
         let all: String = (1..=n).map(|i| format!(", i{i}")).collect();
         let source = format!(
             "entity top is end entity;\narchitecture a of top is\n  subtype t0 is bit;\n{types}{signals}  \
-             signal y : bit;\nbegin\n  process (all)\n    variable v : t{n};\n  begin\n    \
+             signal y : bit;\n  signal w : t{n};\nbegin\n  process (all)\n    variable v : t{n};\n  begin\n    \
              y <= v{name};\n  end process;\n  process (all)\n    \
              procedure p(signal q : in t{n}) is\n      variable b : bit;\n    begin\n      \
-             b := q{name};\n    end procedure;\n  begin\n  end process;\nend architecture;\n",
+             b := q{name};\n    end procedure;\n  begin\n    p(w);\n  end process;\nend architecture;\n",
         );
         let s = session(&[("top.vhd", "work", &source)]);
         let elab = s
@@ -1416,11 +1416,61 @@ fn sensitivity_is_linear_in_the_index_expressions_of_a_name() {
             .expect("root");
         assert!(elab.diagnostics.is_empty(), "{}", elab.diagnostics.len());
         let text = downto::dump::elab(&elab);
-        let line = format!("sensitivity all: {}\n", &all[2..]);
-        assert_eq!(text.matches(&line).count(), 2, "{text}");
+        // The second set begins with the actual.
+        for line in [format!("all: {}\n", &all[2..]), format!("{all}\n")] {
+            assert_eq!(text.matches(&line).count(), 1, "{text}");
+        }
         let steps = s.take_steps();
         steps["signal root"] + steps["sensitivity rule"]
     });
+}
+
+/// The signals that called subprograms read are found in work linear in the
+/// calls (LRM 4.3, 11.3): along a chain of calls, where one process calls
+/// many subprograms that all call one, and where many processes call the
+/// first of a chain.
+#[test]
+fn sensitivity_is_linear_in_the_calls() {
+    let read = |name: String, value: String| {
+        format!("  impure function {name} return bit is begin return {value}; end function;\n")
+    };
+    let process = |statements: String| {
+        format!("  process (all)\n    variable v : bit;\n  begin\n{statements}  end process;\n")
+    };
+    for (kind, set) in [("chain", "s1, s0"), ("fan", "s0"), ("processes", "s0")] {
+        assert_linear(kind, 500, |n| {
+            let mut declarations = read("f0".to_owned(), "s0".to_owned());
+            for i in 1..n {
+                let value = match kind {
+                    "chain" if i == 1 => "s1 or f0".to_owned(),
+                    "fan" => "f0".to_owned(),
+                    _ => format!("f{}", i - 1),
+                };
+                declarations += &read(format!("f{i}"), value);
+            }
+            let last = format!("    v := f{};\n", n - 1);
+            let statements = match kind {
+                "chain" => process(last),
+                "fan" => process((0..n).map(|i| format!("    v := f{i};\n")).collect()),
+                _ => (0..n).map(|_| process(last.clone())).collect(),
+            };
+            let source = format!(
+                "entity top is end entity;\narchitecture a of top is\n  signal s0, s1 : bit;\n\
+                 {declarations}begin\n{statements}end architecture;\n"
+            );
+            let s = session(&[("top.vhd", "work", &source)]);
+            let elab = s
+                .elab(&downto::api::ElabRequest::new("work", "top"))
+                .expect("root");
+            assert!(elab.diagnostics.is_empty(), "{}", elab.diagnostics.len());
+            let text = downto::dump::elab(&elab);
+            let processes = if kind == "processes" { n } else { 1 };
+            assert_eq!(text.matches(&format!("all: {set}\n")).count(), processes);
+            let steps = s.take_steps();
+            assert!(steps["sensitivity of calls"] >= n);
+            steps["sensitivity of calls"] + steps["signal root"] + steps["process shape"]
+        });
+    }
 }
 
 /// A name whose root has several interpretations keeps them through its

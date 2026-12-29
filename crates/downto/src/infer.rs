@@ -371,7 +371,7 @@ pub(crate) fn parameter_type(
 
 /// What each name expression of an arena denotes, by the resolution narrowed
 /// by profile: candidates hidden at the place are gone already.
-fn resolution(db: &dyn Db, project: Project, arena: Arena) -> FastMap<ExprId, Res> {
+pub(crate) fn resolution(db: &dyn Db, project: Project, arena: Arena) -> FastMap<ExprId, Res> {
     let resolved = crate::ty::narrowed(db, project, arena);
     let mut res = FastMap::default();
     for u in &resolved.uses {

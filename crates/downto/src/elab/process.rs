@@ -28,7 +28,7 @@ use crate::hir::{
 use crate::index::{FileAstId, UnitSource};
 use crate::infer::{Classes, Denotes, Fact, ObjClass, Origin, StaticClass, Via, decl_denotes};
 use crate::ir::FastMap;
-use crate::resolve::{Arena, Def, Defer, Res, Site};
+use crate::resolve::{Arena, DeclKey, Def, Defer, Res};
 use crate::ty::Overload;
 use std::sync::Arc;
 
@@ -50,8 +50,12 @@ pub enum Sens {
     None,
     /// An explicit sensitivity list (LRM 11.3).
     List(Vec<Lsp>),
-    /// `all`, with the set the rules of 11.3 construct.
-    All(Vec<Lsp>),
+    /// `all`, with the set the rules of 11.3 construct, and the first place
+    /// where what it has besides is not known.
+    All {
+        names: Vec<Lsp>,
+        unknown: Option<Lsp>,
+    },
     /// The sensitivity clause of the final wait statement of an equivalent
     /// process (11.4 to 11.6); `guard` when it holds the signal GUARD of a
     /// guarded assignment.
@@ -165,9 +169,7 @@ pub fn process_shape_query(
     let body = hir::body(db, id);
     // The process body and the subprogram bodies declared in it, at any
     // depth: a signal assignment in a procedure declared in the process
-    // affects a driver of the process (LRM 10.5.2.2, 14.7.2), and the
-    // set `all` constructs takes in the subprograms the process is the
-    // parent of (11.3).
+    // affects a driver of the process (LRM 10.5.2.2, 14.7.2).
     let mut bodies = vec![id];
     let mut i = 0;
     while i < bodies.len() && bodies.len() < 4096 {
@@ -193,29 +195,42 @@ pub fn process_shape_query(
         }
     }
     let mut drivers = Vec::new();
-    let mut all = Vec::new();
-    let want_all = matches!(body.sensitivity, Some(Sensitivity::All));
-    for (n, b) in bodies.iter().enumerate() {
+    let mut an = Analyser::new(db, project, Arena::Body(id));
+    let own = body.stmts.iter();
+    own.for_each(|st| an.drivers(&st.kind, &mut drivers));
+    db.note_steps("process shape", body.stmts.len());
+    for b in &bodies[1..] {
         let mut an = Analyser::new(db, project, Arena::Body(*b));
-        // Within a subprogram, the formal signal parameters of it and of
-        // its parents are left out (11.3); its drivers are those of the
-        // actuals the calls associate with them (4.2.2.3).
-        an.skip_parameters = n > 0;
-        let from = all.len();
+        // The drivers of a subprogram are those of the actuals the calls
+        // associate with its formal signal parameters (4.2.2.3).
+        an.skip_parameters = true;
         for st in an.body.clone().stmts.iter() {
             an.drivers(&st.kind, &mut drivers);
-            if want_all {
-                an.all_rule(&st.kind, &mut all);
-            }
         }
-        in_order(&mut all[from..]);
         db.note_steps("process shape", an.body.stmts.len());
     }
     let sensitivity = match &body.sensitivity {
         None => Sens::None,
-        Some(Sensitivity::All) => Sens::All(dedup(all.into_iter().map(|n| n.1).collect())),
+        Some(Sensitivity::All) => {
+            let mut own = Vec::new();
+            for st in body.stmts.iter() {
+                an.all_rule(&st.kind, &mut own);
+            }
+            in_order(&mut own);
+            let mut names = Vec::with_capacity(own.len());
+            names.extend(own.into_iter().map(|(_, l)| {
+                let object = an.object(&l);
+                (l, object)
+            }));
+            // The process is a parent of the subprograms it calls (4.3).
+            let reads = super::reads::own_calls(&an);
+            let unknown = super::reads::called(db, project, &reads.calls, &mut names);
+            Sens::All {
+                names: super::reads::once(names).into_iter().map(|n| n.0).collect(),
+                unknown: reads.unknown.or(unknown),
+            }
+        }
         Some(Sensitivity::List(list)) => {
-            let mut an = Analyser::new(db, project, Arena::Body(id));
             Sens::List(dedup(list.iter().filter_map(|e| an.lsp(*e)).collect()))
         }
     };
@@ -248,12 +263,12 @@ impl<'a> Rule<'a> {
 
 /// A name of a signal that a rule adds to a set: the expression at its root,
 /// and its longest static prefix.
-type Found = (ExprId, Lsp);
+pub(super) type Found = (ExprId, Lsp);
 
 /// Put names in the order of the text, each where it begins. Expressions are
 /// numbered as they are written, operands before what applies to them, so
 /// the first of a name is the one at its root.
-fn in_order(names: &mut [Found]) {
+pub(super) fn in_order(names: &mut [Found]) {
     names.sort_by_key(|n| n.0);
 }
 
@@ -292,45 +307,36 @@ enum Root {
     Other,
 }
 
-struct Analyser<'a> {
-    db: &'a dyn Db,
-    project: Project,
-    arena: Arena,
-    body: Arc<hir::Body>,
-    facts: Arc<crate::infer::Inferred>,
-    res: FastMap<ExprId, Res>,
+pub(super) struct Analyser<'a> {
+    pub(super) db: &'a dyn Db,
+    pub(super) project: Project,
+    pub(super) arena: Arena,
+    pub(super) body: Arc<hir::Body>,
+    pub(super) facts: Arc<crate::infer::Inferred>,
+    pub(super) res: FastMap<ExprId, Res>,
     classes: Classes<'a>,
     /// Whether names of formal parameters are left out.
-    skip_parameters: bool,
+    pub(super) skip_parameters: bool,
 }
 
 impl<'a> Analyser<'a> {
-    fn new(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
+    pub(super) fn new(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
         let Arena::Body(b) = arena else {
             unreachable!("statements live in bodies")
         };
-        let resolved = crate::ty::narrowed(db, project, arena);
-        let mut res = FastMap::default();
-        for u in &resolved.uses {
-            if let Site::Expr(a, e) = &u.site
-                && *a == arena
-            {
-                res.entry(*e).or_insert_with(|| u.res.clone());
-            }
-        }
         Self {
             db,
             project,
             arena,
             body: hir::body(db, b),
             facts: crate::infer::infer_arena(db, project, arena),
-            res,
+            res: crate::infer::resolution(db, project, arena),
             classes: Classes::new(db, project, arena),
             skip_parameters: false,
         }
     }
 
-    fn expr(&self, e: ExprId) -> &Expr {
+    pub(super) fn expr(&self, e: ExprId) -> &Expr {
         self.body.expr(e)
     }
 
@@ -432,7 +438,7 @@ impl<'a> Analyser<'a> {
     /// The longest static prefix of `e`, a name whose root is a signal
     /// (LRM 8.1); None for any other expression and, with
     /// `skip_parameters`, for a formal parameter.
-    fn lsp(&mut self, e: ExprId) -> Option<Lsp> {
+    pub(super) fn lsp(&mut self, e: ExprId) -> Option<Lsp> {
         let chain = self.chain(e);
         (chain.root == Root::Signal).then(|| self.static_prefix(&chain))
     }
@@ -473,6 +479,46 @@ impl<'a> Analyser<'a> {
             arena: self.arena,
             expr: best,
         }
+    }
+
+    /// The object that `name` names as a whole.
+    pub(super) fn object(&self, name: &Lsp) -> Option<DeclKey> {
+        match self.res.get(&name.expr) {
+            Some(Res::Def(Def::Decl(k))) => Some(k.clone()),
+            _ => None,
+        }
+    }
+
+    /// The target of the alias that `name` is as a whole, with its arena,
+    /// where a process or subprogram declares the alias.
+    pub(super) fn local_alias(&self, name: &Lsp) -> Option<(Arena, ExprId)> {
+        let Some(Res::Def(Def::Decl(k))) = self.res.get(&name.expr) else {
+            return None;
+        };
+        let Arena::Body(b) = k.arena else { return None };
+        let (file, ast, key) = crate::infer::split(k.arena);
+        let d = crate::resolve::table_query(self.db, file, ast, key).find(k)?;
+        match hir::body(self.db, b).decl_data.get(d.0 as usize)? {
+            DeclData::Alias { target, .. } => Some((k.arena, *target)),
+            _ => None,
+        }
+    }
+
+    /// Whether `name`, in a body that instances of a generic package or
+    /// subprogram share, denotes the same signal in all of them: it is
+    /// declared outside such packages, and each index of the name is a
+    /// literal.
+    pub(super) fn is_same_in_instances(&self, name: &Lsp) -> bool {
+        let chain = self.chain(name.expr);
+        let literal = |a: &hir::Assoc| matches!(a.actual, Actual::Expr(x) if matches!(self.expr(x), Expr::Literal(_)));
+        let literals = chain.links.iter().all(|x| match self.expr(*x) {
+            Expr::Apply { args, .. } => args.iter().all(literal),
+            _ => true,
+        });
+        let (db, project) = (self.db, self.project);
+        literals
+            && matches!(self.res.get(&chain.end()), Some(Res::Def(Def::Decl(k)))
+                if !crate::eval::by_uninstantiated(db, project, k, &|_| false))
     }
 
     /// The rule of LRM 10.2 that constructs a sensitivity set from an
@@ -645,7 +691,7 @@ impl<'a> Analyser<'a> {
     /// The set the rules of LRM 11.3 construct from one statement of a
     /// process whose sensitivity list is `all`; statements nested in it are
     /// visited on their own.
-    fn all_rule(&mut self, kind: &StmtKind, out: &mut Vec<Found>) {
+    pub(super) fn all_rule(&mut self, kind: &StmtKind, out: &mut Vec<Found>) {
         match kind {
             StmtKind::Assert {
                 condition,
@@ -773,7 +819,10 @@ impl<'a> Analyser<'a> {
         let Some(Via::Overload(Overload::Decl(k))) = self.via(e) else {
             return Vec::new();
         };
-        let base = k.uninstantiated();
+        let called = super::reads::called_subprogram(self.db, self.project, k);
+        let Some(Overload::Decl(base)) = called else {
+            return Vec::new();
+        };
         let (file, ast, key) = crate::infer::split(base.arena);
         let table = crate::resolve::table_query(self.db, file, ast, key);
         let Some(d) = table.find(&base) else {

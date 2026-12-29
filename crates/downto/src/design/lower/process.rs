@@ -225,10 +225,24 @@ impl Build<'_> {
             ),
             Some(hir::Sensitivity::All) => {
                 let shape = self.shapes().get(s).cloned();
-                let Some(Sens::All(names)) = shape.as_ref().map(|s| &s.sensitivity) else {
+                let Some(Sens::All { names, unknown }) = shape.as_ref().map(|s| &s.sensitivity)
+                else {
                     return broken("a process sensitive to all signals has no such set");
                 };
-                Sensitivity::Inferred(self.sensitive(names, None, span)?)
+                let mut names = self.sensitive(names, None, span)?;
+                if let Some(Lsp { arena, expr }) = unknown {
+                    let gap = Gap::Read {
+                        at: vec![(*arena, Loc::Expr(*expr))],
+                        around: None,
+                        stop: Stop::Failed,
+                        limit: Some("is read in a subprogram whose signals are not known here"),
+                    };
+                    let what = "what else the process is sensitive to".to_owned();
+                    let at = self.at_expr(*arena, *expr, span);
+                    let u = self.unknown(gap, what, at);
+                    names.push(self.expr(Known::Unknown(u), ExprKind::Unknown(u), at));
+                }
+                Sensitivity::Inferred(names)
             }
         };
         let list = self.sequence(&body, &body.top)?;

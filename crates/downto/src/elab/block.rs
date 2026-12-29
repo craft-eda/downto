@@ -1144,7 +1144,11 @@ fn process<'a>(
     let sensitivity = match &shape.sensitivity {
         Sens::None => None,
         Sens::List(v) => Some((false, v.iter().flat_map(|l| render(l, cev, cx)).collect())),
-        Sens::All(v) => Some((true, v.iter().flat_map(|l| render(l, cev, cx)).collect())),
+        Sens::All { names, unknown } => {
+            let mut v: Vec<String> = names.iter().flat_map(|l| render(l, cev, cx)).collect();
+            v.extend(unknown.as_ref().map(|_| UNKNOWN.to_owned()));
+            Some((true, v))
+        }
         Sens::Implicit { names, guard } => {
             let mut v: Vec<String> = names.iter().flat_map(|l| render(l, cev, cx)).collect();
             if *guard {

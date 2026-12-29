@@ -237,6 +237,8 @@ impl Default for Database {
                 .ingredient::<crate::elab::configuration_rejected_query>()
                 .ingredient::<crate::elab::shapes_query>()
                 .ingredient::<crate::elab::process_shape_query>()
+                .ingredient::<crate::elab::reads_query>()
+                .ingredient::<crate::elab::reached_query>()
                 .ingredient::<crate::validate::unit_diagnostics_query>()
                 .ingredient::<crate::validate::unit_links_query>()
                 .ingredient::<crate::validate::unit_cycle_notes_query>()
