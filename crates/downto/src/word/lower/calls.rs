@@ -179,7 +179,7 @@ impl Calls {
             },
             s => s,
         }));
-        (self.list.len() > first).then(|| Steps(first as u32, self.list.len() as u32))
+        (self.list.len() > first).then_some(Steps(first as u32, self.list.len() as u32))
     }
 }
 
