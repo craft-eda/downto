@@ -14,7 +14,7 @@
 //! What a process reads and does is looked at as it is executed. Its
 //! expressions stand behind those of the unit until the end. Then only those
 //! stay that an item uses, and none if the process is refused.
-use super::calls::{Active, Bound, Step as CallStep};
+use super::calls::{Active, Bound, Do};
 use super::cases::{Cases, Test};
 use super::edges::{Edges, Truth};
 use super::flow::{self, End, Goal, Jump, Loop, Names, Written};
@@ -40,7 +40,6 @@ use crate::word::names::{
     Difference, End as NameEnd, Exprs, Name, Shape, name, name_in, overlap, shown,
 };
 use std::borrow::Cow;
-use std::rc::Rc;
 
 /// What a part of a signal or variable has at a point of the execution.
 #[derive(Clone, Copy)]
@@ -137,16 +136,10 @@ pub(super) enum Task<'a> {
     Iterate,
     /// Look at the condition of the innermost loop, whose calls are done.
     Advance,
-    /// Execute the calls before a statement, from the one with the number on.
-    Calls(Rc<[CallStep]>, usize),
     /// The statement whose calls are done.
     Ready(StmtId),
-    /// Elaborate the local objects of the innermost call.
-    Locals(std::slice::Iter<'a, ObjectId>),
-    /// Give one of them its value, whose calls are done.
-    Local(ObjectId, ExprId),
-    /// End the innermost call.
-    Leave,
+    /// Go on with a call.
+    Call(Do<'a>),
 }
 
 /// A step in the evaluation of an expression of the design.
@@ -190,6 +183,8 @@ pub(super) struct Run<'a> {
     /// Whether the process has a loop or a call. Operations with static values are then
     /// computed.
     pub has_loop: bool,
+    /// Whether it can call a subprogram.
+    pub has_call: bool,
     /// The expressions of such a process that have been looked at.
     checked: FastSet<ExprId>,
     /// The names that are assigned, where these are asked for.
@@ -359,6 +354,7 @@ impl<'a> Lower<'a> {
             dead: None,
             changes: 0,
             has_loop,
+            has_call: !reached.is_empty(),
             checked: FastSet::default(),
             written: is_open.then(Written::default),
             cases: Cases::default(),
@@ -473,8 +469,10 @@ impl<'a> Lower<'a> {
         run.cases = Cases::default();
         run.origins.clear();
         run.assertions.clear();
-        run.calls = Active::default();
-        self.bound.clear();
+        if run.has_call {
+            run.calls = Active::default();
+            self.bound.clear();
+        }
         self.outcomes(run, waits, faults)
     }
 
@@ -736,47 +734,32 @@ impl<'a> Lower<'a> {
         mut todo: Vec<Task<'a>>,
         faults: &mut Faults<'_>,
     ) -> bool {
+        let unit = self.unit;
         while let Some(task) = todo.pop() {
-            let id = match task {
+            let s = match task {
                 // The statements after a jump are not reached.
                 Task::List(_) if run.dead.is_some() => continue,
                 Task::List(mut list) => {
                     let Some(&id) = list.next() else { continue };
                     todo.push(Task::List(list));
-                    let span = self.unit.stmts[id.index()].span;
-                    if !self.step(run, 1, span, faults) {
+                    let s = &unit.stmts[id.index()];
+                    if !self.step(run, 1, s.span, faults) {
                         return false;
                     }
-                    if let Some(steps) = self.before(id) {
+                    if run.has_call
+                        && let Some(steps) = self.before(id)
+                    {
                         run.values.forget(self.unit.exprs.len());
                         run.calls.results.clear();
                         todo.push(Task::Ready(id));
-                        todo.push(Task::Calls(steps, 0));
+                        todo.push(Task::Call(Do::Steps(steps)));
                         continue;
                     }
-                    id
+                    s
                 }
-                Task::Ready(id) => id,
-                Task::Calls(steps, at) => {
-                    if !self.next_step(run, steps, at, &mut todo, faults) {
-                        return false;
-                    }
-                    continue;
-                }
-                Task::Locals(list) => {
-                    if !self.local(run, list, &mut todo, faults) {
-                        return false;
-                    }
-                    continue;
-                }
-                Task::Local(o, e) => {
-                    if !self.local_value(run, o, e, faults) {
-                        return false;
-                    }
-                    continue;
-                }
-                Task::Leave => {
-                    if !self.end_call(run, faults) {
+                Task::Ready(id) => &unit.stmts[id.index()],
+                Task::Call(what) => {
+                    if !self.go_on(run, what, &mut todo, faults) {
                         return false;
                     }
                     continue;
@@ -806,8 +789,6 @@ impl<'a> Lower<'a> {
                     continue;
                 }
             };
-            let unit = self.unit;
-            let s = &unit.stmts[id.index()];
             run.values.forget(unit.exprs.len());
             match &s.kind {
                 StmtKind::Null => {}
@@ -1085,7 +1066,7 @@ impl<'a> Lower<'a> {
         faults: &mut Faults<'_>,
     ) -> Slot {
         // What a call leaves in its own variables is nothing.
-        if run.has_loop && !run.signals[atom] && slots.iter().all(|s| s.is_like(&slots[0])) {
+        if run.has_call && !run.signals[atom] && slots.iter().all(|s| s.is_like(&slots[0])) {
             return slots[0];
         }
         let delay = slots.iter().find_map(|s| s.delay);
@@ -1111,7 +1092,12 @@ impl<'a> Lower<'a> {
                 let hold = kept.then(|| self.hold(run, atom));
                 let kind = select(conditions, slots, hold);
                 let ty = self.types.of(run.atoms.list[atom].shape);
-                match self.joined_type(ty, slots) {
+                // Only a call leaves values with index ranges of their own.
+                let ty = match run.has_call {
+                    true => self.joined_type(ty, slots),
+                    false => Some(ty),
+                };
+                match ty {
                     None => {
                         later(
                             faults,
@@ -1207,6 +1193,19 @@ impl<'a> Lower<'a> {
         e: ExprId,
         faults: &mut Faults<'_>,
     ) -> Option<ExprId> {
+        match run.has_call {
+            true => self.value_in::<true>(run, e, faults),
+            false => self.value_in::<false>(run, e, faults),
+        }
+    }
+
+    /// The value of `e` in a process that `CALLS` a subprogram or has no call.
+    fn value_in<const CALLS: bool>(
+        &mut self,
+        run: &mut Run<'a>,
+        e: ExprId,
+        faults: &mut Faults<'_>,
+    ) -> Option<ExprId> {
         let mut todo = std::mem::take(&mut run.todo);
         todo.push(Eval::Enter(e, true));
         let mut below = std::mem::take(&mut run.below);
@@ -1216,30 +1215,23 @@ impl<'a> Lower<'a> {
                     if run.values.has(e) {
                         continue;
                     }
+                    let kind = &self.unit.exprs[e.index()].kind;
                     below.clear();
-                    if outermost && self.links(e, &mut below) {
+                    let is_read = outermost
+                        && match kind {
+                            design::ExprKind::Object(o) => self.is_variable(*o),
+                            design::ExprKind::Index { .. }
+                            | design::ExprKind::Slice { .. }
+                            | design::ExprKind::Field { .. } => self.links(e, &mut below),
+                            _ => false,
+                        };
+                    if is_read {
                         todo.push(Eval::Read(e));
                         todo.extend(below.iter().rev().map(|b| Eval::Enter(*b, true)));
                         continue;
                     }
-                    let kind = &self.unit.exprs[e.index()].kind;
-                    if self.calls.has(e) {
-                        if let design::ExprKind::Call(design::Call {
-                            callee: Callee::Subprogram(_),
-                            ..
-                        }) = kind
-                        {
-                            let value = run.calls.results.get(&e).copied();
-                            if value.is_none() && !run.calls.asserts {
-                                self.no_result(e, faults);
-                            }
-                            run.put(e, value.flatten());
-                            continue;
-                        }
-                        if let Some((a, ..)) = self.short(e) {
-                            todo.extend([Eval::Short(e), Eval::Enter(a, true)]);
-                            continue;
-                        }
+                    if CALLS && self.calls.has(e) && self.enter_call(run, e, &mut todo, faults) {
+                        continue;
                     }
                     // These have a fault or stand in an assertion, and the
                     // prefix of an attribute is not read.
@@ -1267,7 +1259,7 @@ impl<'a> Lower<'a> {
                     );
                     operands(kind, &mut below);
                     if below.is_empty() {
-                        self.build_value(run, e, &below);
+                        self.build_value::<CALLS>(run, e, &below);
                         continue;
                     }
                     todo.push(Eval::Build(e));
@@ -1277,19 +1269,9 @@ impl<'a> Lower<'a> {
                 Eval::Build(e) => {
                     below.clear();
                     operands(&self.unit.exprs[e.index()].kind, &mut below);
-                    self.build_value(run, e, &below);
+                    self.build_value::<CALLS>(run, e, &below);
                 }
-                Eval::Short(e) => {
-                    let Some((a, b, decides)) = self.short(e) else {
-                        continue;
-                    };
-                    let left = run.value(a);
-                    if left.and_then(|x| self.decided(run, x)) == Some(decides) {
-                        run.put(e, left);
-                    } else {
-                        todo.extend([Eval::Build(e), Eval::Enter(b, true)]);
-                    }
-                }
+                Eval::Short(e) => self.after_left(run, e, &mut todo),
                 Eval::Read(e) => {
                     let value = self.read(run, e, faults);
                     run.put(e, value);
@@ -1301,11 +1283,54 @@ impl<'a> Lower<'a> {
         run.value(e)
     }
 
+    /// Begin with `e`, which is a call that is executed or has one in it. False
+    /// if it is evaluated as any other expression.
+    #[inline(never)]
+    fn enter_call(
+        &self,
+        run: &mut Run<'a>,
+        e: ExprId,
+        todo: &mut Vec<Eval>,
+        faults: &mut Faults<'_>,
+    ) -> bool {
+        if let design::ExprKind::Call(design::Call {
+            callee: Callee::Subprogram(_),
+            ..
+        }) = &self.unit.exprs[e.index()].kind
+        {
+            let value = run.calls.results.get(&e).copied();
+            if value.is_none() && !run.calls.asserts {
+                self.no_result(e, faults);
+            }
+            run.put(e, value.flatten());
+            return true;
+        }
+        let Some((a, ..)) = self.short(e) else {
+            return false;
+        };
+        todo.extend([Eval::Short(e), Eval::Enter(a, true)]);
+        true
+    }
+
+    /// Go on with the `and` or `or` `e`, whose left operand has its value.
+    #[inline(never)]
+    fn after_left(&self, run: &mut Run<'a>, e: ExprId, todo: &mut Vec<Eval>) {
+        let Some((a, b, decides)) = self.short(e) else {
+            return;
+        };
+        let left = run.value(a);
+        if left.and_then(|x| self.decided(run, x)) == Some(decides) {
+            run.put(e, left);
+        } else {
+            todo.extend([Eval::Build(e), Eval::Enter(b, true)]);
+        }
+    }
+
     /// Give `e` its value, once its operands `below` have theirs.
-    fn build_value(&mut self, run: &mut Run<'a>, e: ExprId, below: &[ExprId]) {
+    fn build_value<const CALLS: bool>(&mut self, run: &mut Run<'a>, e: ExprId, below: &[ExprId]) {
         let x = &self.unit.exprs[e.index()];
-        if let design::ExprKind::Object(o) = &x.kind
-            && !self.bound.is_empty()
+        if CALLS
+            && let design::ExprKind::Object(o) = &x.kind
             && let Some(a) = self.bound.get(o)
         {
             let value = a.value;
@@ -1329,9 +1354,21 @@ impl<'a> Lower<'a> {
         run.put(e, value);
     }
 
+    /// Whether the object is a variable of a process or of a call.
+    #[inline]
+    pub(super) fn is_variable(&self, o: ObjectId) -> bool {
+        match self.unit.objects[o.index()].kind {
+            ObjectKind::Variable { shared } => !shared,
+            // Any other one stands for something else.
+            ObjectKind::Parameter => !self.bound.contains_key(&o),
+            _ => false,
+        }
+    }
+
     /// Whether `e` is the name of a variable of a process or of a part of it.
     /// Its indexes are added to `indexes`. A conversion around a name is none:
     /// it can lead to another type.
+    #[inline]
     pub(super) fn links(&self, mut e: ExprId, indexes: &mut Vec<ExprId>) -> bool {
         let exprs = &self.unit.exprs;
         if let design::ExprKind::Convert(_) = exprs[e.index()].kind {
@@ -1341,12 +1378,7 @@ impl<'a> Lower<'a> {
             let before = indexes.len();
             e = match &exprs[e.index()].kind {
                 design::ExprKind::Object(o) => {
-                    let is_variable = match self.unit.objects[o.index()].kind {
-                        ObjectKind::Variable { shared } => !shared,
-                        // Any other one stands for something else.
-                        ObjectKind::Parameter => !self.bound.contains_key(o),
-                        _ => false,
-                    };
+                    let is_variable = self.is_variable(*o);
                     if !is_variable {
                         indexes.clear();
                     }
@@ -1379,7 +1411,9 @@ impl<'a> Lower<'a> {
         };
         let mut n = name_in(self.unit, &self.types, &now, e)?;
         let x = &self.unit.exprs[e.index()];
-        self.check_shared(run, &n, false, x.span, faults);
+        if run.has_call {
+            self.check_shared(run, &n, false, x.span, faults);
+        }
         // A slice without elements is one of what it is a slice of.
         let empty = match n.is_null() {
             true => n.part.pop(),
@@ -1577,6 +1611,7 @@ impl<'a> Lower<'a> {
     }
 
     /// Give the index expressions of the name `target` their values.
+    #[inline]
     pub(super) fn evaluate_indexes(
         &mut self,
         run: &mut Run<'a>,
@@ -1614,6 +1649,7 @@ impl<'a> Lower<'a> {
     /// Give the target the value `data`, once its indexes have theirs. False if
     /// that takes too many steps.
     #[allow(clippy::too_many_arguments)]
+    #[inline]
     pub(super) fn store(
         &mut self,
         run: &mut Run<'a>,
@@ -1657,7 +1693,9 @@ impl<'a> Lower<'a> {
             *t = self.types.of(p.name.view);
         }
         for p in &pieces {
-            self.check_effect(run, &p.name, x.span, faults);
+            if run.has_call {
+                self.check_effect(run, &p.name, x.span, faults);
+            }
             if is_signal {
                 self.driven(&p.name, x.span, true, faults);
             } else {

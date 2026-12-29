@@ -5,7 +5,8 @@
 //! statements do and their model stays that of the process. A parameter has the
 //! name of what is associated with it and hides that, so the text of the body
 //! stays too. The rest of an iteration that `next` leaves becomes the rest of a
-//! call that `return` leaves.
+//! call that `return` leaves. The actual for a variable can be one of its other
+//! names: an alias, and for an input a qualified expression or a conversion.
 use crate::word::common::mutate::Rng;
 use super::{INPUTS, Kind, PORT, SIGNALS, St, VARIABLES, compare, flow};
 use crate::word::number;
@@ -102,19 +103,55 @@ impl Outline<'_> {
         if self.rng.below(3) == 0 {
             text.push_str("return;\nx := 'U';\n");
         }
-        let (name, head, call) = self.head(Class::Procedure, &format!("{own}{text}"), at);
+        let (name, head, call) = self.head(Class::Procedure, &format!("{own}{text}"), at, decls);
         let _ = write!(decls, "procedure {name}{head} is\n{own}begin\n{text}end procedure;\n");
         let _ = writeln!(out, "{name}{call};");
     }
 
-    /// The name of a subprogram, its parameters and the actuals.
-    fn head(&mut self, class: Class, text: &str, at: &At) -> (String, String, String) {
+    /// Another name of the variable `name`, or an expression with its value.
+    fn other_name(&mut self, class: Class, name: &str, decls: &mut String) -> String {
+        let mut text = name.to_owned();
+        for _ in 0..self.rng.below(3) {
+            text = match self.rng.below(4) {
+                1 if class == Class::Function => match name {
+                    "x" => format!("std_logic'({text})"),
+                    "z" => format!("std_logic_vector'({text})"),
+                    "m" => format!("pair'({text})"),
+                    _ => format!("integer'({text})"),
+                },
+                2 if class == Class::Function && name == "z" => format!("std_logic_vector({text})"),
+                2 if class == Class::Function && name == "n" => format!("integer({text})"),
+                3 if class == Class::Function => format!("({text})"),
+                // An alias is that of a name.
+                _ if text.contains('(') => text,
+                _ => {
+                    self.count += 1;
+                    let alias = format!("o{}", self.count);
+                    let _ = writeln!(decls, "alias {alias} is {text};");
+                    alias
+                }
+            };
+        }
+        text
+    }
+
+    /// The name of a subprogram, its parameters and the actuals. What these
+    /// need is added to `decls`.
+    fn head(
+        &mut self,
+        class: Class,
+        text: &str,
+        at: &At,
+        decls: &mut String,
+    ) -> (String, String, String) {
         self.count += 1;
-        let mut list: Vec<(String, String)> = Vec::new();
+        let own = self.count;
+        // The parameters, their names and the actuals.
+        let mut list: Vec<(String, String, String)> = Vec::new();
         for d in &at.loops {
             let name = format!("j{d}");
             if has(text, &name) {
-                list.push((format!("{name} : integer"), name));
+                list.push((format!("{name} : integer"), name.clone(), name));
             }
         }
         for (k, (name, mark, ..)) in SIGNALS.iter().enumerate() {
@@ -133,26 +170,28 @@ impl Outline<'_> {
                 // Any part of it can be read in an index or a value.
                 _ => format!("signal {name} : inout {mark}"),
             };
-            list.push((head, (*name).to_owned()));
+            list.push((head, (*name).to_owned(), (*name).to_owned()));
         }
         for (name, mark, _) in VARIABLES {
             if self.rng.below(2) == 0 || !has(text, name) || name == "z" && has(text, "za") {
                 continue;
             }
-            list.push(match class {
-                Class::Procedure => (format!("variable {name} : inout {mark}"), name.to_owned()),
-                Class::Function => (format!("{name} : {mark}"), name.to_owned()),
-            });
+            let head = match class {
+                Class::Procedure => format!("variable {name} : inout {mark}"),
+                Class::Function => format!("{name} : {mark}"),
+            };
+            let actual = self.other_name(class, name, decls);
+            list.push((head, name.to_owned(), actual));
         }
-        let name = format!("q{}", self.count);
+        let name = format!("q{own}");
         if list.is_empty() {
             return (name, String::new(), String::new());
         }
         let head: Vec<_> = list.iter().map(|p| p.0.as_str()).collect();
         let head = format!("({})", head.join("; "));
         let is_named = self.rng.below(3) == 0;
-        let mut call: Vec<String> = list.into_iter().map(|(_, a)| match is_named {
-            true => format!("{a} => {a}"),
+        let mut call: Vec<String> = list.into_iter().map(|(_, p, a)| match is_named {
+            true => format!("{p} => {a}"),
             false => a,
         }).collect();
         if is_named {
@@ -166,7 +205,7 @@ impl Outline<'_> {
         if self.rng.below(3) > 0 {
             return text.to_owned();
         }
-        let (name, head, call) = self.head(Class::Function, text, at);
+        let (name, head, call) = self.head(Class::Function, text, at, decls);
         let body = match (ty, self.rng.below(3)) {
             ("boolean", 0) => format!("if {text} then\nreturn true;\nend if;\nreturn false;\n"),
             ("boolean", _) => format!("return {text};\n"),

@@ -22,7 +22,6 @@ use crate::design::{
 };
 use crate::word::model::{self, Driven, Reason, StateId};
 use crate::word::names::{Name, Shape, overlap, shown};
-use std::rc::Rc;
 
 /// What a parameter or another object of a subprogram stands for in a call.
 pub(super) struct Actual {
@@ -47,6 +46,23 @@ pub(super) enum Step {
     },
 }
 
+/// Steps in [`Calls::list`], from the first to the one behind the last.
+#[derive(Clone, Copy)]
+pub(super) struct Steps(u32, u32);
+
+/// What is left to do for a call.
+#[derive(Clone, Copy)]
+pub(super) enum Do<'a> {
+    /// Execute the calls before a statement or expression.
+    Steps(Steps),
+    /// Elaborate the local objects of the innermost call.
+    Locals(&'a [ObjectId]),
+    /// Give one of them its value, whose calls are done.
+    Local(ObjectId, ExprId),
+    /// End the innermost call.
+    Leave,
+}
+
 /// The calls of a unit.
 #[derive(Default)]
 pub(super) struct Calls {
@@ -58,10 +74,11 @@ pub(super) struct Calls {
     /// The subprogram that has each object.
     owner: FastMap<ObjectId, usize>,
     /// What comes before each statement and each other expression.
-    steps: FastMap<StmtId, Option<Rc<[Step]>>>,
-    alone: FastMap<ExprId, Option<Rc<[Step]>>>,
+    steps: FastMap<StmtId, Option<Steps>>,
+    alone: FastMap<ExprId, Option<Steps>>,
+    list: Vec<Step>,
     /// The subprograms that each one calls itself.
-    below: FastMap<usize, Rc<[usize]>>,
+    below: FastMap<usize, Vec<usize>>,
 }
 
 /// A call that is executed.
@@ -149,6 +166,20 @@ impl Calls {
 
     pub fn has(&self, e: ExprId) -> bool {
         self.exprs.get(e.index()).copied().unwrap_or(false)
+    }
+
+    /// Keep the steps of a statement or expression.
+    fn keep(&mut self, steps: Vec<Step>) -> Option<Steps> {
+        let first = self.list.len();
+        self.list.extend(steps.into_iter().map(|s| match s {
+            Step::Skip { left, decides, to } => Step::Skip {
+                left,
+                decides,
+                to: first + to,
+            },
+            s => s,
+        }));
+        (self.list.len() > first).then(|| Steps(first as u32, self.list.len() as u32))
     }
 }
 
@@ -310,7 +341,6 @@ impl<'a> Lower<'a> {
                             self.called(e, &mut list);
                         }
                     }
-                    let list: Rc<[usize]> = list.into();
                     self.calls.below.insert(s, list.clone());
                     list
                 }
@@ -404,12 +434,12 @@ impl<'a> Lower<'a> {
     }
 
     /// What comes before the statement `s`, if it has calls.
-    pub(super) fn before(&mut self, s: StmtId) -> Option<Rc<[Step]>> {
+    pub(super) fn before(&mut self, s: StmtId) -> Option<Steps> {
         if self.calls.exprs.is_empty() {
             return None;
         }
         if let Some(steps) = self.calls.steps.get(&s) {
-            return steps.clone();
+            return *steps;
         }
         let kind = &self.unit.stmts[s.index()].kind;
         let mut list = exprs_of(kind);
@@ -452,23 +482,23 @@ impl<'a> Lower<'a> {
             }
             _ => list.iter().for_each(|e| self.schedule(*e, &mut steps)),
         }
-        let steps: Option<Rc<[Step]>> = (!steps.is_empty()).then(|| steps.into());
-        self.calls.steps.insert(s, steps.clone());
+        let steps = self.calls.keep(steps);
+        self.calls.steps.insert(s, steps);
         steps
     }
 
     /// The same for an expression that is evaluated alone.
-    pub(super) fn before_value(&mut self, e: ExprId) -> Option<Rc<[Step]>> {
+    pub(super) fn before_value(&mut self, e: ExprId) -> Option<Steps> {
         if !self.calls.has(e) {
             return None;
         }
         if let Some(steps) = self.calls.alone.get(&e) {
-            return steps.clone();
+            return *steps;
         }
         let mut steps = Vec::new();
         self.schedule(e, &mut steps);
-        let steps: Option<Rc<[Step]>> = (!steps.is_empty()).then(|| steps.into());
-        self.calls.alone.insert(e, steps.clone());
+        let steps = self.calls.keep(steps);
+        self.calls.alone.insert(e, steps);
         steps
     }
 
@@ -557,18 +587,19 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// Go on with the step `at` of `steps`. False if that takes too many steps.
-    pub(super) fn next_step(
+    /// Execute the `steps`. False if that takes too many steps.
+    fn next_step(
         &mut self,
         run: &mut Run<'a>,
-        steps: Rc<[Step]>,
-        mut at: usize,
+        Steps(at, end): Steps,
         todo: &mut Vec<Task<'a>>,
         faults: &mut Faults<'_>,
     ) -> bool {
-        while let Some(step) = steps.get(at) {
+        let mut at = at as usize;
+        while at < end as usize {
+            let step = self.calls.list[at];
             at += 1;
-            match *step {
+            match step {
                 Step::Skip { left, decides, to } => {
                     let x = self.evaluate(run, left, faults);
                     if x.and_then(|x| self.decided(run, x)) == Some(decides) {
@@ -581,7 +612,7 @@ impl<'a> Lower<'a> {
                         continue;
                     };
                     let count = todo.len();
-                    todo.push(Task::Calls(steps.clone(), at));
+                    todo.push(Task::Call(Do::Steps(Steps(at as u32, end))));
                     match self.call(run, c, Some(e), x.span, todo, faults) {
                         None => return false,
                         Some(true) => return true,
@@ -594,6 +625,56 @@ impl<'a> Lower<'a> {
             }
         }
         true
+    }
+
+    /// Go on with a call. False if that takes too many steps.
+    #[cold]
+    pub(super) fn go_on(
+        &mut self,
+        run: &mut Run<'a>,
+        what: Do<'a>,
+        todo: &mut Vec<Task<'a>>,
+        faults: &mut Faults<'_>,
+    ) -> bool {
+        match what {
+            Do::Steps(steps) => self.next_step(run, steps, todo, faults),
+            Do::Locals(list) => self.local(run, list, todo, faults),
+            Do::Local(o, e) => self.local_value(run, o, e, faults),
+            Do::Leave => self.end_call(run, faults),
+        }
+    }
+
+    /// The variable, or the part of it, that the actual `e` denotes, with the
+    /// values that its indexes have now: behind aliases, conversions and
+    /// qualified expressions too, as each can give the variable itself to a
+    /// parameter (LRM 4.2.2.2, 6.6.2). None where it is a value of its own.
+    fn denoted(
+        &mut self,
+        run: &mut Run<'a>,
+        mut e: ExprId,
+        faults: &mut Faults<'_>,
+    ) -> Option<(Driven, Vec<design::Selector>)> {
+        let kind = |e: ExprId| &self.unit.exprs[e.index()].kind;
+        while let ExprKind::Convert(x) | ExprKind::Qualify(x) = kind(e) {
+            e = *x;
+        }
+        let mut root = e;
+        let o = loop {
+            root = match kind(root) {
+                ExprKind::Object(o) => break *o,
+                ExprKind::Index { prefix, .. }
+                | ExprKind::Slice { prefix, .. }
+                | ExprKind::Field { prefix, .. } => *prefix,
+                ExprKind::Convert(x) | ExprKind::Qualify(x) => *x,
+                _ => return None,
+            };
+        };
+        if !self.is_variable(o) {
+            return None;
+        }
+        self.evaluate_indexes(run, e, faults);
+        let part = self.name_now(run, e).map(|n| n.part);
+        Some((Driven::Object(o), part.unwrap_or_default()))
     }
 
     /// Begin a call: what is left to do is added to `todo`. False where it has
@@ -657,24 +738,19 @@ impl<'a> Lower<'a> {
                 let kind = &self.types.get(t).kind;
                 matches!(kind, TypeKind::Array { .. } | TypeKind::Record { .. })
             });
-            let is_variable = self.links(x, &mut Vec::new());
-            if is_variable && !is_function {
-                // The indexes have values only once they are evaluated.
-                let written = p.mode != Some(Mode::In);
-                self.evaluate_indexes(run, x, faults);
-                if let Some(n) = self.name_now(run, x) {
-                    let of_call = match n.of {
-                        Driven::Object(o) => run.call_of(&self.calls, o),
-                        _ => None,
-                    };
-                    let of = Shared {
-                        of: n.of,
-                        part: n.part,
-                        of_call,
-                        written,
-                    };
-                    shared.push((of, is_composite, place));
-                }
+            // A function assigns nothing but what is its own.
+            if !is_function && let Some((of, part)) = self.denoted(run, x, faults) {
+                let of_call = match of {
+                    Driven::Object(o) => run.call_of(&self.calls, o),
+                    _ => None,
+                };
+                let of = Shared {
+                    of,
+                    part,
+                    of_call,
+                    written: p.mode != Some(Mode::In),
+                };
+                shared.push((of, is_composite, place));
             }
             match (p.class, p.mode) {
                 (ParameterClass::File, _) => {
@@ -720,7 +796,8 @@ impl<'a> Lower<'a> {
                     ));
                 }
                 (ParameterClass::Variable, mode) => {
-                    if !is_variable || !self.is_view(x) {
+                    let mut indexes = Vec::new();
+                    if !self.links(x, &mut indexes) || !self.is_view(x) {
                         later(
                             faults,
                             place,
@@ -733,8 +810,6 @@ impl<'a> Lower<'a> {
                         _ => Some(self.evaluate(run, x, faults)),
                     };
                     values.push((p.object, value, place));
-                    let mut indexes = Vec::new();
-                    self.links(x, &mut indexes);
                     let indexes = indexes.into_iter().map(|i| (i, run.value(i))).collect();
                     out.push(Out {
                         formal: p.object,
@@ -798,9 +873,9 @@ impl<'a> Lower<'a> {
                 return None;
             }
         }
-        todo.push(Task::Leave);
+        todo.push(Task::Call(Do::Leave));
         todo.push(Task::List(body.iter()));
-        todo.push(Task::Locals(sub.locals.iter()));
+        todo.push(Task::Call(Do::Locals(&sub.locals)));
         Some(true)
     }
 
@@ -945,14 +1020,15 @@ impl<'a> Lower<'a> {
 
     /// Elaborate the next local object of a call (LRM 14.6). False if that
     /// takes too many steps.
-    pub(super) fn local(
+    fn local(
         &mut self,
         run: &mut Run<'a>,
-        mut list: std::slice::Iter<'a, ObjectId>,
+        mut list: &'a [ObjectId],
         todo: &mut Vec<Task<'a>>,
         faults: &mut Faults<'_>,
     ) -> bool {
-        while let Some(&o) = list.next() {
+        while let Some((&o, rest)) = list.split_first() {
+            list = rest;
             let object = &self.unit.objects[o.index()];
             if let ObjectKind::File { .. } = object.kind {
                 faults.add(Reason::SideEffect, object.span, "a file is declared");
@@ -960,11 +1036,11 @@ impl<'a> Lower<'a> {
             }
             match object.init {
                 Some(Init::Expr(e)) => {
-                    todo.push(Task::Locals(list));
-                    todo.push(Task::Local(o, e));
+                    todo.push(Task::Call(Do::Locals(list)));
+                    todo.push(Task::Call(Do::Local(o, e)));
                     if let Some(steps) = self.before_value(e) {
                         run.calls.results.clear();
-                        todo.push(Task::Calls(steps, 0));
+                        todo.push(Task::Call(Do::Steps(steps)));
                     }
                     return true;
                 }
@@ -982,7 +1058,7 @@ impl<'a> Lower<'a> {
 
     /// Give a local object the value of `e`. False if that takes too many
     /// steps.
-    pub(super) fn local_value(
+    fn local_value(
         &mut self,
         run: &mut Run<'a>,
         o: ObjectId,
@@ -1073,7 +1149,7 @@ impl<'a> Lower<'a> {
     }
 
     /// End the innermost call. False if that takes too many steps.
-    pub(super) fn end_call(&mut self, run: &mut Run<'a>, faults: &mut Faults<'_>) -> bool {
+    fn end_call(&mut self, run: &mut Run<'a>, faults: &mut Faults<'_>) -> bool {
         let Some(number) = run.calls.list.len().checked_sub(1) else {
             return true;
         };

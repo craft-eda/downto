@@ -10,9 +10,9 @@
 //!
 //! It reads the design alone, and of the sources only what a part that the
 //! design does not have could hold. This version lowers concurrent signal
-//! assignments, and processes with one place to wait with the
-//! subprograms that they call: combinational ones, registers and latches, with
-//! the variables that they store.
+//! assignments, and processes with one place to wait with the subprograms that
+//! they call: combinational ones, registers and latches, with the variables
+//! that they store.
 mod activity;
 mod expr;
 mod lower;
@@ -42,10 +42,11 @@ pub const VERSION: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WordLimits {
     /// The most steps that the execution of one process takes. A step is a
-    /// statement executed, a call with its parameters and local objects, a value joined, once for each choice where a case
-    /// statement chooses it, a part that an assignment or a read takes beyond
-    /// the first, an expression followed to a value that a driver keeps, or one
-    /// looked at to compare what two runs leave.
+    /// statement executed, a call with its parameters and local objects, a
+    /// value joined, once for each choice where a case statement chooses it, a
+    /// part that an assignment or a read takes beyond the first, an expression
+    /// followed to a value that a driver keeps, or one looked at to compare
+    /// what two runs leave.
     pub max_steps: u64,
 }
 

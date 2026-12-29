@@ -9,8 +9,8 @@ use crate::hir::{DeclKind, EntityClass, ObjectClass, Purity, SubprogramForm};
 use crate::index::{UnitSource, file_units};
 use crate::infer::{arenas, infer_arena, is_standard_foreign};
 use crate::resolve::{DeclKey, Def, describe};
+use crate::syntax::SyntaxKind;
 use crate::syntax::ast::{self, AstNode, LibraryUnit};
-use crate::syntax::{SyntaxKind, SyntaxNode};
 use crate::ty::{DeclTy, decl_kind, decl_type};
 
 /// What can observe signals without being in the design.
@@ -90,7 +90,7 @@ impl<'a> Drivers<'a> {
 
     /// Whether the process statement at `at`, or with its label there, is one.
     /// The design has the subprograms with their names at `called`.
-    pub fn has(&self, at: SourceSpan, called: &[SourceSpan]) -> bool {
+    pub fn has(&self, at: SourceSpan, called: impl FnOnce() -> Vec<SourceSpan>) -> bool {
         let file = self.files.get(&self.design.files[at.file as usize].id);
         let Some(file) = file else { return false };
         let range = at.start..at.end;
@@ -101,43 +101,65 @@ impl<'a> Drivers<'a> {
             next = n.child_containing(&range);
         }
         let part = next.and_then(|p| p.first_child_of(SyntaxKind::DeclarativePart));
-        part.is_some_and(|p| {
-            use SyntaxKind::{SubprogramBody, SubprogramInstantiation};
-            // A body within another one stands after it.
-            let bodies = p.descendants().filter(|n| n.kind() == SubprogramBody);
-            let bodies: Vec<_> = bodies.map(|n| (n.text_range(), n)).collect();
-            let of = |s: &SourceSpan| {
-                let is_in = |r: &std::ops::Range<usize>| r.contains(&s.start);
-                bodies
-                    .iter()
-                    .rposition(|(r, _)| s.file == at.file && is_in(r))
-            };
-            let called: Vec<usize> = called.iter().filter_map(of).collect();
-            let mut list = bodies.iter().enumerate();
-            list.any(|(i, (_, n))| !called.contains(&i) && can_drive(n))
-                || p.descendants().any(|n| n.kind() == SubprogramInstantiation)
+        let Some(part) = part else { return false };
+        // The bodies, each before those in it, and where a statement is that can
+        // drive a signal.
+        let (mut bodies, mut drives) = (Vec::new(), Vec::new());
+        for n in part.descendants() {
+            match n.kind() {
+                SyntaxKind::SubprogramInstantiation => return true,
+                SyntaxKind::SubprogramBody => bodies.push(n.text_range()),
+                k if can_drive(k) => drives.push(n.text_range().start),
+                _ => {}
+            }
+        }
+        if bodies.is_empty() || drives.is_empty() {
+            return false;
+        }
+        let mut called: Vec<usize> = called()
+            .iter()
+            .filter(|s| s.file == at.file)
+            .map(|s| s.start)
+            .collect();
+        called.sort_unstable();
+        // The innermost body around each name is the one that is called.
+        let mut is_called = vec![false; bodies.len()];
+        let (mut around, mut next): (Vec<usize>, usize) = (Vec::new(), 0);
+        for s in called {
+            while bodies.get(next).is_some_and(|b| b.start <= s) {
+                around.push(next);
+                next += 1;
+            }
+            // One that ends before this name is around no later one.
+            while around.last().is_some_and(|b| bodies[*b].end <= s) {
+                around.pop();
+            }
+            if let Some(b) = around.last() {
+                is_called[*b] = true;
+            }
+        }
+        bodies.iter().zip(is_called).any(|(b, is_called)| {
+            let first = drives.partition_point(|d| *d < b.start);
+            !is_called && drives.get(first).is_some_and(|d| *d < b.end)
         })
     }
 }
 
-/// Whether a statement in the subprogram assigns to a signal, by a force or
-/// release too, or calls a procedure, which can have one as a parameter.
-fn can_drive(body: &SyntaxNode) -> bool {
+/// Whether a statement of this kind assigns to a signal, by a force or release
+/// too, or calls a procedure, which can have one as a parameter.
+fn can_drive(kind: SyntaxKind) -> bool {
     use SyntaxKind as K;
-    let is = |n: SyntaxNode| {
-        matches!(
-            n.kind(),
-            K::SimpleSignalAssignment
-                | K::ConditionalSignalAssignment
-                | K::SelectedSignalAssignment
-                | K::SimpleForceAssignment
-                | K::ConditionalForceAssignment
-                | K::SelectedForceAssignment
-                | K::SimpleReleaseAssignment
-                | K::ProcedureCallStatement
-        )
-    };
-    body.descendants().any(is)
+    matches!(
+        kind,
+        K::SimpleSignalAssignment
+            | K::ConditionalSignalAssignment
+            | K::SelectedSignalAssignment
+            | K::SimpleForceAssignment
+            | K::ConditionalForceAssignment
+            | K::SelectedForceAssignment
+            | K::SimpleReleaseAssignment
+            | K::ProcedureCallStatement
+    )
 }
 
 /// Whether a text can have an external name, which begins with `<<`.

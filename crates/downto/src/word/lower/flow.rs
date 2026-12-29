@@ -11,6 +11,7 @@
 //! The jumps of one loop are joined once, at its end, by the points at which
 //! each slot changes. The work grows with the assignments that are executed, and
 //! not with the number of jumps times that of the slots.
+use super::calls::Do;
 use super::edges::Truth;
 use super::parts::{Assigned, Part};
 use super::process::{Frame, Run, Slot, Task};
@@ -628,6 +629,7 @@ impl<'a> Lower<'a> {
     /// Begin the next iteration of the innermost loop, or go on after it. False
     /// if that takes too many steps. The calls in the condition of a loop come
     /// before, and then it `is_ready`.
+    #[inline]
     pub(super) fn advance(
         &mut self,
         run: &mut Run<'a>,
@@ -667,7 +669,7 @@ impl<'a> Lower<'a> {
                 todo.push(Task::Advance);
                 if let Some(steps) = self.before_value(c) {
                     run.calls.results.clear();
-                    todo.push(Task::Calls(steps, 0));
+                    todo.push(Task::Call(Do::Steps(steps)));
                 }
                 return true;
             }

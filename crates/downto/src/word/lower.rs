@@ -517,11 +517,13 @@ impl<'a> Lower<'a> {
     /// Whether the process declares a subprogram that can drive a signal and
     /// that the design has not.
     fn is_hidden(&self, id: ProcessId) -> bool {
-        let own = self.declared.get(&id).into_iter().flatten();
-        let own = own.map(|s| self.unit.subprograms[*s as usize].span);
-        let own: Vec<_> = own.map(|s| self.of.span(s)).collect();
+        let own = || {
+            let own = self.declared.get(&id).into_iter().flatten();
+            let own = own.map(|s| self.unit.subprograms[*s as usize].span);
+            own.map(|s| self.of.span(s)).collect()
+        };
         let span = self.unit.processes[id.index()].span;
-        self.hidden.has(self.of.span(span), &own)
+        self.hidden.has(self.of.span(span), own)
     }
 
     /// Whether [`Lower::run`] looks at the process: it has statements of its
@@ -1416,7 +1418,8 @@ impl<'a> Lower<'a> {
             Driven::State(_) => return,
         };
         match kind {
-            _ if matches!(of, Driven::Object(o) if self.bound.contains_key(&o)) => {}
+            _ if !self.bound.is_empty()
+                && matches!(of, Driven::Object(o) if self.bound.contains_key(&o)) => {}
             ObjectKind::Port { .. } | ObjectKind::Signal { .. } => {}
             ObjectKind::Constant => match init {
                 Some(Init::Value(Known::Known(_))) => {}
