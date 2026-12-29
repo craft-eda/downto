@@ -1473,6 +1473,78 @@ fn sensitivity_is_linear_in_the_calls() {
     }
 }
 
+/// What the subprograms that processes with `all` call lead to is found once
+/// for all processes (LRM 11.3), whichever of them each calls and however
+/// many, and whether it is an error, is in the unit of the process or is of
+/// its entity.
+#[test]
+fn parents_of_signal_readers_are_found_in_linear_work() {
+    for (kind, calls, value, errors) in [
+        ("library", 1, "'1'", 0),
+        ("library", 8, "'1'", 0),
+        ("library", 9, "'1'", 0),
+        ("library", 1, "s", 1),
+        ("units", 1, "'1'", 0),
+        ("architecture", 1, "s", 0),
+        ("entity", 1, "s", 0),
+    ] {
+        assert_linear(&format!("{kind} {calls} {value}"), 250, |n| {
+            let (mut heads, mut bodies) = (String::new(), String::new());
+            for i in 0..n {
+                let value = match i {
+                    0 => value.to_owned(),
+                    1 => "f0".to_owned(),
+                    _ => format!("f{} or f{}", i - 1, i / 2),
+                };
+                let head = format!("  impure function f{i} return bit");
+                heads += &format!("{head};\n");
+                bodies += &format!("{head} is begin return {value}; end function;\n");
+            }
+            let of = if matches!(kind, "library" | "units") {
+                "work.lib."
+            } else {
+                ""
+            };
+            let process = |i: usize| {
+                let calls: String = (0..calls)
+                    .map(|c| format!("    v := {of}f{};\n", (i + n - c) % n))
+                    .collect();
+                format!(
+                    "  process (all)\n    variable v : bit;\n  begin\n{calls}  end process;\n"
+                )
+            };
+            let signal = "  signal s : bit;\n";
+            let library = format!(
+                "package lib is\n{signal}{heads}end package;\n\
+                 package body lib is\n{bodies}end package body;\n"
+            );
+            let top = |name: &str, entity: &str, own: &str, processes: &str| {
+                format!(
+                    "entity {name} is\n{entity}end entity;\n\
+                     architecture a of {name} is\n{own}begin\n{processes}end architecture;\n"
+                )
+            };
+            let all: String = (0..n).map(process).collect();
+            let own = format!("{signal}{bodies}");
+            let source = match kind {
+                "library" => library + &top("top", "", "", &all),
+                "units" => {
+                    let one = |i| top(&format!("top{i}"), "", "", &process(i));
+                    library + &(0..n).map(one).collect::<String>()
+                }
+                "architecture" => top("top", "", &own, &all),
+                _ => top("top", &own, "", &all),
+            };
+            let s = session(&[("top.vhd", "work", &source)]);
+            let found = s.eval(false).exprs.types.diagnostics.len();
+            assert_eq!(found, errors * n);
+            let steps = s.take_steps();
+            let of = |name: &str| steps.get(name).copied().unwrap_or_default();
+            of("signal readers") + of("sensitivity of calls")
+        });
+    }
+}
+
 /// A name whose root has several interpretations keeps them through its
 /// links when each gives a type of its own. Each link asks whether the
 /// expression is one typing leaves undecided (decision 0016), which is

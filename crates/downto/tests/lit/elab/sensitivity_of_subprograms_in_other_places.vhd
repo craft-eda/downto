@@ -3,6 +3,7 @@
 -- be instances: an instance reads what its uninstantiated subprogram does. The
 -- set of `all` has the signals they read (11.3), those of a package too, though
 -- a process with `all` cannot call a subprogram of another unit that reads one.
+-- One of the entity of its architecture is accepted, but in strict mode.
 -- RUN: not downto elab --top work.e t.vhd 2>&1 | FileCheck %s
 -- CHECK-NOT: error
 -- CHECK:     inner: process
@@ -22,11 +23,10 @@
 -- CHECK-NEXT:     sensitivity all: a
 -- CHECK:   seen: process
 -- CHECK-NEXT:     sensitivity all: inside
--- CHECK-NOT: sensitivity all:
+-- CHECK-NOT: sensitivity {{[a-km-z]}}
 -- CHECK: error[DT0420]: function rd of package work.lib reads the signal ps,
 -- CHECK: error[DT0420]: function r of package work.lib reads the signal ps,
 -- CHECK: error[DT0420]: procedure m of package work.lib reads the signal ps,
--- CHECK: error[DT0420]: function ent of entity work.e reads the signal a,
 -- CHECK-NOT: error
 -- FILE: t.vhd
 package lib is

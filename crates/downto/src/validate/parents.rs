@@ -8,12 +8,16 @@
 //! (4.4, 4.9). So the unit that declares a subprogram of an instance is the
 //! one with the instance, and the walk of the calls keeps where the instances
 //! around each body are declared.
+//!
+//! What the called subprograms lead to is found once for the project, with
+//! the subprograms that call each other taken together, so a process looks
+//! only at its own calls where they lead to no such subprogram.
 use super::calls::{self, Call, Within, body_calls};
-use crate::base::{FastSet, Severity};
-use crate::db::{Db, Project, SourceFile};
+use crate::base::{FastMap, FastSet, Severity, strict};
+use crate::db::{Db, Origin, Project, SourceFile};
 use crate::eval::{self, Issue, Loc};
 use crate::hir::{self, BodyId, DeclKind, Expr, ExprId, Sensitivity, SubprogramForm};
-use crate::index::{FileAstId, UnitKind, UnitSource};
+use crate::index::{FileAstId, UnitKind, UnitSource, file_units};
 use crate::resolve::{self, Arena, Container, DeclKey};
 use crate::ty::{self, AliasTy, DeclTy, Overload, Uninstantiated};
 use std::sync::Arc;
@@ -22,82 +26,198 @@ use std::sync::Arc;
 /// declaration seen through an interface package.
 type Home = Option<UnitSource>;
 
-/// A subprogram that breaks the rule for a process of a unit.
+/// A subprogram that reads a signal.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Reader {
-    pub body: BodyId,
-    pub key: DeclKey,
-    pub home: UnitSource,
+struct Reader {
+    body: BodyId,
+    key: DeclKey,
+    home: UnitSource,
     /// Where its body reads a signal.
-    pub at: ExprId,
+    at: ExprId,
 }
 
-/// The subprograms that break the rule for a process of the unit `own_ast`
-/// that calls `key`, whose body is that of `body`, depth first in the order of
-/// the calls.
+/// Subprograms that call each other, or one alone.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Group {
+    readers: Vec<Reader>,
+    /// The groups with readers that these call, in the order of the calls. One
+    /// without readers that leads to a single group is passed over.
+    next: Vec<usize>,
+    /// The first reader of each unit that the group has or leads to, for
+    /// [`UNITS`] units at most.
+    units: Vec<Reader>,
+}
+
+/// One more than the units that a process can have readers of without an
+/// error: its own and the entity of that.
+const UNITS: usize = 3;
+
+/// What a call names, and where it is in a package instance.
+type Entry = (DeclKey, Option<Within>);
+
+/// What the calls of the processes with `all` lead to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Readers {
+    /// Each after those it leads to.
+    groups: Vec<Group>,
+    /// The group of each call that leads to a reader.
+    entries: FastMap<Entry, usize>,
+}
+
+/// The calls of the processes with `all` of the unit `ast` of `file`.
 #[salsa::tracked(returns(clone))]
-pub fn readers_query(
+pub fn all_calls_query(
     db: &dyn Db,
     project: Project,
-    own: SourceFile,
-    own_ast: FileAstId,
-    key: DeclKey,
-) -> Arc<[Reader]> {
-    db.note_execution("signal_readers");
-    let own = UnitSource {
-        file: own,
-        ast: own_ast,
-    };
-    let body = calls::called_subprogram(db, project, &key).and_then(|o| match o {
-        Overload::Decl(k) => crate::ir::subprogram_body_query(db, project, k),
-        Overload::Implicit(..) => None,
-    });
-    let Some(body) = body else {
-        return Arc::from([]);
-    };
-    let call = Call {
-        body,
-        key,
-        at: ExprId(0),
-        within: None,
-    };
-    let found = Walk { db, project, own }.follow(&[&call]);
-    found.into_iter().map(|(_, r)| r).collect()
-}
-
-/// How many calls a process can have for what each leads to to be found for
-/// each and kept, so that processes that call the same subprogram share it.
-const KEPT: usize = 8;
-
-/// The subprograms that break the rule for the process `id` with `all`, one
-/// issue each, at the call that leads to it first.
-pub(super) fn issues(db: &dyn Db, project: Project, arena: Arena) -> Vec<Issue> {
-    let Arena::Body(id @ BodyId::Process(own, _)) = arena else {
-        return Vec::new();
-    };
-    if !matches!(hir::body(db, id).sensitivity, Some(Sensitivity::All)) {
-        return Vec::new();
-    }
-    let calls = &body_calls(db, project, id).calls;
-    let mut found: Vec<(usize, Reader)> = Vec::new();
-    if calls.len() > KEPT || calls.iter().any(|c| c.within.is_some()) {
-        let all: Vec<&Call> = calls.iter().collect();
-        found = Walk { db, project, own }.follow(&all);
-    } else {
-        for (i, c) in calls.iter().enumerate() {
-            let one = readers_query(db, project, own.file, own.ast, c.key.clone());
-            found.extend(one.iter().map(|r| (i, r.clone())));
+    file: SourceFile,
+    ast: FileAstId,
+) -> Arc<[Call]> {
+    db.note_execution("calls of all");
+    let mut out = Vec::new();
+    let mut seen: FastSet<Entry> = FastSet::default();
+    for arena in super::arenas(db, UnitSource { file, ast }) {
+        for c in calls_of_all(db, project, arena) {
+            if seen.insert((c.key.clone(), c.within.clone())) {
+                out.push(c.clone());
+            }
         }
     }
-    let mut seen: FastSet<(BodyId, UnitSource)> = FastSet::default();
-    found.retain(|(_, r)| seen.insert((r.body, r.home)));
-    found
-        .into_iter()
-        .map(|(i, r)| issue(db, &calls[i], &r))
-        .collect()
+    out.into()
 }
 
-fn issue(db: &dyn Db, call: &Call, r: &Reader) -> Issue {
+/// The calls of the process `arena` if it has the sensitivity list `all`.
+fn calls_of_all(db: &dyn Db, project: Project, arena: Arena) -> &[Call] {
+    match arena {
+        Arena::Body(id @ BodyId::Process(..))
+            if matches!(hir::body(db, id).sensitivity, Some(Sensitivity::All)) =>
+        {
+            &body_calls(db, project, id).calls
+        }
+        _ => &[],
+    }
+}
+
+/// The subprograms that read a signal and that a process with `all` is a
+/// parent of.
+#[salsa::tracked(returns(ref))]
+pub fn readers_query(db: &dyn Db, project: Project) -> Readers {
+    db.note_execution("signal_readers");
+    let mut calls: Vec<Arc<[Call]>> = Vec::new();
+    for &file in project.files(db).iter() {
+        if matches!(file.origin(db), Origin::Bundled(_)) {
+            continue;
+        }
+        for s in file_units(db, file).units() {
+            if resolve::unit_id(db, UnitSource { file, ast: s.ast }).is_some() {
+                calls.push(all_calls_query(db, project, file, s.ast));
+            }
+        }
+    }
+    let calls: Vec<&Call> = calls.iter().flat_map(|c| c.iter()).collect();
+    let leading = leading(db, project, &calls);
+    if leading.is_empty() {
+        return Readers::default();
+    }
+    Walk {
+        db,
+        project,
+        leading,
+        ids: FastMap::default(),
+        nodes: Vec::new(),
+    }
+    .readers(&calls)
+}
+
+/// The bodies that read a signal or call one of these, of those that `calls`
+/// lead to.
+fn leading(db: &dyn Db, project: Project, calls: &[&Call]) -> FastSet<BodyId> {
+    let mut callers: FastMap<BodyId, Vec<BodyId>> = FastMap::default();
+    let mut reading = Vec::new();
+    let mut seen: FastSet<BodyId> = FastSet::default();
+    let mut todo: Vec<BodyId> = calls.iter().map(|c| c.body).collect();
+    while let Some(b) = todo.pop() {
+        if !seen.insert(b) {
+            continue;
+        }
+        let own = body_calls(db, project, b);
+        db.note_steps("signal readers", 1 + own.calls.len());
+        if own.reads.is_some() {
+            reading.push(b);
+        }
+        for c in &own.calls {
+            callers.entry(c.body).or_default().push(b);
+            todo.push(c.body);
+        }
+    }
+    let mut out: FastSet<BodyId> = FastSet::default();
+    while let Some(b) = reading.pop() {
+        if out.insert(b) {
+            reading.extend(callers.remove(&b).into_iter().flatten());
+        }
+    }
+    out
+}
+
+/// The subprograms that break the rule for the process `arena` with `all`, one
+/// issue each, at the call that leads to it first. A function of the entity of
+/// an architecture is a deviation, reported once for a process.
+pub(super) fn issues(db: &dyn Db, project: Project, arena: Arena) -> Vec<Issue> {
+    let calls = calls_of_all(db, project, arena);
+    if calls.is_empty() {
+        return Vec::new();
+    }
+    let all = readers_query(db, project);
+    if all.entries.is_empty() {
+        return Vec::new();
+    }
+    let own = arena.unit();
+    let entity = |u: UnitSource| is_entity_of(db, u, own);
+    let foreign = |r: &Reader| r.home != own && !entity(r.home);
+    let mut out = Vec::new();
+    let mut of_entity = None;
+    let mut met: FastSet<usize> = FastSet::default();
+    let mut seen: FastSet<(BodyId, UnitSource)> = FastSet::default();
+    for c in calls {
+        let Some(&first) = all.entries.get(&(c.key.clone(), c.within.clone())) else {
+            continue;
+        };
+        let mut todo = vec![first];
+        while let Some(g) = todo.pop() {
+            let group = &all.groups[g];
+            db.note_steps("signal readers", 1);
+            if of_entity.is_none() {
+                // One that is left out of the units of its group is met below,
+                // as some other unit of the group is foreign.
+                let mut readers = group.readers.iter().chain(&group.units);
+                of_entity = readers.find(|r| entity(r.home)).map(|r| (c, r));
+            }
+            if !group.units.iter().any(foreign) || !met.insert(g) {
+                continue;
+            }
+            for r in group.readers.iter().filter(|r| foreign(r)) {
+                if seen.insert((r.body, r.home)) {
+                    out.push(issue(db, c, r, eval::ops::code::PARENT_READS));
+                }
+            }
+            todo.extend(group.next.iter().rev());
+        }
+    }
+    out.extend(of_entity.map(|(c, r)| issue(db, c, r, strict::ENTITY_READER)));
+    out
+}
+
+/// Whether `entity` is the entity declaration of the architecture `own`.
+fn is_entity_of(db: &dyn Db, entity: UnitSource, own: UnitSource) -> bool {
+    match (resolve::unit_id(db, entity), resolve::unit_id(db, own)) {
+        (Some(e), Some(a)) => {
+            (e.kind, a.kind) == (UnitKind::Entity, UnitKind::Architecture)
+                && (e.library, e.primary) == (a.library, a.primary)
+        }
+        _ => false,
+    }
+}
+
+fn issue(db: &dyn Db, call: &Call, r: &Reader, code: &'static str) -> Issue {
     let direct = r.key == call.key && call.within.is_none();
     let word = |k: &DeclKey| match calls::kind_of(db, k) {
         Some(DeclKind::Subprogram { function: true, .. }) => "function",
@@ -112,7 +232,7 @@ fn issue(db: &dyn Db, call: &Call, r: &Reader) -> Issue {
         format!(" through {} {}", word(&call.key), call.key.name)
     };
     Issue {
-        code: eval::ops::code::PARENT_READS,
+        code,
         severity: Severity::Error,
         expr: call.at,
         message: format!(
@@ -168,49 +288,87 @@ enum Scope {
     Subprogram(BodyId),
 }
 
+/// A body that is called, the unit that declares its subprogram, and those of
+/// the instances around it.
+type State = (BodyId, DeclKey, Home, Vec<Home>);
+
+/// A called subprogram that leads to a reader.
+struct Node {
+    reader: Option<Reader>,
+    /// What its body calls that leads to one, in the order of the calls.
+    calls: Vec<usize>,
+}
+
 struct Walk<'a> {
     db: &'a dyn Db,
     project: Project,
-    /// The unit with the process.
-    own: UnitSource,
+    /// The bodies that lead to a reader.
+    leading: FastSet<BodyId>,
+    ids: FastMap<State, usize>,
+    nodes: Vec<Node>,
 }
 
 impl Walk<'_> {
-    /// The subprograms that `calls` lead to that break the rule, each with
-    /// the index of the call that leads to it first.
-    fn follow(&self, calls: &[&Call]) -> Vec<(usize, Reader)> {
-        let (db, project) = (self.db, self.project);
-        let mut out = Vec::new();
-        let mut seen: FastSet<(BodyId, Home, Vec<Home>)> = FastSet::default();
+    /// What `calls` lead to.
+    fn readers(mut self, calls: &[&Call]) -> Readers {
         let none: Arc<[Around]> = Arc::from([]);
-        let mut todo: Vec<(usize, &Call, Arc<[Around]>)> = Vec::new();
-        let first = calls.iter().enumerate().rev();
-        todo.extend(first.map(|(i, c)| (i, *c, none.clone())));
-        while let Some((i, call, around)) = todo.pop() {
-            let (key, home, around) = self.enter(call, &around);
-            let homes = around.iter().map(|a| a.home).collect();
-            if !seen.insert((call.body, home, homes)) {
-                continue;
+        let mut todo = Vec::new();
+        let mut entries: FastMap<Entry, usize> = FastMap::default();
+        for c in calls {
+            if self.leading.contains(&c.body) {
+                let node = self.node(c, &none, &mut todo);
+                entries.insert((c.key.clone(), c.within.clone()), node);
             }
-            let own = body_calls(db, project, call.body);
-            db.note_steps("sensitivity of calls", 1 + own.calls.len());
-            if let (Some(at), Some(home)) = (own.reads, home)
-                && home != self.own
-            {
-                out.push((
-                    i,
-                    Reader {
-                        body: call.body,
-                        key,
-                        home,
-                        at,
-                    },
-                ));
-            }
-            let around: Arc<[Around]> = around.into();
-            todo.extend(own.calls.iter().rev().map(|c| (i, c, around.clone())));
         }
-        out
+        while let Some((node, body, around)) = todo.pop() {
+            let own = body_calls(self.db, self.project, body);
+            self.db.note_steps("signal readers", 1 + own.calls.len());
+            for c in &own.calls {
+                if self.leading.contains(&c.body) {
+                    let to = self.node(c, &around, &mut todo);
+                    self.nodes[node].calls.push(to);
+                }
+            }
+        }
+        let (groups, group_of) = groups(self.nodes);
+        // A body can lead to one that is of no known unit alone.
+        let entries = entries.into_iter();
+        let entries = entries.filter_map(|(e, n)| Some((e, group_of[n]?)));
+        Readers {
+            groups,
+            entries: entries.collect(),
+        }
+    }
+
+    /// The node of what `call` calls in the scopes `around`, which is added to
+    /// `todo` where it is new.
+    fn node(
+        &mut self,
+        call: &Call,
+        around: &[Around],
+        todo: &mut Vec<(usize, BodyId, Arc<[Around]>)>,
+    ) -> usize {
+        let (key, home, around) = self.enter(call, around);
+        let homes = around.iter().map(|a| a.home).collect();
+        let state = (call.body, key, home, homes);
+        if let Some(&n) = self.ids.get(&state) {
+            return n;
+        }
+        let n = self.nodes.len();
+        let reads = body_calls(self.db, self.project, call.body).reads;
+        let reader = reads.zip(home).map(|(at, home)| Reader {
+            body: call.body,
+            key: state.1.clone(),
+            home,
+            at,
+        });
+        self.nodes.push(Node {
+            reader,
+            calls: Vec::new(),
+        });
+        self.ids.insert(state, n);
+        todo.push((n, call.body, around.into()));
+        n
     }
 
     /// The subprogram that `call` calls, the unit that declares it, and the
@@ -348,4 +506,46 @@ impl Walk<'_> {
         inner.extend(found.into_iter().rev());
         home
     }
+}
+
+/// The groups of nodes that call each other, each after those it leads to, and
+/// the group of each node: None where it leads to no reader.
+fn groups(nodes: Vec<Node>) -> (Vec<Group>, Vec<Option<usize>>) {
+    let mut out: Vec<Group> = Vec::new();
+    let mut group_of: Vec<Option<usize>> = vec![None; nodes.len()];
+    let calls: Vec<Vec<usize>> = nodes.iter().map(|n| n.calls.clone()).collect();
+    for mut members in resolve::components(&calls) {
+        members.sort_unstable();
+        let mut next: Vec<usize> = Vec::new();
+        let mut met: FastSet<usize> = FastSet::default();
+        for &m in &members {
+            let to = nodes[m].calls.iter().filter_map(|&c| group_of[c]);
+            next.extend(to.filter(|g| met.insert(*g)));
+        }
+        let own = members.iter().filter_map(|&m| nodes[m].reader.clone());
+        let readers: Vec<Reader> = own.collect();
+        let group = match (readers.is_empty(), next.as_slice()) {
+            (true, []) => continue,
+            (true, [one]) => *one,
+            _ => {
+                let mut units: Vec<Reader> = Vec::new();
+                let below = next.iter().flat_map(|&g| &out[g].units);
+                for r in readers.iter().chain(below) {
+                    if units.len() < UNITS && units.iter().all(|u| u.home != r.home) {
+                        units.push(r.clone());
+                    }
+                }
+                out.push(Group {
+                    readers,
+                    next,
+                    units,
+                });
+                out.len() - 1
+            }
+        };
+        for m in members {
+            group_of[m] = Some(group);
+        }
+    }
+    (out, group_of)
 }

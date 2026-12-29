@@ -1,10 +1,10 @@
 -- A process with `all` cannot be a parent of a subprogram that another design
 -- unit declares and that reads an explicitly declared signal, or an implicit
 -- signal of one, other than its formal signal parameters and those of its
--- parents (LRM 11.3, DT0420). The entity of the architecture is another unit
--- too. A signal is read by evaluation, also in a declaration, as the actual of
--- a formal of mode in or inout, and by an attribute that gives its history
--- (6.5.2). Each such subprogram is reported once, at the call that leads to it
+-- parents (LRM 11.3, DT0420). One of the entity of the architecture is accepted
+-- (`ok_header_of_e`), but in strict mode. A signal is read by evaluation, also
+-- in a declaration, as the actual of a formal of mode in or inout, and by an
+-- attribute that gives its history (6.5.2). Each such subprogram is reported once, at the call that leads to it
 -- first. The processes `ok_*` have no error: they call subprograms that read
 -- parameters only, take attributes that read no signal, read an implicit
 -- signal of a parameter or drive a signal parameter, or are of the unit that
@@ -28,8 +28,6 @@
 -- CHECK-NEXT: error[DT0420]: function method of package work.lib reads the signal s,
 -- CHECK-NEXT: note: the signal is read here
 -- CHECK-NEXT: error[DT0420]: function "and" of package work.lib reads the signal s,
--- CHECK-NEXT: note: the signal is read here
--- CHECK-NEXT: error[DT0420]: function header of entity work.e reads the signal p,
 -- CHECK-NEXT: note: the signal is read here
 -- CHECK-NEXT: error[DT0420]: function aliased of package work.lib reads the signal s,
 -- CHECK-NEXT: note: the signal is read here
@@ -136,7 +134,7 @@ begin
   c7 : process (all) variable k : bit := outside; begin end process;
   c8 : process (all) variable k : bit; begin k := sv.method; end process;
   c9 : process (all) variable k : bit; begin k := '1' and 1; end process;
-  c10 : process (all) variable k : bit; begin k := header; end process;
+  ok_header_of_e : process (all) variable k : bit; begin k := header; end process;
   c11 : process (all) variable k : bit; begin k := al; end process;
   c12 : process (all) variable k : bit; begin k := own_calls; end process;
   c13 : process (all) begin assert in_index = 0; end process;

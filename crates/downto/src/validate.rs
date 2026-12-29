@@ -39,7 +39,7 @@ pub use files::{
     FileLinks, cycle_notes, file_diagnostics_query, file_links_query, project_cycles, shared_paths,
     unit_cycle_notes_query, unit_diagnostics_query, unit_links_query,
 };
-pub use parents::readers_query;
+pub use parents::{all_calls_query, readers_query};
 
 /// Counts of static evaluation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -168,7 +168,7 @@ fn obligations(
 
 /// What a diagnostic says of the place in a called body that it refers to.
 fn related_note(severity: eval::Severity, code: &str) -> &'static str {
-    if code == eval::ops::code::PARENT_READS {
+    if code == eval::ops::code::PARENT_READS || code == crate::base::strict::ENTITY_READER {
         "the signal is read here"
     } else if severity == eval::Severity::Warning || crate::base::strict::row(code).is_some() {
         // A deviation of the strict table lets evaluation continue too.
