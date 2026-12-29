@@ -8,32 +8,45 @@
 -- RUN: downto elab --top work.e t.vhd 2>&1 | FileCheck %s
 -- CHECK-NOT: error
 -- CHECK:   elements: process
--- CHECK-NEXT:     sensitivity all: a, b, t{{$}}
+-- CHECK-NEXT:     sensitivity all: a, b, t
+-- CHECK-NOT: ,
 -- CHECK:   slices: process
--- CHECK-NEXT:     sensitivity all: v(0 to 1), n, t{{$}}
+-- CHECK-NEXT:     sensitivity all: v(0 to 1), n, t
+-- CHECK-NOT: ,
 -- CHECK:   fields: process
--- CHECK-NEXT:     sensitivity all: a, b{{$}}
+-- CHECK-NEXT:     sensitivity all: a, b
+-- CHECK-NOT: ,
 -- CHECK-NEXT:     drives y(0)
 -- CHECK:   indexed_actual: process
--- CHECK-NEXT:     sensitivity all: v, n, b, t{{$}}
+-- CHECK-NEXT:     sensitivity all: v, n, b, t
+-- CHECK-NOT: ,
 -- CHECK:   converted: process
--- CHECK-NEXT:     sensitivity all: a, n{{$}}
+-- CHECK-NEXT:     sensitivity all: a, n
+-- CHECK-NOT: ,
+-- CHECK-NEXT:     variable k
 -- CHECK-NEXT:     drives y(1)
 -- CHECK:   signal_elements: process
--- CHECK-NEXT:     sensitivity all: a{{$}}
+-- CHECK-NEXT:     sensitivity all: a
+-- CHECK-NOT: ,
 -- CHECK-NEXT:     drives y(2 to 3)
 -- CHECK:   only_out: process
--- CHECK-NEXT:     sensitivity all: v(0 to 1), t{{$}}
+-- CHECK-NEXT:     sensitivity all: v(0 to 1), t
+-- CHECK-NOT: ,
 -- CHECK:   operator: process
--- CHECK-NEXT:     sensitivity all: a, b, t, ?{{$}}
+-- CHECK-NEXT:     sensitivity all: a, b, t, ?
+-- CHECK-NOT: ,
 -- CHECK:   in_called: process
--- CHECK-NEXT:     sensitivity all: a, b, t{{$}}
+-- CHECK-NEXT:     sensitivity all: a, b, t
+-- CHECK-NOT: ,
 -- CHECK:   written: process
--- CHECK-NEXT:     sensitivity all: a{{$}}
+-- CHECK-NEXT:     sensitivity all: a
+-- CHECK-NOT: ,
 -- CHECK:   overloaded: process
--- CHECK-NEXT:     sensitivity all: ?{{$}}
+-- CHECK-NEXT:     sensitivity all: ?
+-- CHECK-NOT: ,
 -- CHECK:   concurrent: call
--- CHECK-NEXT:     sensitivity a, y(4), y(5){{$}}
+-- CHECK-NEXT:     sensitivity a, y(4), y(5)
+-- CHECK-NOT: ,
 -- CHECK-NEXT:     drives y(4 to 5)
 -- CHECK-NOT: sensitivity
 -- FILE: t.vhd

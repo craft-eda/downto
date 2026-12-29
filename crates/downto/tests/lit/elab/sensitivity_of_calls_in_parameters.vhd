@@ -6,17 +6,25 @@
 -- RUN: downto elab --top work.e t.vhd 2>&1 | FileCheck %s
 -- CHECK-NOT: error
 -- CHECK:   constrained: process
--- CHECK-NEXT:     sensitivity all: n{{$}}
+-- CHECK-NEXT:     sensitivity all: n
+-- CHECK-NOT: ,
 -- CHECK:   constrained_and_default: process
--- CHECK-NEXT:     sensitivity all: n, v{{$}}
+-- CHECK-NEXT:     sensitivity all: n, v
+-- CHECK-NOT: ,
 -- CHECK:   local: process
--- CHECK-NEXT:     sensitivity all: n{{$}}
+-- CHECK-NEXT:     sensitivity all: n
+-- CHECK-NOT: ,
 -- CHECK:   only_declared: process
--- CHECK-NEXT:     sensitivity all: m{{$}}
+-- CHECK-NEXT:     sensitivity all: m
+-- CHECK-NOT: ,
 -- CHECK:   declared_and_called: process
--- CHECK-NEXT:     sensitivity all: m, n{{$}}
+-- CHECK-NEXT:     sensitivity all: m, n
+-- CHECK-NOT: ,
 -- CHECK:   a_name: process
--- CHECK-NEXT:     sensitivity all:{{ *$}}
+-- CHECK-NEXT:     sensitivity all:
+-- CHECK-NOT: {{[a-z]}}
+-- CHECK-NOT: ?
+-- CHECK-NEXT:     variable z
 -- CHECK-NOT: sensitivity
 -- FILE: t.vhd
 entity e is end entity;

@@ -448,7 +448,7 @@ impl<'n> Calls<'n> {
 
     /// Whether the prefix of the attribute name `e` can name a subprogram
     /// itself, rather than a value: it can for a user-defined attribute and
-    /// for those that give the name or place of an entity (LRM 6.7, 16.2.5).
+    /// for those that give the name or place of an entity (LRM 8.6, 16.2.5).
     fn is_of_an_entity(&self, e: ExprId) -> bool {
         match (self.res.get(&e), &self.exprs[e.0 as usize]) {
             (Some(Res::PredefinedAttribute), Expr::Attribute { designator, .. }) => {

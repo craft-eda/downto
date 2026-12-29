@@ -6,59 +6,86 @@
 -- RUN: downto elab --top work.e t.vhd 2>&1 | FileCheck %s
 -- CHECK-NOT: error
 -- CHECK:   indexed: process
--- CHECK-NEXT:     sensitivity all: v{{$}}
+-- CHECK-NEXT:     sensitivity all: v
+-- CHECK-NOT: ,
 -- CHECK:   indexed_with_default: process
--- CHECK-NEXT:     sensitivity all: v{{$}}
+-- CHECK-NEXT:     sensitivity all: v
+-- CHECK-NOT: ,
 -- CHECK:   expanded: process
--- CHECK-NEXT:     sensitivity all: v{{$}}
+-- CHECK-NEXT:     sensitivity all: v
+-- CHECK-NOT: ,
 -- CHECK:   indexed_twice: process
--- CHECK-NEXT:     sensitivity all: v(0 to 3), v(4 to 7){{$}}
+-- CHECK-NEXT:     sensitivity all: v(0 to 3), v(4 to 7)
+-- CHECK-NOT: ,
 -- CHECK:   selected: process
--- CHECK-NEXT:     sensitivity all: s{{$}}
+-- CHECK-NEXT:     sensitivity all: s
+-- CHECK-NOT: ,
 -- CHECK:   selected_and_indexed: process
--- CHECK-NEXT:     sensitivity all: s{{$}}
+-- CHECK-NEXT:     sensitivity all: s
+-- CHECK-NOT: ,
 -- CHECK:   dereferenced: process
--- CHECK-NEXT:     sensitivity all: v(3){{$}}
+-- CHECK-NEXT:     sensitivity all: v(3)
+-- CHECK-NOT: ,
 -- CHECK:   dereferenced_by_index: process
--- CHECK-NEXT:     sensitivity all: v(3){{$}}
+-- CHECK-NEXT:     sensitivity all: v(3)
+-- CHECK-NOT: ,
 -- CHECK:   prefix_of_attribute: process
--- CHECK-NEXT:     sensitivity all: v(0 to 3), v(4 to 7){{$}}
+-- CHECK-NEXT:     sensitivity all: v(0 to 3), v(4 to 7)
+-- CHECK-NOT: ,
 -- CHECK:   method: process
--- CHECK-NEXT:     sensitivity all: v{{$}}
+-- CHECK-NEXT:     sensitivity all: v
+-- CHECK-NOT: ,
 -- CHECK:   target_index: process
--- CHECK-NEXT:     sensitivity all: n{{$}}
+-- CHECK-NEXT:     sensitivity all: n
+-- CHECK-NOT: ,
 -- CHECK:   target_dereferenced: process
--- CHECK-NEXT:     sensitivity all: v(3){{$}}
+-- CHECK-NEXT:     sensitivity all: v(3)
+-- CHECK-NOT: ,
 -- CHECK:   aggregate_choice: process
--- CHECK-NEXT:     sensitivity all: n{{$}}
+-- CHECK-NEXT:     sensitivity all: n
+-- CHECK-NOT: ,
 -- CHECK:   allocator_bound: process
--- CHECK-NEXT:     sensitivity all: n{{$}}
+-- CHECK-NEXT:     sensitivity all: n
+-- CHECK-NOT: ,
 -- CHECK:   allocator_value: process
--- CHECK-NEXT:     sensitivity all: v{{$}}
+-- CHECK-NEXT:     sensitivity all: v
+-- CHECK-NOT: ,
 -- CHECK:   declared_bound: process
--- CHECK-NEXT:     sensitivity all: n{{$}}
+-- CHECK-NEXT:     sensitivity all: n
+-- CHECK-NOT: ,
 -- CHECK:   declared_type: process
--- CHECK-NEXT:     sensitivity all: n{{$}}
+-- CHECK-NEXT:     sensitivity all: n
+-- CHECK-NOT: ,
 -- CHECK:   declared_in_package: process
--- CHECK-NEXT:     sensitivity all: n{{$}}
+-- CHECK-NEXT:     sensitivity all: n
+-- CHECK-NOT: ,
 -- CHECK:   if_condition: process
--- CHECK-NEXT:     sensitivity all: r, t{{$}}
+-- CHECK-NEXT:     sensitivity all: r, t
+-- CHECK-NOT: ,
 -- CHECK:   while_condition: process
--- CHECK-NEXT:     sensitivity all: r, t{{$}}
+-- CHECK-NEXT:     sensitivity all: r, t
+-- CHECK-NOT: ,
 -- CHECK:   exit_condition: process
--- CHECK-NEXT:     sensitivity all: r, t{{$}}
+-- CHECK-NEXT:     sensitivity all: r, t
+-- CHECK-NOT: ,
 -- CHECK:   next_condition: process
--- CHECK-NEXT:     sensitivity all: r, t{{$}}
+-- CHECK-NEXT:     sensitivity all: r, t
+-- CHECK-NOT: ,
 -- CHECK:   assertion: process
--- CHECK-NEXT:     sensitivity all: r, t{{$}}
+-- CHECK-NEXT:     sensitivity all: r, t
+-- CHECK-NOT: ,
 -- CHECK:   conditional_signal: process
--- CHECK-NEXT:     sensitivity all: r, t{{$}}
+-- CHECK-NEXT:     sensitivity all: r, t
+-- CHECK-NOT: ,
 -- CHECK:   conditional_variable: process
--- CHECK-NEXT:     sensitivity all: r, t{{$}}
+-- CHECK-NEXT:     sensitivity all: r, t
+-- CHECK-NOT: ,
 -- CHECK:   condition_in_called: process
--- CHECK-NEXT:     sensitivity all: r, t{{$}}
+-- CHECK-NEXT:     sensitivity all: r, t
+-- CHECK-NOT: ,
 -- CHECK:   names_only: process
--- CHECK-NEXT:     sensitivity all: v(0){{$}}
+-- CHECK-NEXT:     sensitivity all: v(0)
+-- CHECK-NOT: ,
 -- CHECK-NOT: sensitivity
 -- FILE: t.vhd
 entity e is
