@@ -10,7 +10,7 @@
 -- CHECK: unit 0: work.callee(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design has something it does not know, which can read the activity of s
 -- CHECK-NEXT: without item: s
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a procedure call is not lowered by this version of the stage
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the design does not know subprogram count_bit
 -- CHECK-NEXT: without item: c
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK: unit 1: work.named(rtl)
@@ -48,7 +48,8 @@
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of s has no item: the design has something it does not know, which can read the activity of s (in work.callee(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: subprogram count_bit is an instance of a generic subprogram, which is not lowered (in work.callee(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of c has no item: a procedure call is not lowered by this version of the stage (in work.callee(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of c has no item: the design does not know subprogram count_bit (in work.callee(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: subprogram count_bit is an instance of a generic subprogram, which is not lowered (in work.callee(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of s has no item: the design has something it does not know, which can read the activity of s (in work.named(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of o has no item: the design has something it does not know, which can read the activity of o (in work.named(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a name of the sensitivity clause is not evaluated (object) (in work.named(rtl))

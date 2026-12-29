@@ -25,7 +25,7 @@
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (attribute) at t.vhd:{{[0-9.]+}}: the process waits for the attribute quiet
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design reads the activity of g
 -- CHECK-NEXT: without item: g
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a concurrent procedure call is not lowered by this version of the stage
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (wait) at t.vhd:{{[0-9.]+}}: the process waits in a procedure
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 0
 -- CHECK-NEXT: item 0: assign h : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: a
@@ -37,12 +37,12 @@
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of o has no item: the design reads the activity of o (in work.leaf(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0705]: the driver of o has no item: the attribute active reads the time, the activity or a driver (in work.watch(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0707]: the process has no items: the process waits in a procedure (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of c has no item: the design reads the activity of c (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of d has no item: the design reads the activity of d (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of f has no item: the design reads the activity of f (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0705]: the process has no items: the process waits for the attribute quiet (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of g has no item: the design reads the activity of g (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the process has no items: a concurrent procedure call is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of k has no item: the design reads the activity of k (in work.top(rtl))
 -- FILE: t.vhd
 library ieee;

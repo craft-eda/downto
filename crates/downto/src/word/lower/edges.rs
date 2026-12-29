@@ -12,7 +12,6 @@ use crate::design::{
 };
 use crate::word::activity::is_edge;
 use crate::word::model::{Driven, EdgeDirection, ExprKind, Reason};
-use crate::word::names::name;
 
 /// A set of values of the type of a clock, by position number.
 type Set = u16;
@@ -471,7 +470,7 @@ impl<'a> Lower<'a> {
     /// The scalar signal of a type for clocks that the name `e` denotes.
     fn scalar(&self, e: ExprId) -> Option<Clock> {
         self.levels(e)?;
-        let n = name(self.unit, &self.types, e)?;
+        let n = self.name(e)?;
         (n.end.is_none() && self.is_signal(n.of)).then_some((n.of, n.part))
     }
 

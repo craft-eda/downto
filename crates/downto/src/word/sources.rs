@@ -70,8 +70,8 @@ fn is_inert(db: &dyn Db, project: Project, k: &DeclKey) -> bool {
 }
 
 /// The processes that declare a subprogram with a statement that can drive a
-/// signal. Each has a driver for that signal, whether or not it calls the
-/// subprogram (LRM 14.7.2), and the design has only those that are called.
+/// signal and that is not called. Each has a driver for that signal too (LRM
+/// 14.7.2), and the design has only the subprograms that are called.
 pub(super) struct Drivers<'a> {
     db: &'a dyn Db,
     files: FastMap<FileId, SourceFile>,
@@ -89,7 +89,8 @@ impl<'a> Drivers<'a> {
     }
 
     /// Whether the process statement at `at`, or with its label there, is one.
-    pub fn has(&self, at: SourceSpan) -> bool {
+    /// The design has the subprograms with their names at `called`.
+    pub fn has(&self, at: SourceSpan, called: &[SourceSpan]) -> bool {
         let file = self.files.get(&self.design.files[at.file as usize].id);
         let Some(file) = file else { return false };
         let range = at.start..at.end;
@@ -101,11 +102,20 @@ impl<'a> Drivers<'a> {
         }
         let part = next.and_then(|p| p.first_child_of(SyntaxKind::DeclarativePart));
         part.is_some_and(|p| {
-            let mut declared = p.descendants().filter(|n| {
-                use SyntaxKind::{SubprogramBody, SubprogramInstantiation};
-                matches!(n.kind(), SubprogramBody | SubprogramInstantiation)
-            });
-            declared.any(|s| s.kind() != SyntaxKind::SubprogramBody || can_drive(&s))
+            use SyntaxKind::{SubprogramBody, SubprogramInstantiation};
+            // A body within another one stands after it.
+            let bodies = p.descendants().filter(|n| n.kind() == SubprogramBody);
+            let bodies: Vec<_> = bodies.map(|n| (n.text_range(), n)).collect();
+            let of = |s: &SourceSpan| {
+                let is_in = |r: &std::ops::Range<usize>| r.contains(&s.start);
+                bodies
+                    .iter()
+                    .rposition(|(r, _)| s.file == at.file && is_in(r))
+            };
+            let called: Vec<usize> = called.iter().filter_map(of).collect();
+            let mut list = bodies.iter().enumerate();
+            list.any(|(i, (_, n))| !called.contains(&i) && can_drive(n))
+                || p.descendants().any(|n| n.kind() == SubprogramInstantiation)
         })
     }
 }

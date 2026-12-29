@@ -33,6 +33,8 @@ pub(super) enum Goal {
     Next(usize),
     /// After the loop.
     Exit(usize),
+    /// After the call with this number.
+    Return(usize),
 }
 
 /// One of the ways out of some statements.
@@ -212,6 +214,7 @@ impl Run<'_> {
             jumps().any(|j| match j.goal {
                 Goal::Exit(l) => l <= i,
                 Goal::Next(l) => l < i,
+                Goal::Return(c) => self.calls.list.get(c).is_some_and(|c| c.loops <= i),
                 Goal::Fall => false,
             })
         };
@@ -612,7 +615,7 @@ impl<'a> Lower<'a> {
             start: run.frames.len(),
             changes: u64::MAX,
         });
-        self.advance(run, todo, faults)
+        self.advance(run, todo, false, faults)
     }
 
     fn integer(&self, x: ExprId) -> Option<i64> {
@@ -623,18 +626,20 @@ impl<'a> Lower<'a> {
     }
 
     /// Begin the next iteration of the innermost loop, or go on after it. False
-    /// if that takes too many steps.
-    fn advance(
+    /// if that takes too many steps. The calls in the condition of a loop come
+    /// before, and then it `is_ready`.
+    pub(super) fn advance(
         &mut self,
         run: &mut Run<'a>,
         todo: &mut Vec<Task<'a>>,
+        is_ready: bool,
         faults: &mut Faults<'_>,
     ) -> bool {
         let Some(l) = run.loops.last_mut() else {
             return true;
         };
         let (span, body) = (l.span, l.body);
-        let is_same = l.changes == run.changes && l.start == run.frames.len();
+        let is_same = !is_ready && l.changes == run.changes && l.start == run.frames.len();
         l.changes = run.changes;
         l.start = run.frames.len();
         // No reason comes before this one, so nothing is won by going on.
@@ -658,6 +663,14 @@ impl<'a> Lower<'a> {
             // Nothing is won by going on, and there can be no end.
             Pace::While(_) | Pace::Forever if faults.first.is_some() => false,
             Pace::Forever => true,
+            Pace::While(c) if !is_ready && self.calls.has(c) => {
+                todo.push(Task::Advance);
+                if let Some(steps) = self.before_value(c) {
+                    run.calls.results.clear();
+                    todo.push(Task::Calls(steps, 0));
+                }
+                return true;
+            }
             Pace::While(c) => {
                 run.values.forget(self.unit.exprs.len());
                 match self.condition(run, c, faults) {
@@ -700,7 +713,7 @@ impl<'a> Lower<'a> {
             return false;
         }
         match run.dead {
-            None => self.advance(run, todo, faults),
+            None => self.advance(run, todo, false, faults),
             Some(_) => self.finish(run, faults),
         }
     }
@@ -720,7 +733,7 @@ impl<'a> Lower<'a> {
     /// Join the jumps from the frame with the number `from` on that lead to
     /// `here`, which the execution has reached if it goes on with the next
     /// statement. False if that takes too many steps.
-    fn arrive(
+    pub(super) fn arrive(
         &mut self,
         run: &mut Run<'a>,
         from: usize,

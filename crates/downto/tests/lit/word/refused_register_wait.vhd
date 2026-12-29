@@ -23,9 +23,10 @@
 -- CHECK-NEXT: without item: q(6)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (wait) at t.vhd:{{[0-9.]+}}: the process does not wait
 -- CHECK-NEXT: without item: q(7)
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process that can wait in a procedure alone is not lowered by this version of the stage
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (wait) at t.vhd:{{[0-9.]+}}: the process waits in a procedure
 -- CHECK-NEXT: without item: q(8)
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0707]: the driver of q(8) has no item: the process waits in a procedure (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0707]: the driver of q(0) has no item: the process waits in more than one place (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0707]: the driver of q(1) has no item: the process waits between other statements (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0707]: the driver of q(2) has no item: the process waits between other statements (in work.top(rtl))
@@ -34,7 +35,6 @@
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0707]: the driver of q(5) has no item: the process waits after its other statements, which give q(5) a value in a first run without the condition (LRM 14.7.5.2) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0707]: the driver of q(6) has no item: the process waits for no signal, so it never goes on (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0707]: the driver of q(7) has no item: the process does not wait (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of q(8) has no item: a process that can wait in a procedure alone is not lowered by this version of the stage (in work.top(rtl))
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

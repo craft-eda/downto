@@ -122,7 +122,7 @@ impl Lower<'_> {
         for (i, process) in unit.processes.iter().enumerate() {
             let id = ProcessId(i as u32);
             let mut lost = Vec::new();
-            for (target, _) in self.targets(id, &mut lost) {
+            for (target, _) in self.targets(id, &[], &mut lost) {
                 let mut todo = vec![target];
                 while let Some(e) = todo.pop() {
                     if let design::ExprKind::Aggregate(list) = &unit.exprs[e.index()].kind {
@@ -133,10 +133,7 @@ impl Lower<'_> {
                 }
             }
             let is_lost = lost.iter().any(|l| !matches!(l.1, Why::Force));
-            let hides = || {
-                process.origin == ProcessOrigin::Process
-                    && self.hidden.has(self.of.span(process.span))
-            };
+            let hides = || process.origin == ProcessOrigin::Process && self.is_hidden(id);
             if out.blind.len() < 2 && (is_lost || hides()) {
                 out.blind.push(id);
             }

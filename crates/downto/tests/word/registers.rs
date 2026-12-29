@@ -22,6 +22,8 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 #[path = "flow.rs"]
 mod flow;
+#[path = "calls.rs"]
+mod calls;
 use flow::{Choices, Flow, Pace};
 
 /// The signals: the name, the subtype, the index values from the left and how
@@ -1155,7 +1157,7 @@ struct Defined<'a> {
 #[test]
 fn registers_change_when_their_source_does() {
     let count = number("WORD_REGISTERS", if cfg!(debug_assertions) { 150 } else { 1500 });
-    let (forms, latches, stores, edges) = compare(count, false);
+    let (forms, latches, stores, edges) = compare(count, Kind::Plain);
     // Each form gives registers, and so do most processes.
     let items: usize = forms.values().map(|f| f.0).sum();
     assert!(forms.len() == 7 && forms.values().all(|f| f.0 > 0), "{forms:?}");
@@ -1168,7 +1170,18 @@ type Forms = BTreeMap<&'static str, (usize, usize)>;
 
 /// Simulate `count` processes and their items. Gives the forms, and the number
 /// of latches, states and edges.
-fn compare(count: u64, is_flow: bool) -> (Forms, usize, usize, usize) {
+/// What the processes have besides assignments and if statements.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Plain,
+    /// Loops and case statements.
+    Flow,
+    /// These and calls.
+    Calls,
+}
+
+fn compare(count: u64, kind: Kind) -> (Forms, usize, usize, usize) {
+    let is_flow = kind != Kind::Plain;
     let cycles = number("WORD_CYCLES", 60);
     let seed = number("WORD_SEED", 0x5EED_0000_1076_0007);
     let inputs: Vec<u64> = (0..count).collect();
@@ -1228,7 +1241,12 @@ fn compare(count: u64, is_flow: bool) -> (Forms, usize, usize, usize) {
         }
         declared.push_str("alias za : std_logic_vector(0 to 3) is z;\n");
         let mut own = p.text.replace(DECLARED, &declared);
-        if is_flow && rng.below(3) == 0 {
+        if kind == Kind::Calls && own.starts_with("p : process") {
+            let (mut before, mut decls) = (String::new(), String::from(calls::TYPES));
+            show(&p.body, &mut before);
+            let after = calls::Outline { rng: &mut rng, count: 0 }.show(&p.body, &mut decls);
+            own = own.replacen(&before, &after, 1).replacen("begin\n", &format!("{decls}begin\n"), 1);
+        } else if is_flow && rng.below(3) == 0 {
             let (mut before, mut after) = (String::new(), String::new());
             show(&p.body, &mut before);
             if flow::unrolled(&p.body, &mut Now::new(&[]), &mut after) && own.starts_with("p : process") {
