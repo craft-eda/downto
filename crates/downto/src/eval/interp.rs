@@ -214,6 +214,9 @@ pub(crate) struct Run {
     counted: u64,
     pub(super) most: Most,
     pub(super) elements: u64,
+    /// For a [`Resolver`], what the variables of the outermost frame have at
+    /// the start of a loop and after each iteration.
+    seen: Option<Vec<Vec<Value>>>,
     /// While library packages are elaborated, how many reads and calls
     /// lacked a value because of a need; debug builds check that no
     /// operation completes after one.
@@ -1570,9 +1573,7 @@ impl Ev<'_> {
     }
 
     /// Execute operation `op` of frame `fi`: Some with the value the frame
-    /// at `base` returns once it returns. Like what enters a call it is inlined,
-    /// as calls of resolution functions make a second user of it.
-    #[inline(always)]
+    /// at `base` returns once it returns.
     fn op(
         &mut self,
         base: usize,
@@ -1687,6 +1688,7 @@ impl Ev<'_> {
                 self.run.frames[fi].pc = to as usize;
             }
             Op::ForStart { slot, range, exit } => {
+                self.look(fi);
                 let (r, ty) = self.range(*range)?;
                 let kind = self.info(&ty)?.kind.ok_or(Stop::NotStatic(Why::Typing))?;
                 if r.is_null() {
@@ -1705,6 +1707,7 @@ impl Ev<'_> {
                 }
             }
             Op::ForNext { slot, body } => {
+                self.look(fi);
                 let next = match &self.run.frames[fi].slots[*slot as usize] {
                     Slot::Object {
                         value: Value::Int(i),

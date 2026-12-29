@@ -79,8 +79,16 @@ impl<'a> Resolver<'a> {
         );
         let result = frame.and_then(|f| {
             ev.run.frames.push(f);
-            ev.watch()
+            ev.run.seen = Some(Vec::new());
+            let before = ev.run.steps;
+            let result = ev.exec(0)?;
+            Ok(result.map(|result| Execution {
+                result,
+                variables: ev.run.seen.take().unwrap_or_default(),
+                steps: ev.run.steps - before,
+            }))
         });
+        ev.run.seen = None;
         ev.run.frames.clear();
         ev.cx = cx;
         ev.inst.cur = scope;
@@ -102,53 +110,26 @@ pub(crate) struct Execution {
 }
 
 impl Ev<'_> {
-    /// [`Ev::exec`] for the one frame there is, with a look at its variables.
-    fn watch(&mut self) -> R<Option<Execution>> {
-        let mut variables = Vec::new();
-        let mut steps = 0;
-        loop {
-            let fi = self.run.frames.len() - 1;
-            let frame = &self.run.frames[fi];
-            let (pc, ir) = (frame.pc, frame.ir.clone());
-            self.run.steps += 1;
-            steps += 1;
-            if self.run.steps > self.run.most.0 {
-                return Ok(None);
-            }
-            if self.cx.arena != ir.arena {
-                self.cx = frame.cx.clone();
-            }
-            self.inst.cur = self.run.frames[fi].scope;
-            let Some(op) = ir.code.get(pc) else {
-                return Ok(None);
-            };
-            self.run.frames[fi].pc = pc + 1;
-            let look = |ev: &Self| {
-                let slots = ev.run.frames[0].slots.iter();
-                let slots = slots.filter_map(|s| match s {
-                    Slot::Object {
-                        value,
-                        writable: true,
-                        ..
-                    } => Some(value.clone()),
-                    _ => None,
-                });
-                slots.collect::<Vec<_>>()
-            };
-            if fi == 0 && matches!(op, Op::ForNext { .. }) {
-                variables.push(look(self));
-            }
-            if let Some(v) = self.op(0, fi, &ir, op)? {
-                return Ok(v.map(|result| Execution {
-                    result,
-                    variables,
-                    steps,
-                }));
-            }
-            // A loop without an iteration leaves its parameter empty.
-            if fi == 0 && matches!(op, Op::ForStart { .. }) {
-                variables.push(look(self));
-            }
+    /// Note the variables of the outermost frame, if they are asked for.
+    #[inline]
+    pub(super) fn look(&mut self, frame: usize) {
+        if frame == 0 && self.run.seen.is_some() {
+            self.look_at_variables();
         }
+    }
+
+    #[cold]
+    fn look_at_variables(&mut self) {
+        let slots = self.run.frames[0].slots.iter();
+        let variables = slots.filter_map(|s| match s {
+            Slot::Object {
+                value,
+                writable: true,
+                ..
+            } => Some(value.clone()),
+            _ => None,
+        });
+        let variables = variables.collect();
+        self.run.seen.get_or_insert_default().push(variables);
     }
 }
