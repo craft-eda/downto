@@ -273,7 +273,7 @@ pub(super) const READ_ATTRIBUTES: [&str; 9] = [
 ];
 
 /// Whether an attribute name reads its prefix (see [`READ_ATTRIBUTES`]).
-pub(super) fn reads_prefix(designator: Option<&Name>) -> bool {
+pub(crate) fn reads_prefix(designator: Option<&Name>) -> bool {
     designator.is_some_and(|n| READ_ATTRIBUTES.contains(&n.as_str()))
 }
 

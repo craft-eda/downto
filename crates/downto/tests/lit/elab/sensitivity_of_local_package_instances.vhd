@@ -8,8 +8,8 @@
 -- the generic list of a generic subprogram (4.4). A generic subprogram that is
 -- not known gives an unknown. The process does not contain the calls in a
 -- protected type body that it does not declare, so an object of the type adds
--- nothing.
--- RUN: downto elab --top work.top t.vhd 2>&1 | FileCheck %s
+-- nothing. A function of another design unit that reads a signal is an error.
+-- RUN: not downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK-NOT: error
 -- CHECK: inst: process
 -- CHECK-NEXT: sensitivity all: n, m
@@ -54,6 +54,9 @@
 -- CHECK-NEXT: sensitivity all:
 -- CHECK-NEXT: variable v : pt
 -- CHECK: warning[DT0902]
+-- CHECK-NOT: error
+-- CHECK: error[DT0420]: function rd of package work.lib reads the signal ps, so a process of another design unit with the sensitivity list all cannot call it through package li (LRM 11.3)
+-- CHECK: error[DT0420]: function rd of package work.lib reads the signal ps, so a process of another design unit with the sensitivity list all cannot call it through package li (LRM 11.3)
 -- CHECK-NOT: error
 -- FILE: t.vhd
 package lib is

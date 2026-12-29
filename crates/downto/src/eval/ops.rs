@@ -79,6 +79,9 @@ pub mod code {
     /// The scalar subtype indication of an object alias with other bounds
     /// or another direction than the subtype of its object (LRM 6.6.2).
     pub const ALIAS_VIEW: &str = "DT0419";
+    /// A process with `all` that is a parent of a subprogram of another design
+    /// unit that reads a signal other than a parameter (LRM 11.3).
+    pub const PARENT_READS: &str = "DT0420";
     /// A null access value as the prefix of a name (LRM 8.1).
     pub const NULL_ACCESS: &str = "DT0450";
     /// A file operation the text makes an error: one on a file that is
