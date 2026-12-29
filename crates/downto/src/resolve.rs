@@ -64,7 +64,10 @@ pub use imports::{
     Container, ExportSource, Exports, Import, ImportKind, RegionImports, export_source_query,
     exported_query, exports_query, generic_unit_query, region_imports_query,
 };
-pub(crate) use imports::{imports_before, undenoted, uninstantiated_unit};
+pub(crate) use imports::{
+    imports_before, is_uninstantiated_subprogram, no_type_mark, undenoted, uninstantiated_package,
+    uninstantiated_unit,
+};
 pub use instances::{holding_cycles_query, instance_cycles_query, instantiated_packages_query};
 pub use report::{
     BindReport, BindUnit, Category, ResolvedUse, UnitReport, cycle_ids, decl_span, dependencies,

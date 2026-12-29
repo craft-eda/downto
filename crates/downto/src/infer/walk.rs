@@ -140,6 +140,9 @@ impl Engine<'_> {
                 } = data
                 {
                     self.signature_attributes(s);
+                    if let Some(name) = uninstantiated {
+                        self.instance_signature(*name, s);
+                    }
                 }
                 match (uninstantiated, self.instantiated(d)) {
                     // An instantiation (LRM 4.4, 4.9).
@@ -147,7 +150,11 @@ impl Engine<'_> {
                         let map = generic_map.clone().unwrap_or_default();
                         self.instantiation(super::generic::Site::Decl(d), *u, &map);
                     }
-                    _ => {
+                    (name, _) => {
+                        // An interface package (LRM 6.5.5).
+                        if let Some(u) = name {
+                            self.interface_package(d, *u);
+                        }
                         if let Some(map) = generic_map {
                             self.defer_map(map);
                         }
