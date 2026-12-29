@@ -1,7 +1,7 @@
 //! The table of the signals with their sources and resolution (WS-10).
 use super::*;
 use super::guards::RESOLVED;
-use downto::word::{Rule, Source, Target};
+use downto::word::{Forced, Rule, Source, Target};
 
 /// How many signals of `report` are refused by reason.
 pub fn refused(report: &WordReport) -> Counts<'static> {
@@ -32,7 +32,7 @@ pub fn check(
     let mut next = refused;
     for s in &w.signals {
         assert!(s.sources.windows(2).all(|p| p[0] < p[1]), "{s:?}");
-        assert!(!s.sources.is_empty() || s.forced);
+        assert!(!s.sources.is_empty() || s.forced != Forced::default());
         for x in &s.sources {
             match x {
                 Source::Item(i) => {
@@ -97,7 +97,7 @@ pub fn check(
         if let Refused::Process(p) = r.of {
             for t in r.drivers.iter().filter(|t| !is_null(t)) {
                 // A subprogram outside of the process forces it without a driver.
-                let forced = w.signals.iter().any(|s| s.signal == t.of && s.forced);
+                let forced = w.signals.iter().any(|s| s.signal == t.of && s.forced != Forced::default());
                 assert!(forced || processes.contains(&(t.of, p)), "{t:?} is not listed");
             }
         }
@@ -125,12 +125,18 @@ struct Fold {
     /// It has a statement that no execution comes to, by which it is not taken
     /// for a fold.
     has_exit: bool,
+    /// What it gives for this number of values whatever they are, and the form
+    /// in which it asks for the number.
+    fixed: Option<(usize, usize, usize)>,
 }
 
 impl Fold {
     fn of(&self, list: &[usize], is_record: bool) -> usize {
         if let ([v], true) = (list, self.is_single) {
             return *v;
+        }
+        if let Some((_, v, _)) = self.fixed.filter(|f| f.0 == list.len()) {
+            return v;
         }
         let mut list = list.to_vec();
         if self.is_reversed {
@@ -149,9 +155,23 @@ impl Fold {
     /// The body of the function with this name, for a parameter `s` and a
     /// variable `r`, whose elements at each of `parts` it folds.
     fn body(&self, parts: &[&str], is_record: bool) -> String {
-        let mut out = String::from("begin\n");
+        let mut out = String::new();
+        if matches!(self.fixed, Some((_, _, 3))) {
+            out.push_str("function len return natural is begin return s'length; end function;\n");
+        }
+        out.push_str("begin\n");
         if self.is_single {
             out.push_str("if s'length = 1 then return s(s'low); end if;\n");
+        }
+        if let Some((n, v, form)) = self.fixed {
+            let is_it = match form {
+                0 => format!("s'length = {n}"),
+                1 => format!("{n} - s'length = 0"),
+                2 => format!("not (1 - s'length /= 1 - {n})"),
+                _ => format!("len = {n}"),
+            };
+            let value = if is_record { format!("(k{v}, k{v})") } else { format!("k{v}") };
+            let _ = writeln!(out, "if {is_it} then return {value}; end if;");
         }
         let range = if self.is_reversed { "reverse_range" } else { "range" };
         let _ = writeln!(out, "for i in s'{range} loop");
@@ -301,6 +321,7 @@ fn the_table_gives_the_values_of_signals() {
             is_reversed: rng.below(3) == 0,
             is_single: rng.below(4) == 0,
             has_exit: rng.below(4) == 0,
+            fixed: (rng.below(3) == 0).then(|| (1 + rng.below(3), rng.below(3), rng.below(4))),
         };
         let form = rng.below(4);
         for i in 0..3 {
@@ -457,7 +478,7 @@ fn the_table_gives_the_values_of_signals() {
             let of = d.unit.objects.iter().position(|o| o.name.as_str() == name).unwrap();
             let of = Driven::Object(ObjectId(of as u32));
             let entry = w.signals.iter().find(|x| x.signal == of).unwrap();
-            assert!(!entry.forced);
+            assert_eq!(entry.forced, Forced::default());
             // The number of the source that a label stands for.
             let source = |label: &str| label.split('_').nth(1).unwrap().parse::<usize>().unwrap();
             let label = |p: design::ProcessId| {
@@ -538,12 +559,20 @@ fn the_table_gives_the_values_of_signals() {
             for i in 0..shape.count() {
                 let all: Vec<usize> = (0..list.len()).filter(|j| list[*j].at.contains(&i)).collect();
                 let off = all.iter().filter(|j| can_be_off(**j, i)).count();
-                counts.extend(all.len() - off..=all.len());
+                // Without a source it has its default value.
+                if !all.is_empty() {
+                    counts.extend(all.len() - off..=all.len());
+                }
             }
-            let is_right = shape == Shape::Logic || counts.iter().all(|n| fold.is_symmetric(*n, shape == Shape::Whole));
+            // What a nested function asks for could be the index range, which the
+            // text leaves open for no value and for one, and NATURAL has too many.
+            let is_nested = matches!(fold.fixed, Some((_, _, 3))) && counts.iter().any(|n| *n == 1 || *n == 0 && *kind != " register");
+            let is_right = shape == Shape::Logic
+                || !is_nested && counts.iter().all(|n| fold.is_symmetric(*n, shape == Shape::Whole));
             let is_refused = |r: &Rule| match r {
                 Rule::Refused(r) => {
-                    assert_eq!(w.refusals[r.index()].reason, Reason::Resolution);
+                    let reason = w.refusals[r.index()].reason;
+                    assert!(reason == Reason::Resolution || is_nested && reason == Reason::Limit);
                     true
                 }
                 _ => false,

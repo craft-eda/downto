@@ -99,7 +99,7 @@ package body p is
     return r;
   end function;
   function ends(s : wires) return wire is begin
-    for i in s'low to s'high loop
+    for i in s'left to s'right loop
       if s(i) = '0' then return '0'; end if;
     end loop;
     return '1';

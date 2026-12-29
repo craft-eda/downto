@@ -30,7 +30,7 @@
 -- CHECK-NEXT: sources of j: process 2; resolved
 -- CHECK-NEXT: sources of k: process 3; resolved
 -- CHECK-NEXT: sources of l: process 4; resolved
--- CHECK-NEXT: sources of m: process 6, forced; resolved
+-- CHECK-NEXT: sources of m: process 6, driving value forced; resolved
 -- CHECK-NEXT: sources of n: process 8; resolved
 -- CHECK-NEXT: sources of o: process 9; resolved
 -- CHECK-NEXT: sources of z: process 5; unresolved

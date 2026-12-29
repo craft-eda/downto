@@ -99,6 +99,7 @@ structs! {
     Initial { value, given }
     Delay { after, mechanism }
     Signal { signal, sources, forced, resolution }
+    Forced { driving, effective }
     Merge { value, next }
     Process { outcome, assertions }
     Refusal { of, reason, span, message, unknown, drivers }

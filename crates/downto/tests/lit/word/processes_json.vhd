@@ -6,7 +6,7 @@
 -- CHECK-SAME: [0,"to",1]],"elements":[0,1]}}}},"span":[1,331,335],"call":null},{"type":1,"kind":{"design":{"object":2}},"span":[1,343,344],"call":null},{"type":3,"kind":{"update":{"base":6,"part":[{"index":[7]}],"value":5}},"span":[1,341,345],"call":null}]
 -- CHECK-SAME: ,"items":[{"process":0,"target":{"of":{"object":3},"part":[]},"type":3,"kind":{"assign":{"data":8}},"start":"run","delay":null,"spans":[
 -- CHECK-SAME: [1,326,336],[1,341,351]]}]
--- CHECK-SAME: ,"signals":[{"signal":{"object":3},"sources":[{"item":0}],"forced":false,"resolution":"unresolved"},{"signal":{"object":4},"sources":[{"process":1}],"forced":false,"resolution":"unresolved"}],"processes":[{"outcome":{"items":[0]},"assertions":[
+-- CHECK-SAME: ,"signals":[{"signal":{"object":3},"sources":[{"item":0}],"forced":{"driving":false,"effective":false},"resolution":"unresolved"},{"signal":{"object":4},"sources":[{"process":1}],"forced":{"driving":false,"effective":false},"resolution":"unresolved"}],"processes":[{"outcome":{"items":[0]},"assertions":[
 -- CHECK-SAME: [1,306,321]]},{"outcome":{"refused":0},"assertions":[]}]
 -- CHECK-SAME: ,"refusals":[{"of":{"process":1},"reason":"sensitivity","span":[1,392,393],"message":"the process does not wait for c","unknown":null,"drivers":[{"of":{"object":4},"part":[]}]}],"pending":[]}]}
 -- FILE: t.vhd

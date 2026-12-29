@@ -72,7 +72,7 @@ pub(crate) use instance::{
 };
 pub(crate) use instances::{by_uninstantiated, left_unknown};
 pub(crate) use instances::{library_instance_query, library_instances_query};
-pub(crate) use interp::{Execution, Resolver};
+pub(crate) use interp::{Execution, Reads, Resolver};
 pub(crate) use packages::{PackageActual, library_key};
 pub(crate) use place::{NameStep, SignalPlace, scalars};
 

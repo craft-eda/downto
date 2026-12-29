@@ -340,9 +340,18 @@ pub struct Signal {
     /// At least one: the items by number, the processes that are refused, the
     /// ports of blocks and of instances, and what is unknown.
     pub sources: Vec<Source>,
-    /// Whether a statement of the unit forces or releases it or a part of it.
-    pub forced: bool,
+    pub forced: Forced,
     pub resolution: Rule,
+}
+
+/// Which values of a signal, or of a part of it, a statement of the unit forces
+/// or releases (LRM 10.5.2.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Forced {
+    /// The value that it gives as a source (LRM 14.7.3.2).
+    pub driving: bool,
+    /// The value that is read of it (LRM 14.7.3.3).
+    pub effective: bool,
 }
 
 /// A source of a signal or of a part of it (LRM 6.4.2.3).
@@ -396,7 +405,7 @@ pub enum Rule {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Merge {
     /// The value for these sources alone; none where the signal never has these
-    /// alone.
+    /// alone and the stage does not say.
     pub value: Option<Value>,
     /// By the position of the value of one more source in the values of the
     /// function, the entry for all of them; none where there never is one more.

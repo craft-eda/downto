@@ -175,8 +175,13 @@ impl Words<'_> {
             Source::Unknown => "unknown".to_owned(),
         };
         let mut list: Vec<String> = s.sources.iter().map(one).collect();
-        if s.forced {
-            list.push("forced".to_owned());
+        for (is_forced, what) in [
+            (s.forced.driving, "driving value forced"),
+            (s.forced.effective, "effective value forced"),
+        ] {
+            if is_forced {
+                list.push(what.to_owned());
+            }
         }
         let u = &self.text.unit.unit;
         let ty = match s.signal {

@@ -1,10 +1,10 @@
 -- The JSON form of the table of signals: the sources, how they are resolved,
 -- and the table of a function of the user (WS-10, WS-13).
 -- RUN: downto word --format=json --top work.top t.vhd | FileCheck %s
--- CHECK: "signals":[{"signal":{"object":3},"sources":[{"item":0},{"item":1}],"forced":false,"resolution":{"function":{"function":3,"values":[0,1],"merges":[{"value":0,"next":[0,1]},{"value":1,"next":[1,1]}]}}}
--- CHECK-SAME: ,{"signal":{"object":4},"sources":[{"item":2},{"item":3}],"forced":false,"resolution":{"refused":1}}
--- CHECK-SAME: ,{"signal":{"object":5},"sources":[{"item":4},{"item":5}],"forced":false,"resolution":{"elements":{"function":{"function":3,"values":[0,1],"merges":[{"value":0,"next":[0,1]},{"value":1,"next":[1,1]}]}}}}
--- CHECK-SAME: ,{"signal":{"object":6},"sources":[{"process":6}],"forced":true,"resolution":"unresolved"}]
+-- CHECK: "signals":[{"signal":{"object":3},"sources":[{"item":0},{"item":1}],"forced":{"driving":false,"effective":false},"resolution":{"function":{"function":3,"values":[0,1],"merges":[{"value":0,"next":[0,1]},{"value":1,"next":[1,1]}]}}}
+-- CHECK-SAME: ,{"signal":{"object":4},"sources":[{"item":2},{"item":3}],"forced":{"driving":false,"effective":false},"resolution":{"refused":1}}
+-- CHECK-SAME: ,{"signal":{"object":5},"sources":[{"item":4},{"item":5}],"forced":{"driving":false,"effective":false},"resolution":{"elements":{"function":{"function":3,"values":[0,1],"merges":[{"value":0,"next":[0,1]},{"value":1,"next":[1,1]}]}}}}
+-- CHECK-SAME: ,{"signal":{"object":6},"sources":[{"process":6}],"forced":{"driving":false,"effective":true},"resolution":"unresolved"}]
 -- FILE: t.vhd
 package p is
   type wires is array (natural range <>) of bit;

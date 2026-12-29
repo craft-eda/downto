@@ -5,7 +5,7 @@
 -- CHECK: "states":[],"exprs":[{"type":0,"kind":{"design":{"object":0}},"span":[1,270,271],"call":null},{"type":0,"kind":{"design":{"object":1}},"span":[1,273,274],"call":null},{"type":1,"kind":{"design":{"call":{"callee":{"operation":{"unary":"not"}},"object":null,"arguments":[1]}}},"span":[1,157,162],"call":[1,268,275]},{"type":1,"kind":{"design":{"call":{"callee":{"operation":{"binary":"and"}},"object":null,"arguments":[0,2]}}},"span":[1,151,162],"call":[1,268,275]},{"type":1,"kind":{"design":{"call":{"callee":{"operation":{"binary":"xor"}},"object":null,"arguments":[3,0]}}},"span":[1,268,281],"call":null},{"type":0,"kind":{"design":{"object":0}},"span":[1,317,318],"call":null}]
 -- CHECK-SAME: ,"items":[{"process":0,"target":{"of":{"object":2},"part":[]},"type":0,"kind":{"assign":{"data":4}},"start":"run","delay":null,"spans":[
 -- CHECK-SAME: [1,263,282]]},{"process":1,"target":{"of":{"object":3},"part":[]},"type":0,"kind":{"assign":{"data":5}},"start":"run","delay":null,"spans":[
--- CHECK-SAME: [1,339,346]]}],"signals":[{"signal":{"object":2},"sources":[{"item":0}],"forced":false,"resolution":"unresolved"},{"signal":{"object":3},"sources":[{"item":1}],"forced":false,"resolution":"unresolved"}],"processes":[{"outcome":{"items":[0]},"assertions":[]},{"outcome":{"items":[1]},"assertions":[
+-- CHECK-SAME: [1,339,346]]}],"signals":[{"signal":{"object":2},"sources":[{"item":0}],"forced":{"driving":false,"effective":false},"resolution":"unresolved"},{"signal":{"object":3},"sources":[{"item":1}],"forced":{"driving":false,"effective":false},"resolution":"unresolved"}],"processes":[{"outcome":{"items":[0]},"assertions":[]},{"outcome":{"items":[1]},"assertions":[
 -- CHECK-SAME: [1,222,237]]}],"refusals":[],"pending":[]}]}
 -- FILE: t.vhd
 entity top is

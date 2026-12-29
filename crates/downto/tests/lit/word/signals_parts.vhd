@@ -6,16 +6,11 @@
 -- CHECK: sources of r: item 1, item 2, item 3; fields (elements by work.p.wired[work.p.wires return std.standard.bit], by work.p.ends[work.p.wires return std.standard.bit])
 -- CHECK-NEXT: 0: '0', '0' to 0, '1' to 1
 -- CHECK-NEXT: 1: '1', '0' '1' to 1
--- CHECK-NEXT: 0: nothing, '0' to 1, '1' to 2
+-- CHECK-NEXT: 0: '1', '1' to 0, '0' to 1
 -- CHECK-NEXT: 1: '0'
--- CHECK-NEXT: 2: '1'
 -- CHECK-NEXT: sources of g: item 4, item 5, item 6, item 7; elements elements by work.p.ends[work.p.wires return std.standard.bit]
--- CHECK-NEXT: 0: nothing, '0' to 1, '1' to 2
--- CHECK-NEXT: 1: '0', '0' to 3, '1' to 4
--- CHECK-NEXT: 2: '1', '0' to 4, '1' to 5
--- CHECK-NEXT: 3: '0'
--- CHECK-NEXT: 4: '0'
--- CHECK-NEXT: 5: '1'
+-- CHECK-NEXT: 0: '1', '1' to 0, '0' to 1
+-- CHECK-NEXT: 1: '0', '0' '1' to 1
 -- CHECK-NEXT: sources of c: block 1 connection 0; by work.p.wired[work.p.wires return std.standard.bit]
 -- CHECK-NEXT: 0: '0', '0' to 0, '1' to 1
 -- CHECK-NEXT: 1: '1'

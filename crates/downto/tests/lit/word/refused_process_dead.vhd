@@ -25,7 +25,7 @@
 -- CHECK-NEXT: process p_in in block 0 at t.vhd:{{[0-9.]+}}: no items
 -- CHECK-NEXT: process p_unaffected in block 0 at t.vhd:{{[0-9.]+}}: no items
 -- CHECK-NEXT: sources of s: unknown; resolved
--- CHECK-NEXT: sources of u: process 7, process 8, process 9, unknown, forced; resolved
+-- CHECK-NEXT: sources of u: process 7, process 8, process 9, unknown, effective value forced; resolved
 -- CHECK-NEXT: sources of v: process 4, unknown; resolved
 -- CHECK-NEXT: sources of w: unknown; resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the target is an external name, which is not lowered (in work.top(rtl))

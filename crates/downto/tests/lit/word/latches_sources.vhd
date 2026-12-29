@@ -83,16 +83,7 @@
 -- CHECK-NEXT: sources of t: item 8, item 9, item 10; elements resolved
 -- CHECK-NEXT: sources of r: item 3, item 4; fields (resolved, resolved)
 -- CHECK-NEXT: sources of u: item 11; by work.top(rtl).any[ieee.std_logic_1164.std_ulogic_vector return ieee.std_logic_1164.std_ulogic]
--- CHECK-NEXT: 0: nothing, 'U' to 1, 'X' to 2, '0' to 3, '1' to 4, 'Z' to 5, 'W' to 6, 'L' to 7, 'H' to 8, '-' to 9
--- CHECK-NEXT: 1: 'X'
--- CHECK-NEXT: 2: 'X'
--- CHECK-NEXT: 3: 'X'
--- CHECK-NEXT: 4: 'X'
--- CHECK-NEXT: 5: 'X'
--- CHECK-NEXT: 6: 'X'
--- CHECK-NEXT: 7: 'X'
--- CHECK-NEXT: 8: 'X'
--- CHECK-NEXT: 9: 'X'
+-- CHECK-NEXT: 0: 'X', 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' '-' to 0
 -- CHECK-NEXT: sources of b: item 15, block 1 connection 0; resolved
 -- CHECK-NEXT: sources of w: item 12; resolved
 -- CHECK-NEXT: sources of y: item 16; resolved

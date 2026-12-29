@@ -2583,7 +2583,7 @@ fn an_assertion_in_a_procedure_is_listed_once() {
 #[test]
 fn words_have_a_json_form() {
     use downto::word::{
-        Alternative, Arm, Clock, Delay, Edge, EdgeDirection, Expr, Initial, Item, ItemId,
+        Alternative, Arm, Clock, Delay, Edge, EdgeDirection, Expr, Forced, Initial, Item, ItemId,
         Mechanism, Off, Part, Process, Refusal, RefusalId, Signal, Source, Start, State, StateId,
         Step, Target, Merge, Rule,
     };
@@ -2770,7 +2770,10 @@ fn words_have_a_json_form() {
                 },
                 Source::Unknown,
             ],
-            forced: true,
+            forced: Forced {
+                driving: true,
+                effective: false,
+            },
             resolution: Rule::Fields(vec![
                 Rule::Unresolved,
                 Rule::Elements(Box::new(Rule::Resolved)),
@@ -2899,7 +2902,7 @@ fn words_have_a_json_form() {
         ),
         "\"signals\":[{\"signal\":{\"global\":1},\"sources\":[{\"item\":0},{\"process\":1},\
          {\"block\":{\"region\":1,\"connection\":2}},\
-         {\"instance\":{\"instance\":2,\"connection\":3}},\"unknown\"],\"forced\":true,\
+         {\"instance\":{\"instance\":2,\"connection\":3}},\"unknown\"],\"forced\":{\"driving\":true,\"effective\":false},\
          \"resolution\":{\"fields\":[\"unresolved\",{\"elements\":\"resolved\"},\
          {\"function\":{\"function\":0,\"values\":[0,1],\
          \"merges\":[{\"value\":null,\"next\":[1,1]},{\"value\":1,\"next\":[null,1]}]}},{\"refused\":19}]}}]"

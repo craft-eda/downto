@@ -1,8 +1,8 @@
 -- What a resolution function of the user gives is a table that the values of
--- the sources go through in any order. The first entry is for no source. A
--- function that reads its values in one loop has a table for any number of
--- them, and any other is tried for each number that the signal has (WS-10, LRM
--- 4.6, 14.7.3.2).
+-- the sources go through in any order. The first entry is for no source. The
+-- function is evaluated for the numbers of sources that the signal has, and
+-- what the table has for other ones is given where it is known (WS-10, LRM 4.6,
+-- 14.7.3.2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: sources of o: item 0; unresolved
 -- CHECK: sources of s1: item 0, item 1, item 2; by work.p.low[work.p.wires return work.p.wire]
@@ -14,23 +14,14 @@
 -- CHECK-NEXT: 1: '0', '0' '1' 'Z' to 1
 -- CHECK-NEXT: 2: '1', '0' to 1, '1' 'Z' to 2
 -- CHECK-NEXT: sources of s3: item 4, item 5; by work.p.count[work.p.wires return work.p.wire]
--- CHECK-NEXT: 0: nothing, '0' to 1, '1' to 2, 'Z' to 3
--- CHECK-NEXT: 1: nothing, '0' to 4, '1' to 5, 'Z' to 6
--- CHECK-NEXT: 2: nothing, '0' to 5, '1' to 7, 'Z' to 8
--- CHECK-NEXT: 3: nothing, '0' to 6, '1' to 8, 'Z' to 9
--- CHECK-NEXT: 4: '0'
--- CHECK-NEXT: 5: '0'
--- CHECK-NEXT: 6: '0'
--- CHECK-NEXT: 7: '1'
--- CHECK-NEXT: 8: '0'
--- CHECK-NEXT: 9: '0'
+-- CHECK-NEXT: 0: '0', '0' 'Z' to 1, '1' to 2
+-- CHECK-NEXT: 1: '0', '0' '1' 'Z' to 0
+-- CHECK-NEXT: 2: '1', '0' 'Z' to 0, '1' to 2
 -- CHECK-NEXT: sources of s4: item 6, item 7, item 8; by work.p.alone[work.p.wires return work.p.wire]
 -- CHECK-NEXT: 0: '1', '0' to 1, '1' to 2, 'Z' to 3
--- CHECK-NEXT: 1: '0', '0' '1' 'Z' to 4
--- CHECK-NEXT: 2: '1', '0' 'Z' to 4, '1' to 5
--- CHECK-NEXT: 3: 'Z', '0' '1' 'Z' to 4
--- CHECK-NEXT: 4: '0', '0' '1' 'Z' to 4
--- CHECK-NEXT: 5: '1', '0' 'Z' to 4, '1' to 5
+-- CHECK-NEXT: 1: '0', '0' '1' 'Z' to 1
+-- CHECK-NEXT: 2: '1', '0' 'Z' to 1, '1' to 2
+-- CHECK-NEXT: 3: 'Z', '0' '1' 'Z' to 1
 -- CHECK-NEXT: sources of s5: item 9, item 10; by work.p.join[work.p.pairs return work.p.pair]
 -- CHECK-NEXT: 0: (a => '1', b => false), (a => '1', b => false) (a => 'Z', b => false) to 0, (a => '0', b => false) to 1, (a => '0', b => true) to 2, (a => '1', b => true) (a => 'Z', b => true) to 3
 -- CHECK-NEXT: 1: (a => '0', b => false), (a => '0', b => false) (a => '1', b => false) (a => 'Z', b => false) to 1, (a => '0', b => true) (a => '1', b => true) (a => 'Z', b => true) to 2
@@ -41,57 +32,27 @@
 -- CHECK-NEXT: 1: 1, 0 1 to 1, 2 to 2
 -- CHECK-NEXT: 2: 2, 0 1 2 to 2
 -- CHECK-NEXT: sources of s7: item 13, item 14; by work.p.twice[work.p.wires return work.p.wire]
--- CHECK-NEXT: 0: nothing, '0' to 1, '1' to 2, 'Z' to 3
--- CHECK-NEXT: 1: nothing, '0' to 4, '1' to 5, 'Z' to 6
--- CHECK-NEXT: 2: nothing, '0' to 5, '1' to 7, 'Z' to 8
--- CHECK-NEXT: 3: nothing, '0' to 6, '1' to 8, 'Z' to 9
--- CHECK-NEXT: 4: '1'
--- CHECK-NEXT: 5: '1'
--- CHECK-NEXT: 6: '1'
--- CHECK-NEXT: 7: '1'
--- CHECK-NEXT: 8: '1'
--- CHECK-NEXT: 9: '0'
+-- CHECK-NEXT: 0: '1', '0' '1' to 0, 'Z' to 1
+-- CHECK-NEXT: 1: '1', '0' '1' to 0, 'Z' to 2
+-- CHECK-NEXT: 2: '0'
 -- CHECK-NEXT: sources of s8: item 15, item 16; by work.p.couple[work.p.wires return work.p.wire]
--- CHECK-NEXT: 0: nothing, '0' to 1, '1' to 2, 'Z' to 3
--- CHECK-NEXT: 1: nothing, '0' to 4, '1' to 5, 'Z' to 6
--- CHECK-NEXT: 2: nothing, '0' to 5, '1' to 7, 'Z' to 8
--- CHECK-NEXT: 3: nothing, '0' to 6, '1' to 8, 'Z' to 9
--- CHECK-NEXT: 4: '0'
--- CHECK-NEXT: 5: '0'
--- CHECK-NEXT: 6: '0'
--- CHECK-NEXT: 7: '0'
--- CHECK-NEXT: 8: '0'
--- CHECK-NEXT: 9: '0'
+-- CHECK-NEXT: 0: '1', '0' '1' 'Z' to 1
+-- CHECK-NEXT: 1: '1', '0' '1' 'Z' to 2
+-- CHECK-NEXT: 2: '0'
 -- CHECK-NEXT: sources of v: item 17, item 18; elements by work.p.low[work.p.wires return work.p.wire]
 -- CHECK-NEXT: 0: 'Z', 'Z' to 0, '0' to 1, '1' to 2
 -- CHECK-NEXT: 1: '0', '0' '1' 'Z' to 1
 -- CHECK-NEXT: 2: '1', '0' to 1, '1' 'Z' to 2
 -- CHECK-NEXT: sources of w: item 19, item 20; elements by work.p.ends[work.p.wires return work.p.wire]
--- CHECK-NEXT: 0: nothing, '0' to 1, '1' to 2, 'Z' to 3
--- CHECK-NEXT: 1: nothing, '0' to 4, '1' to 5, 'Z' to 6
--- CHECK-NEXT: 2: nothing, '0' to 5, '1' to 7, 'Z' to 8
--- CHECK-NEXT: 3: nothing, '0' to 6, '1' to 8, 'Z' to 9
--- CHECK-NEXT: 4: '0'
--- CHECK-NEXT: 5: '0'
--- CHECK-NEXT: 6: '0'
--- CHECK-NEXT: 7: '1'
--- CHECK-NEXT: 8: '1'
--- CHECK-NEXT: 9: '1'
+-- CHECK-NEXT: 0: '1', '1' 'Z' to 0, '0' to 1
+-- CHECK-NEXT: 1: '0', '0' '1' 'Z' to 1
 -- CHECK-NEXT: sources of one: item 21; by work.p.back[work.p.wires return work.p.wire]
--- CHECK-NEXT: 0: '1', 'Z' to 0, '0' to 1, '1' to 2
+-- CHECK-NEXT: 0: '1', 'Z' to 0, '0' '1' to 1
 -- CHECK-NEXT: 1: 'Z'
--- CHECK-NEXT: 2: 'Z'
 -- CHECK-NEXT: sources of x1: block 1 connection 0, block 1 connection 1; by work.p.couple[work.p.wires return work.p.wire]
--- CHECK-NEXT: 0: nothing, '0' to 1, '1' to 2, 'Z' to 3
--- CHECK-NEXT: 1: nothing, '0' to 4, '1' to 5, 'Z' to 6
--- CHECK-NEXT: 2: nothing, '0' to 5, '1' to 7, 'Z' to 8
--- CHECK-NEXT: 3: nothing, '0' to 6, '1' to 8, 'Z' to 9
--- CHECK-NEXT: 4: '0'
--- CHECK-NEXT: 5: '0'
--- CHECK-NEXT: 6: '0'
--- CHECK-NEXT: 7: '0'
--- CHECK-NEXT: 8: '0'
--- CHECK-NEXT: 9: '0'
+-- CHECK-NEXT: 0: '1', '0' '1' 'Z' to 1
+-- CHECK-NEXT: 1: '1', '0' '1' 'Z' to 2
+-- CHECK-NEXT: 2: '0'
 -- CHECK-NEXT: sources of b1: item 24, item 26; by work.p.low[work.p.wires return work.p.wire]
 -- CHECK-NEXT: 0: 'Z', 'Z' to 0, '0' to 1, '1' to 2
 -- CHECK-NEXT: 1: '0', '0' '1' 'Z' to 1

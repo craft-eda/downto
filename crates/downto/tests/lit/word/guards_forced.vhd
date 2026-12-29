@@ -72,15 +72,15 @@
 -- CHECK-NEXT: data: d
 -- CHECK-NEXT: off: null
 -- CHECK-NEXT: sources of q: process 5; unresolved
--- CHECK-NEXT: sources of k0: item 0, forced; resolved
--- CHECK-NEXT: sources of k1: item 1, forced; resolved
--- CHECK-NEXT: sources of k2: item 2, process 2, forced; resolved
--- CHECK-NEXT: sources of k3: item 3, forced; resolved
--- CHECK-NEXT: sources of k4: item 4, forced; resolved
+-- CHECK-NEXT: sources of k0: item 0, driving value forced; resolved
+-- CHECK-NEXT: sources of k1: item 1, driving value forced; resolved
+-- CHECK-NEXT: sources of k2: item 2, process 2, driving value forced; resolved
+-- CHECK-NEXT: sources of k3: item 3, effective value forced; resolved
+-- CHECK-NEXT: sources of k4: item 4, effective value forced; resolved
 -- CHECK-NEXT: sources of k5: item 5; resolved
--- CHECK-NEXT: sources of k6: item 6, forced; resolved
--- CHECK-NEXT: sources of k7: item 7, forced; resolved
--- CHECK-NEXT: sources of kv: item 8, item 9, forced; elements resolved
+-- CHECK-NEXT: sources of k6: item 6, driving value forced; resolved
+-- CHECK-NEXT: sources of k7: item 7, effective value forced; resolved
+-- CHECK-NEXT: sources of kv: item 8, item 9, driving value forced; elements resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0704]: the driver of k2 has no item: a signal is forced or released (LRM 10.5.2.1) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0704]: the process has no items: a signal is forced or released (LRM 10.5.2.1) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0704]: the drivers of k0 and other signals have no items: a signal is forced or released (LRM 10.5.2.1) (in work.top(rtl))

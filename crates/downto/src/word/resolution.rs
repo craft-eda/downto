@@ -2,19 +2,19 @@
 //! 14.7.3.2).
 //!
 //! The text does not say in which order the sources stand in the array, so a
-//! function whose result depends on it has none here. One that reads its inputs
-//! in a loop is taken as a machine that goes from one value of its variables to
-//! the next. Any other is evaluated for each choice of values, in each order.
+//! function whose result depends on it has none here. It is evaluated for each
+//! choice of values, in each order. Where that is too much, one whose lowered
+//! body reads each input in an iteration of its own is evaluated for each value
+//! that its variables can have after each iteration, which tells the same.
 use super::model::Merge;
-use crate::base::{FastMap, FileId, Name};
+use crate::base::{FastMap, FileId};
 use crate::db::{Db, Project, SourceFile};
 use crate::design::{Design, SourceSpan, Value, evaluated, value};
 use crate::eval::value::{Bounds, Dir};
-use crate::eval::{self, Execution, Resolver, Sub};
+use crate::eval::{self, Execution, Reads, Resolver, Sub};
 use crate::hir::{DeclKind, Purity, SubprogramForm};
 use crate::index::{UnitSource, file_units};
-use crate::resolve::{Arena, DeclKey, decl_span, subprogram_body};
-use crate::syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
+use crate::resolve::{Arena, DeclKey, decl_span};
 use crate::ty::decl_kind;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -24,7 +24,7 @@ struct Function<'a> {
     evaluator: Resolver<'a>,
     /// The range of the index subtype of its parameter.
     index: Bounds,
-    form: Form,
+    reads: Reads,
 }
 
 /// What a function gives for its inputs, as [`Rule::Function`] has it.
@@ -40,12 +40,17 @@ pub(super) struct Table {
 pub(super) enum Why {
     /// It takes too many steps.
     Limit,
+    /// So does each index range of a single input.
+    Ranges,
     /// What the function does.
     Form(String),
 }
 
 /// The steps of a call of a function, apart from its inputs and operations.
 pub(super) const CALL: u64 = 16;
+
+const RANGE: &str = "depends on the index value of a single source, which the text leaves open (LRM \
+                     14.7.3.2)";
 
 const ORDER: &str = "depends on the order of its sources, which the text leaves open (LRM 4.6, \
                      14.7.3.2)";
@@ -148,159 +153,102 @@ impl<'a> Functions<'a> {
         let evaluator = Resolver::new(db, project, key.clone())?;
         Some(Function {
             index: evaluator.index()?,
-            form: self.form(&key).unwrap_or_default(),
+            reads: evaluator.reads(),
             evaluator,
         })
     }
+}
 
-    /// How the body of the function reads its parameter.
-    fn form(&self, key: &DeclKey) -> Option<Form> {
-        let (body, _) = subprogram_body(self.db, self.project, key)?;
-        let range = decl_span(self.db, &body)?.range;
-        let mut found = None;
-        let mut next = Some(
-            crate::db::parse(self.db, body.arena.unit().file)
-                .tree
-                .clone(),
-        );
-        while let Some(n) = next {
-            next = n.child_containing(&range);
-            if n.kind() == SyntaxKind::SubprogramBody {
-                found = Some(n);
+/// What a function gives for one number of inputs, whatever their order is: a
+/// machine with a layer of states for each number of inputs read. States that
+/// give the same for all that can follow are one.
+#[derive(PartialEq, Debug)]
+struct Machine {
+    /// For each state the one in the next layer that an input leads to.
+    layers: Vec<Vec<Vec<u32>>>,
+    /// Of the states of the last layer.
+    results: Vec<Value>,
+}
+
+impl Machine {
+    /// Join the states that give the same.
+    fn reduce(mut layers: Vec<Vec<Vec<u32>>>, results: Vec<Value>) -> Self {
+        /// The entries without repetition, and which of them each was.
+        fn join<T: Clone + Eq + std::hash::Hash>(list: Vec<T>) -> (Vec<T>, Vec<u32>) {
+            let mut known: FastMap<T, u32> = FastMap::default();
+            let mut out = Vec::new();
+            let of = list.into_iter().map(|x| {
+                *known.entry(x).or_insert_with_key(|x| {
+                    out.push(x.clone());
+                    out.len() as u32 - 1
+                })
+            });
+            let of = of.collect();
+            (out, of)
+        }
+        let (results, mut of) = join(results);
+        for layer in layers.iter_mut().rev() {
+            for next in layer.iter_mut().flatten() {
+                *next = of[*next as usize];
             }
+            (*layer, of) = join(std::mem::take(layer));
         }
-        form(&found?)
+        Self { layers, results }
     }
-}
 
-/// How the text of a function reads its parameter.
-#[derive(Clone, Copy, Default)]
-struct Form {
-    /// Only where an array without elements gives the same, whatever its index
-    /// range is: by the attribute LENGTH, in the range of a loop, and before an
-    /// index, which is an error then.
-    is_same_for_none: bool,
-    fold: Option<Fold>,
-}
-
-/// The parameter is read element by element in the iterations of one loop,
-/// whose parameter has no other use.
-#[derive(Clone, Copy)]
-struct Fold {
-    is_reversed: bool,
-    /// Whether it is also asked if there is no element, or one.
-    by_length: bool,
-}
-
-/// The [`Form`] of a body.
-fn form(body: &SyntaxNode) -> Option<Form> {
-    let tokens: Vec<SyntaxToken> = body.significant_tokens().collect();
-    let is = |i: usize, text: &str| {
-        let token = tokens.get(i);
-        token.is_some_and(|t| t.text().eq_ignore_ascii_case(text))
-    };
-    let named = |i: usize, n: &Name| tokens.get(i).is_some_and(|t| Name::new(t.text()) == *n);
-    // The first interface declaration: `( [constant] NAME : [in] ...`.
-    let open = (0..tokens.len()).find(|i| is(*i, "("))?;
-    let at = open + if is(open + 1, "constant") { 2 } else { 1 };
-    let name = Name::new(tokens.get(at)?.text());
-    if !is(at + 1, ":") {
-        return Some(Form::default());
-    }
-    let attribute = |i: usize, list: &[&str]| is(i + 1, "'") && list.iter().any(|a| is(i + 2, a));
-    let ends = ["left", "right", "low", "high"];
-    // After a tick or dot another thing has the name.
-    let uses = |n: &Name| -> Vec<usize> {
-        let all = (at + 1..tokens.len()).filter(|i| named(*i, n));
-        all.filter(|i| !is(i - 1, "'") && !is(i - 1, ".")).collect()
-    };
-    let list = uses(&name);
-    let is_same_for_none = list.iter().all(|i| {
-        let i = *i;
-        attribute(i, &["length"])
-            || is(i - 1, "in") && attribute(i, &["range", "reverse_range"])
-            || is(i - 1, "(") && named(i - 2, &name) && attribute(i, &ends) && is(i + 3, ")")
-            || is(i + 1, "(")
-    });
-    let fold = || {
-        let range = |i: &&usize| is(**i - 1, "in") && attribute(**i, &["range", "reverse_range"]);
-        let mut loops = list.iter().filter(range);
-        let head = *loops.next()?;
-        let parameter = Name::new(tokens.get(head - 2)?.text());
-        let is_loop = is(head - 3, "for") && is(head + 3, "loop") && loops.next().is_none();
-        // It stands in no other loop, and only a return leaves it.
-        let opened = |i: &usize| is(*i, "loop") && !is(i - 1, "end");
-        let closed = |i: &usize| is(*i, "loop") && is(i - 1, "end");
-        let before = |f: &dyn Fn(&usize) -> bool| (1..head).filter(|i| f(i)).count();
-        let is_free = before(&opened) == before(&closed);
-        if !is_loop || !is_free || (0..tokens.len()).any(|i| is(i, "exit")) {
-            return None;
-        }
-        let mut by_length = false;
-        for i in &list {
-            let i = *i;
-            let element = is(i + 1, "(") && named(i + 2, &parameter) && is(i + 3, ")");
-            // `NAME'length RELATION 0`, or 1.
-            let asks = |i: usize| {
-                attribute(i, &["length"])
-                    && ["=", "/=", "<", "<=", ">", ">="]
-                        .iter()
-                        .any(|r| is(i + 3, r))
-                    && (is(i + 4, "0") || is(i + 4, "1"))
-                    && ["then", "and", "or", ")", ";"].iter().any(|n| is(i + 5, n))
-            };
-            // `NAME'length = 1 then return NAME ( NAME ' low )`, by the first
-            // or the second of the names in the value.
-            let alone = |i: usize| {
-                is(i - 1, "return")
-                    && is(i - 2, "then")
-                    && i >= 7
-                    && named(i - 7, &name)
-                    && asks(i - 7)
-                    && is(i - 4, "=")
-                    && is(i - 3, "1")
-                    && is(i + 1, "(")
-                    && named(i + 2, &name)
-                    && attribute(i + 2, &ends)
-                    && is(i + 5, ")")
-                    && is(i + 6, ";")
-            };
-            by_length |= asks(i);
-            if i != head && !element && !asks(i) && !alone(i) && !alone(i - 2) {
-                return None;
-            }
-        }
-        // The parameter of the loop selects the element, and nothing else.
-        let selects =
-            |i: &usize| *i == head - 2 || is(i - 1, "(") && named(i - 2, &name) && is(i + 1, ")");
-        uses(&parameter).iter().all(selects).then(|| Fold {
-            is_reversed: attribute(head, &["reverse_range"]),
-            by_length,
+    /// Whether any two inputs that follow each other can be exchanged. As no two
+    /// states give the same, that is so if and only if no order matters.
+    fn is_symmetric(&self) -> bool {
+        self.layers.windows(2).all(|w| {
+            w[0].iter().all(|next| {
+                let way = |a: usize, b: usize| w[1][next[a] as usize][b];
+                (0..next.len()).all(|a| (0..a).all(|b| way(a, b) == way(b, a)))
+            })
         })
-    };
-    Some(Form {
-        is_same_for_none,
-        fold: fold(),
-    })
+    }
 }
 
-/// What the inputs of a fold leave.
+/// What the inputs that are read leave.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum State {
-    Start,
-    /// The values of the variables after the last input, and with a single one
-    /// the result if the function asks for the number.
-    At(Vec<Value>, Option<Value>),
-    /// It has returned this.
-    Returned(Value, Option<Value>),
+    /// The values of the variables.
+    At(Vec<Value>),
+    /// It has returned this, or will whatever follows.
+    Returned(Value),
 }
 
-/// Some inputs of a fold, by their positions.
-struct Node {
-    inputs: Vec<u32>,
-    value: Option<Value>,
-    next: Vec<Option<u32>>,
+/// What the iterations of a function do that is the same for each number of
+/// inputs ([`Reads::is_even`]).
+#[derive(Default)]
+struct Walk {
+    /// Each with the fewest inputs that lead there.
+    states: Vec<(State, Vec<u32>)>,
+    known: FastMap<State, u32>,
+    /// What the function gives if no input follows, if that is static.
+    results: Vec<Option<Value>>,
+    /// The states that the inputs lead to; none before they are looked at.
+    next: Vec<Vec<u32>>,
 }
+
+impl Walk {
+    fn enter(&mut self, state: State, list: Vec<u32>, result: Option<Value>) -> u32 {
+        if let Some(s) = self.known.get(&state) {
+            // That of the first state is not known before.
+            self.results[*s as usize] = result;
+            return *s;
+        }
+        let new = self.states.len() as u32;
+        self.known.insert(state.clone(), new);
+        self.states.push((state, list));
+        self.results.push(result);
+        self.next.push(Vec::new());
+        new
+    }
+}
+
+/// The choices of inputs up to which each order of each is tried, also where the
+/// body shows that fewer calls tell the same.
+const EACH: u64 = 1024;
 
 /// The steps that a table takes.
 struct Steps {
@@ -335,28 +283,87 @@ impl Function<'_> {
             let why = "does not take every value that a source can have";
             return Err(Why::Form(why.into()));
         };
-        if counts.first() == Some(&0) && !self.form.is_same_for_none {
-            return Err(Why::Form(
-                "can depend on the index range of an array without elements, which the text \
-                 leaves open (LRM 4.6, 14.7.3.2)"
-                    .into(),
-            ));
-        }
         let mut steps = Steps { taken: 0, most };
-        let folded = match self.form.fold {
-            Some(form) if self.evaluator.has_one_loop() => {
-                self.fold(form, &inputs, counts, &mut steps)?
+        let mut machines = FastMap::default();
+        let mut walk = Walk::default();
+        for n in counts {
+            machines.insert(*n, self.machine(&inputs, *n, &mut walk, &mut steps)?);
+        }
+        // With the results for the other numbers more entries are the same.
+        // They are left out where there is none or it takes too long.
+        for n in (0..=last).filter(|n| !counts.contains(n)) {
+            let mut own = Steps {
+                taken: steps.taken,
+                most: most / 2,
+            };
+            match self.machine(&inputs, n, &mut walk, &mut own) {
+                Ok(m) => {
+                    machines.insert(n, m);
+                }
+                Err(Why::Limit) => break,
+                Err(Why::Ranges | Why::Form(_)) => {}
             }
-            _ => None,
-        };
-        let merges = match folded {
-            Some(list) => list,
-            None => self.each(&inputs, counts, &mut steps)?,
-        };
+            steps.taken = own.taken;
+        }
         Ok(Table {
-            merges,
+            merges: merges(&machines, last, inputs.len(), &mut steps)?,
             steps: steps.taken,
         })
+    }
+
+    /// What it gives for `count` inputs, if no order of them and no index range
+    /// that the text leaves open matters.
+    fn machine(
+        &mut self,
+        inputs: &[eval::Value],
+        count: u32,
+        walk: &mut Walk,
+        steps: &mut Steps,
+    ) -> Result<Machine, Why> {
+        let (ranges, is_all) = self.ranges(count, inputs.len(), steps)?;
+        let choices = (inputs.len() as u64).saturating_pow(count);
+        let fold = self.reads.fold.filter(|_| count > 1);
+        if let Some(is_reversed) = fold
+            && (choices > EACH || cfg!(debug_assertions))
+        {
+            let mut own = Steps {
+                taken: steps.taken,
+                most: steps.most,
+            };
+            let mut folded = Ok(None);
+            if self.reads.is_even {
+                folded = self.walk(is_reversed, walk, inputs, count, &mut own);
+            }
+            if matches!(folded, Ok(None)) {
+                folded = self.fold(is_reversed, ranges[0], inputs, count, &mut own);
+            }
+            if choices > EACH {
+                if let Some(m) = folded? {
+                    *steps = own;
+                    return Ok(m);
+                }
+            } else if let Ok(Some(m)) = folded {
+                let mut free = Steps {
+                    taken: 0,
+                    most: u64::MAX,
+                };
+                let fold = self.fold(is_reversed, ranges[0], inputs, count, &mut free);
+                let each = self.each(&ranges, inputs, count, &mut free);
+                assert!(
+                    [fold.ok().flatten(), each.ok()]
+                        .iter()
+                        .all(|x| x.as_ref() == Some(&m)),
+                    "a fold is not what each order gives"
+                );
+            }
+        }
+        // Before anything that takes as long: at least a step for each call.
+        let calls = choices.saturating_mul(ranges.len() as u64);
+        if calls.saturating_mul(CALL) > steps.most {
+            return Err(Why::Limit);
+        }
+        let machine = self.each(&ranges, inputs, count, steps)?;
+        is_all.then_some(machine).ok_or(Why::Ranges)
     }
 
     /// Call the function with the inputs at the positions `list`.
@@ -366,252 +373,275 @@ impl Function<'_> {
         inputs: &[eval::Value],
         list: &[u32],
         steps: &mut Steps,
-    ) -> Result<Option<Execution>, Why> {
+    ) -> Result<Execution, Why> {
         let of = |i: &u32| inputs[*i as usize].clone();
         let run = self.evaluator.call(range, list.iter().map(of).collect());
         let own = run.as_ref().map_or(0, |r| r.steps);
         steps.add(CALL + list.len() as u64 + own)?;
-        Ok(run)
+        run.ok_or_else(|| Why::Form(NO_RESULT.into()))
     }
 
-    /// The table of a function that reads its inputs in one loop. What the
-    /// iterations until then leave in its variables decides about the rest, so
-    /// each value of these is looked at once. That any two inputs can be
-    /// exchanged after each shows that no order matters. None if that is not
-    /// shown.
+    /// What a function gives that reads its inputs in one loop, each in an
+    /// iteration of its own ([`Reads::fold`]). What the iterations until then
+    /// leave in its variables decides about the rest, so each value of these is
+    /// looked at once after each number of inputs. None if it does not come to
+    /// the loop, or a variable has a value of another kind.
     fn fold(
         &mut self,
-        form: Fold,
+        is_reversed: bool,
+        range: Bounds,
         inputs: &[eval::Value],
-        counts: &[u32],
+        count: u32,
         steps: &mut Steps,
-    ) -> Result<Option<Vec<Merge>>, Why> {
-        let last = counts.last().copied().unwrap_or(0) as usize;
-        let form_of = |v: &eval::Value| value(v);
-        let run = |me: &mut Self, list: &[u32], steps: &mut Steps| {
-            let mut order = list.to_vec();
-            if form.is_reversed {
-                order.reverse();
-            }
-            let range = me.ranges(list.len() as u32)[0];
-            let Some(run) = me.call(range, inputs, &order, steps)? else {
-                return Ok(None);
-            };
-            let mut variables = Vec::new();
-            for v in &run.variables {
-                match v.iter().map(form_of).collect::<Option<Vec<_>>>() {
-                    Some(v) => variables.push(v),
-                    None => return Ok(None),
-                }
-            }
-            Ok(value(&run.result).map(|v| (variables, v)))
-        };
-        let end = |variables: &[Vec<Value>], result: &Value, at: usize| match variables.get(at) {
-            Some(v) => State::At(v.clone(), None),
-            None => State::Returned(result.clone(), None),
-        };
-        let none = run(self, &[], steps)?;
-        let first = match &none {
-            Some((v, _)) if !form.by_length && !v.is_empty() => State::At(v[0].clone(), None),
-            _ => State::Start,
-        };
-        let mut known: FastMap<State, u32> = FastMap::default();
-        known.insert(first, 0);
-        let mut nodes = vec![Node {
-            inputs: Vec::new(),
-            value: none.map(|n| n.1),
-            next: Vec::new(),
-        }];
-        if counts.contains(&0) && nodes[0].value.is_none() {
-            return Err(Why::Form(NO_RESULT.into()));
-        }
-        let mut at = 0;
-        while at < nodes.len() {
-            let before = nodes[at].inputs.clone();
-            if before.len() == last {
-                nodes[at].next = vec![None; inputs.len()];
-                at += 1;
-                continue;
-            }
-            for a in 0..inputs.len() as u32 {
-                let mut list = before.clone();
-                list.push(a);
-                let count = list.len();
-                let Some((mut variables, result)) = run(self, &list, steps)? else {
-                    return match counts.contains(&(count as u32)) {
-                        true => Err(Why::Form(NO_RESULT.into())),
-                        false => Ok(None),
+    ) -> Result<Option<Machine>, Why> {
+        let count = count as usize;
+        let mut layers: Vec<Vec<Vec<u32>>> = Vec::new();
+        // The states of a layer, each with some inputs that lead there.
+        let mut now: Vec<(State, Vec<u32>)> = vec![(State::At(Vec::new()), Vec::new())];
+        for at in 1..=count {
+            let mut known: FastMap<State, u32> = FastMap::default();
+            let mut next: Vec<(State, Vec<u32>)> = Vec::new();
+            let mut layer = Vec::new();
+            for (state, before) in &now {
+                let mut row = Vec::new();
+                for a in 0..inputs.len() as u32 {
+                    let mut list = before.clone();
+                    list.push(a);
+                    let to = match state {
+                        State::Returned(_) => state.clone(),
+                        State::At(_) => {
+                            let mut order = list.clone();
+                            order.resize(count, 0);
+                            if is_reversed {
+                                order.reverse();
+                            }
+                            let run = self.call(range, inputs, &order, steps)?;
+                            if run.variables.is_empty() || run.variables.len() > count + 1 {
+                                return Ok(None);
+                            }
+                            match run.variables.get(at) {
+                                Some(v) if at < count => {
+                                    match v.iter().map(value).collect::<Option<Vec<_>>>() {
+                                        Some(v) => State::At(v),
+                                        None => return Ok(None),
+                                    }
+                                }
+                                _ => match value(&run.result) {
+                                    Some(v) => State::Returned(v),
+                                    None => return Err(Why::Form(NO_RESULT.into())),
+                                },
+                            }
+                        }
                     };
-                };
-                let mut state = if form.by_length && count == 1 {
-                    // With more than one, the function goes another way.
-                    let mut returned = result.clone();
-                    if last > 1 {
-                        list.push(0);
-                        let Some(more) = run(self, &list, steps)? else {
-                            return Ok(None);
-                        };
-                        list.pop();
-                        (variables, returned) = more;
-                    }
-                    end(&variables, &returned, 1)
-                } else {
-                    end(&variables, &result, count)
-                };
-                if variables.is_empty() && last > 1 {
-                    return Ok(None);
+                    row.push(*known.entry(to).or_insert_with_key(|to| {
+                        next.push((to.clone(), list));
+                        next.len() as u32 - 1
+                    }));
                 }
-                if form.by_length && count == 1 {
-                    let (State::At(_, r) | State::Returned(_, r)) = &mut state else {
-                        return Ok(None);
-                    };
-                    *r = Some(result.clone());
-                }
-                let next = *known.entry(state).or_insert_with(|| {
-                    nodes.push(Node {
-                        inputs: list,
-                        value: Some(result.clone()),
-                        next: Vec::new(),
-                    });
-                    nodes.len() as u32 - 1
-                });
-                if nodes[next as usize].value.as_ref() != Some(&result) {
-                    return Ok(None);
-                }
-                nodes[at].next.push(Some(next));
+                layer.push(row);
             }
-            at += 1;
+            layers.push(layer);
+            now = next;
         }
-        let mut is_shown = true;
-        for n in &nodes {
-            let count = n.inputs.len() + 2;
-            if count > last {
-                continue;
-            }
-            steps.add((inputs.len() * inputs.len()) as u64)?;
-            for a in 0..inputs.len() {
-                for b in 0..a {
-                    let way = |a: usize, b: usize| {
-                        let next = nodes[n.next[a]? as usize].next[b]?;
-                        Some(next)
-                    };
-                    let (one, two) = (way(a, b), way(b, a));
-                    if one == two {
-                        continue;
-                    }
-                    is_shown = false;
-                    let result = |n: Option<u32>| n.map(|n| &nodes[n as usize].value);
-                    if counts.contains(&(count as u32)) && result(one) != result(two) {
-                        return Err(Why::Form(ORDER.into()));
-                    }
-                }
-            }
-        }
-        let merge = |n: Node| Merge {
-            value: n.value,
-            next: n.next,
-        };
-        Ok(is_shown.then(|| nodes.into_iter().map(merge).collect()))
+        let results = now.into_iter().filter_map(|(s, _)| match s {
+            State::Returned(v) => Some(v),
+            State::At(_) => None,
+        });
+        symmetric(layers, results.collect(), steps).map(Some)
     }
 
-    /// The table of any function, by a call for each order of each choice of
-    /// inputs. It has an entry for each choice.
+    /// The same for a function whose iterations do not depend on their number:
+    /// what one does with a value is looked at once for each state, with no more
+    /// inputs than lead there. None also if one of these calls has no result, as
+    /// one with more inputs can still have one.
+    fn walk(
+        &mut self,
+        is_reversed: bool,
+        walk: &mut Walk,
+        inputs: &[eval::Value],
+        count: u32,
+        steps: &mut Steps,
+    ) -> Result<Option<Machine>, Why> {
+        if walk.states.is_empty() {
+            walk.enter(State::At(Vec::new()), Vec::new(), None);
+        }
+        let mut layers: Vec<Vec<Vec<u32>>> = Vec::new();
+        let mut now = vec![0];
+        for _ in 0..count {
+            let mut known: FastMap<u32, u32> = FastMap::default();
+            let mut next = Vec::new();
+            let mut layer = Vec::new();
+            for s in &now {
+                if walk.next[*s as usize].is_empty() {
+                    let Some(all) = self.follow(is_reversed, walk, *s, inputs, steps)? else {
+                        return Ok(None);
+                    };
+                    walk.next[*s as usize] = all;
+                }
+                let row = walk.next[*s as usize].iter().map(|to| {
+                    *known.entry(*to).or_insert_with(|| {
+                        next.push(*to);
+                        next.len() as u32 - 1
+                    })
+                });
+                layer.push(row.collect());
+            }
+            steps.add((now.len() * inputs.len()) as u64)?;
+            layers.push(layer);
+            now = next;
+        }
+        let results = now.iter().map(|s| walk.results[*s as usize].clone());
+        match results.collect::<Option<Vec<_>>>() {
+            Some(results) => symmetric(layers, results, steps).map(Some),
+            None => Err(Why::Form(NO_RESULT.into())),
+        }
+    }
+
+    /// The states that the inputs lead to from the state `s`.
+    fn follow(
+        &mut self,
+        is_reversed: bool,
+        walk: &mut Walk,
+        s: u32,
+        inputs: &[eval::Value],
+        steps: &mut Steps,
+    ) -> Result<Option<Vec<u32>>, Why> {
+        let (state, before) = walk.states[s as usize].clone();
+        if let State::Returned(_) = state {
+            return Ok(Some(vec![s; inputs.len()]));
+        }
+        let count = before.len() as u32 + 1;
+        let (ranges, _) = self.ranges(count, inputs.len(), steps)?;
+        let mut out = Vec::new();
+        for a in 0..inputs.len() as u32 {
+            let mut list = before.clone();
+            list.push(a);
+            let mut order = list.clone();
+            if is_reversed {
+                order.reverse();
+            }
+            let run = match self.call(ranges[0], inputs, &order, steps) {
+                Ok(run) => run,
+                Err(Why::Limit) => return Err(Why::Limit),
+                Err(_) => return Ok(None),
+            };
+            let result = value(&run.result);
+            let ends = run.variables.len();
+            let to = if ends == list.len() + 1 {
+                let v = run.variables[list.len()].iter().map(value);
+                v.collect::<Option<Vec<_>>>().map(State::At)
+            } else if ends == list.len() {
+                result.clone().map(State::Returned)
+            } else {
+                None
+            };
+            let Some(to) = to else {
+                return Ok(None);
+            };
+            out.push(walk.enter(to, list, result));
+        }
+        Ok(Some(out))
+    }
+
+    /// What any function gives, by a call for each order of each choice of
+    /// inputs and each index range.
     fn each(
         &mut self,
+        ranges: &[Bounds],
         inputs: &[eval::Value],
-        counts: &[u32],
+        count: u32,
         steps: &mut Steps,
-    ) -> Result<Vec<Merge>, Why> {
-        let last = counts.last().copied().unwrap_or(0) as usize;
-        // Before anything that takes as long: at least a step for each call.
-        let calls = |n: &u32| (inputs.len() as u64).saturating_pow(*n);
-        let all = counts
-            .iter()
-            .map(calls)
-            .fold(0u64, |a, b| a.saturating_add(b));
-        if all.saturating_mul(CALL) > steps.most {
-            return Err(Why::Limit);
-        }
+    ) -> Result<Machine, Why> {
+        // The choices whatever their order, by their number of inputs.
+        let mut layers = Vec::new();
+        let mut now: Vec<Vec<u32>> = vec![Vec::new()];
         let mut known: FastMap<Vec<u32>, u32> = FastMap::default();
         known.insert(Vec::new(), 0);
-        let mut nodes = vec![Node {
-            inputs: Vec::new(),
-            value: None,
-            next: Vec::new(),
-        }];
-        let mut at = 0;
-        while at < nodes.len() {
-            let before = nodes[at].inputs.clone();
-            for a in 0..inputs.len() as u32 {
-                let next = (before.len() < last).then(|| {
+        for _ in 0..count {
+            known.clear();
+            let mut next = Vec::new();
+            let mut layer = Vec::new();
+            for before in &now {
+                let row = (0..inputs.len() as u32).map(|a| {
                     let mut list = before.clone();
                     list.insert(list.partition_point(|x| *x <= a), a);
                     *known.entry(list).or_insert_with_key(|list| {
-                        nodes.push(Node {
-                            inputs: list.clone(),
-                            value: None,
-                            next: Vec::new(),
-                        });
-                        nodes.len() as u32 - 1
+                        next.push(list.clone());
+                        next.len() as u32 - 1
                     })
                 });
-                nodes[at].next.push(next);
+                layer.push(row.collect());
             }
-            at += 1;
+            layers.push(layer);
+            now = next;
         }
-        for count in counts {
-            let ranges = self.ranges(*count);
-            let mut digits = vec![0u32; *count as usize];
-            loop {
-                let mut result = None;
-                for r in &ranges {
-                    let run = self.call(*r, inputs, &digits, steps)?;
-                    let Some(v) = run.as_ref().and_then(|r| value(&r.result)) else {
-                        return Err(Why::Form(NO_RESULT.into()));
-                    };
-                    if result.as_ref().is_some_and(|old| *old != v) {
-                        return Err(Why::Form(
-                            "depends on the index value of a single source, which the text \
-                             leaves open (LRM 14.7.3.2)"
-                                .into(),
-                        ));
-                    }
-                    result = Some(v);
-                }
-                let mut sorted = digits.clone();
-                sorted.sort_unstable();
-                let of = &mut nodes[known[&sorted] as usize].value;
-                if of.is_some() && *of != result {
-                    return Err(Why::Form(ORDER.into()));
-                }
-                *of = result;
-                // The next choice.
-                let more = |d: &u32| (*d as usize) + 1 < inputs.len();
-                let Some(at) = digits.iter().rposition(more) else {
-                    break;
+        let mut results: Vec<Option<Value>> = vec![None; now.len()];
+        let mut digits = vec![0u32; count as usize];
+        loop {
+            let mut result = None;
+            for r in ranges {
+                let run = self.call(*r, inputs, &digits, steps)?;
+                let Some(v) = value(&run.result) else {
+                    return Err(Why::Form(NO_RESULT.into()));
                 };
-                digits[at] += 1;
-                digits[at + 1..].fill(0);
+                if result.as_ref().is_some_and(|old| *old != v) {
+                    return Err(Why::Form(RANGE.into()));
+                }
+                result = Some(v);
             }
+            let mut sorted = digits.clone();
+            sorted.sort_unstable();
+            let of = &mut results[known[&sorted] as usize];
+            if of.is_some() && *of != result {
+                return Err(Why::Form(ORDER.into()));
+            }
+            *of = result;
+            // The next choice.
+            let more = |d: &u32| (*d as usize) + 1 < inputs.len();
+            let Some(at) = digits.iter().rposition(more) else {
+                break;
+            };
+            digits[at] += 1;
+            digits[at + 1..].fill(0);
         }
-        let merge = |n: Node| Merge {
-            value: n.value,
-            next: n.next,
-        };
-        Ok(nodes.into_iter().map(merge).collect())
+        Ok(Machine::reduce(
+            layers,
+            results.into_iter().flatten().collect(),
+        ))
     }
 
-    /// The index ranges to call the function with: that of a concatenation
-    /// (LRM 9.2.5), and others where there is none.
-    fn ranges(&self, count: u32) -> Vec<Bounds> {
+    /// The index ranges to call the function with, and whether they stand for all
+    /// that there can be. That of a concatenation is stated (LRM 9.2.5). A single
+    /// value and none are no concatenation, so any range can be theirs, and one
+    /// stands for all only if the body asks for nothing that depends on it.
+    fn ranges(&self, count: u32, inputs: usize, steps: &Steps) -> Result<(Vec<Bounds>, bool), Why> {
         let Bounds { left, right, dir } = self.index;
         let one = |i, dir| Bounds::new(i, dir, i);
-        match count {
-            0 => vec![match dir {
+        let ranges = match count {
+            0 if self.reads.is_free => vec![match dir {
                 Dir::To => Bounds::new(1, dir, 0),
                 Dir::Downto => Bounds::new(0, dir, 1),
             }],
-            1 => vec![one(left, dir), one(right, dir), one(left, dir.reversed())],
+            // The bounds of a null range need not belong to the subtype.
+            0 => {
+                return Err(Why::Form(
+                    "can depend on the index range of an array without elements, which the text \
+                     leaves open (LRM 4.6, 14.7.3.2)"
+                        .into(),
+                ));
+            }
+            1 if self.reads.is_free => vec![one(left, dir)],
+            1 => {
+                let calls = self.index.len().saturating_mul(2 * inputs as u128);
+                if calls.saturating_mul(u128::from(CALL)) > u128::from(steps.most) {
+                    // These can only show that the result does depend on it.
+                    let some = vec![one(left, dir), one(right, dir), one(left, dir.reversed())];
+                    return Ok((some, false));
+                }
+                let all = left.min(right)..=left.max(right);
+                all.flat_map(|i| [one(i, dir), one(i, dir.reversed())])
+                    .collect()
+            }
             n => {
                 let steps = i64::from(n) - 1;
                 let right = match dir {
@@ -620,6 +650,147 @@ impl Function<'_> {
                 };
                 vec![Bounds::new(left, dir, right)]
             }
+        };
+        Ok((ranges, true))
+    }
+}
+
+/// The machine of these states, if no order of the inputs matters.
+fn symmetric(
+    layers: Vec<Vec<Vec<u32>>>,
+    results: Vec<Value>,
+    steps: &mut Steps,
+) -> Result<Machine, Why> {
+    let machine = Machine::reduce(layers, results);
+    // The pairs of inputs of each state.
+    let pairs = machine
+        .layers
+        .iter()
+        .flatten()
+        .map(|next| next.len() * next.len() / 2);
+    steps.add(pairs.sum::<usize>() as u64)?;
+    match machine.is_symmetric() {
+        true => Ok(machine),
+        false => Err(Why::Form(ORDER.into())),
+    }
+}
+
+/// The entries that stand for all `machines`, by their numbers of inputs, with
+/// one for each of the numbers up to `last`. Entries that give the same for all
+/// inputs that can still follow are one.
+fn merges(
+    machines: &FastMap<u32, Machine>,
+    last: u32,
+    inputs: usize,
+    steps: &mut Steps,
+) -> Result<Vec<Merge>, Why> {
+    struct Node {
+        count: u32,
+        /// The state of each machine for no fewer inputs, in order.
+        states: Vec<u32>,
+        value: Option<u32>,
+        next: Vec<u32>,
+    }
+    let mut order: Vec<u32> = machines.keys().copied().collect();
+    order.sort_unstable();
+    let from = |count: u32| &order[order.partition_point(|n| *n < count)..];
+    let mut values: Vec<&Value> = Vec::new();
+    let mut nodes: Vec<Node> = Vec::new();
+    let mut known: FastMap<(u32, Vec<u32>), u32> = FastMap::default();
+    let mut add = |nodes: &mut Vec<Node>, count: u32, states: Vec<u32>| {
+        *known
+            .entry((count, states))
+            .or_insert_with_key(|(_, states)| {
+                let value = machines.get(&count).map(|m| {
+                    // The machine for the least number stands first.
+                    let v = &m.results[states[0] as usize];
+                    values.iter().position(|x| *x == v).unwrap_or_else(|| {
+                        values.push(v);
+                        values.len() - 1
+                    }) as u32
+                });
+                nodes.push(Node {
+                    count,
+                    states: states.clone(),
+                    value,
+                    next: Vec::new(),
+                });
+                nodes.len() as u32 - 1
+            })
+    };
+    add(&mut nodes, 0, vec![0; order.len()]);
+    let mut at = 0;
+    while at < nodes.len() {
+        let count = nodes[at].count;
+        steps.add(inputs as u64 * u64::from(last - count + 1))?;
+        if count < last {
+            let skip = from(count).len() - from(count + 1).len();
+            for a in 0..inputs {
+                let of = from(count + 1).iter().zip(&nodes[at].states[skip..]);
+                let of = of.map(|(n, s)| machines[n].layers[count as usize][*s as usize][a]);
+                let states = of.collect();
+                let next = add(&mut nodes, count + 1, states);
+                nodes[at].next.push(next);
+            }
+        }
+        at += 1;
+    }
+    // What a node gives for up to `more` further inputs, as a number.
+    let mut kinds: Vec<Vec<u32>> = vec![Vec::new(); nodes.len()];
+    for more in 0..=last {
+        let mut known: FastMap<(Option<u32>, Vec<u32>), u32> = FastMap::default();
+        for i in 0..nodes.len() {
+            let n = &nodes[i];
+            if n.count + more > last {
+                continue;
+            }
+            let next = n.next.iter().filter(|_| more > 0);
+            let next = next.map(|x| kinds[*x as usize][more as usize - 1]);
+            let key = (n.value, next.collect());
+            let new = known.len() as u32;
+            let kind = *known.entry(key).or_insert(new);
+            kinds[i].push(kind);
         }
     }
+    // An entry stands for each node that gives the same as far as that goes. It
+    // was found before, so it goes no less far.
+    let mut entries: Vec<u32> = Vec::new();
+    let mut same: FastMap<(u32, u32), u32> = FastMap::default();
+    let mut enter = |entries: &mut Vec<u32>, node: u32| {
+        let kinds = &kinds[node as usize];
+        let all = (kinds.len() as u32 - 1, kinds[kinds.len() - 1]);
+        if same.contains_key(&all) {
+            return;
+        }
+        for (more, kind) in kinds.iter().enumerate() {
+            let new = entries.len() as u32;
+            same.entry((more as u32, *kind)).or_insert(new);
+        }
+        entries.push(node);
+    };
+    enter(&mut entries, 0);
+    let mut out: Vec<Merge> = Vec::new();
+    let mut at = 0;
+    while at < entries.len() {
+        let node = entries[at] as usize;
+        nodes[node]
+            .next
+            .iter()
+            .for_each(|x| enter(&mut entries, *x));
+        at += 1;
+    }
+    for e in &entries {
+        let n = &nodes[*e as usize];
+        let next = n.next.iter().map(|x| {
+            let more = last - nodes[*x as usize].count;
+            Some(same[&(more, kinds[*x as usize][more as usize])])
+        });
+        let mut next: Vec<Option<u32>> = next.collect();
+        next.resize(inputs, None);
+        out.push(Merge {
+            value: n.value.map(|v| values[v as usize].clone()),
+            next,
+        });
+    }
+    Ok(out)
 }

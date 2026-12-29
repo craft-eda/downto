@@ -22,8 +22,11 @@ pub(super) enum Owner {
     /// A port of a block or of an instance, by the position of its connection.
     Block(RegionId, u32),
     Instance(InstanceId, u32),
-    /// A force or release, wherever it is.
-    Force,
+    /// A force or release, wherever it is, of the effective value or of the
+    /// driving value.
+    Force {
+        effective: bool,
+    },
 }
 
 /// A part of a signal that has a source.
@@ -241,8 +244,12 @@ impl Lower<'_> {
         let unit = self.unit;
         let mut todo = Vec::new();
         for s in &unit.stmts {
-            if let StmtKind::Force { target, .. } | StmtKind::Release { target, .. } = &s.kind {
-                todo.push(*target);
+            if let StmtKind::Force {
+                target, effective, ..
+            }
+            | StmtKind::Release { target, effective } = &s.kind
+            {
+                todo.push((*target, *effective));
             }
         }
         if todo.is_empty() {
@@ -266,19 +273,21 @@ impl Lower<'_> {
                 }
             }
         }
-        let mut seen: FastSet<ObjectId> = FastSet::default();
-        while let Some(e) = todo.pop() {
+        let mut seen: FastSet<(ObjectId, bool)> = FastSet::default();
+        while let Some((e, effective)) = todo.pop() {
+            let owner = Owner::Force { effective };
             let Some(n) = name(unit, &self.types, e) else {
-                out.add_blind(Owner::Force);
+                out.add_blind(owner);
                 continue;
             };
             match n.of {
                 Driven::Object(o) if self.is_signal_parameter(o) => {
-                    if seen.insert(o) {
-                        todo.extend(given.get(&o).into_iter().flatten());
+                    if seen.insert((o, effective)) {
+                        let actuals = given.get(&o).into_iter().flatten();
+                        todo.extend(actuals.map(|e| (*e, effective)));
                     }
                 }
-                of => out.add(of, &Part::of(&n), Owner::Force, true),
+                of => out.add(of, &Part::of(&n), owner, true),
             }
         }
     }

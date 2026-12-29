@@ -13,7 +13,7 @@ use super::{AND, Eval, LOGIC, NOT, Reused, V, X01, check_report, logic, number, 
 use downto::api::{ElabRequest, Severity, WordLimits};
 use downto::design::{self, ExprId, ObjectId};
 use downto::dump;
-use downto::word::{Driven, ExprKind, ItemKind, Off, Outcome, Rule, Source, Start};
+use downto::word::{Driven, ExprKind, Forced, ItemKind, Off, Outcome, Rule, Source, Start};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -770,8 +770,9 @@ fn guarded_drivers_change_when_their_source_does() {
                 expected.insert(format!("f{k}"));
             }
             assert_eq!(of, expected, "t{t}: {}", shown());
-            let is_forced = forcers.iter().any(|f| f.target == t);
-            assert_eq!(entry.is_some_and(|s| s.forced), is_forced, "t{t}: {}", shown());
+            let is_forced = |is_out| forcers.iter().any(|f| f.target == t && f.is_out == is_out);
+            let forced = Forced { driving: is_forced(true), effective: is_forced(false) };
+            assert_eq!(entry.map(|s| s.forced).unwrap_or_default(), forced, "t{t}: {}", shown());
             if let Some(s) = entry {
                 let is_array = target.len > 1;
                 let is_right = match &s.resolution {

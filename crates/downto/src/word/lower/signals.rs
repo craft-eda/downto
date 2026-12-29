@@ -4,14 +4,13 @@
 //! one alone ([`Owners`](super::owners::Owners)), with the items of each process that has some.
 use super::owners::{Entry, Owner};
 use super::{Lower, unknown_message};
-use crate::base::{FastMap, FastSet};
 use crate::design::{
     ArrayValue, Bounds, DeclarationId, Direction, Elements, IndexRange, Known, ObjectId,
     ObjectKind, ProcessId, Range, Resolution, SignalKind, TypeId, TypeKind, UnknownId, Value,
 };
 use crate::word::model::{
-    Driven, ItemId, ItemKind, Off, Outcome, Reason, Refusal, RefusalId, Refused, Rule, Signal,
-    Source,
+    Driven, Forced, ItemId, ItemKind, Off, Outcome, Reason, Refusal, RefusalId, Refused, Rule,
+    Signal, Source,
 };
 use crate::word::names::length;
 use crate::word::resolution::{CALL, Functions, Why};
@@ -64,11 +63,6 @@ impl Lower<'_> {
             || self.external
             || self.without.is_some()
             || !owners.blind.is_empty();
-        let mut items: FastMap<(Driven, ProcessId), Vec<ItemId>> = FastMap::default();
-        for (i, x) in self.out.items.iter().enumerate() {
-            let list = items.entry((x.target.of, x.process)).or_default();
-            list.push(ItemId(i as u32));
-        }
         let mut order: Vec<Driven> = owners.list.keys().copied().collect();
         if is_open {
             let all = (0..unit.objects.len() as u32).map(|o| Driven::Object(ObjectId(o)));
@@ -77,17 +71,20 @@ impl Lower<'_> {
         order.retain(|s| self.is_signal(*s) && !self.is_guard(*s));
         order.sort_unstable();
         order.dedup();
+        let mut list: Vec<Owner> = Vec::new();
         for of in order {
             let entries = owners.list.get(&of).map_or(&[][..], Vec::as_slice);
-            let mut list: Vec<Owner> = entries.iter().map(|e| e.owner).collect();
+            list.clear();
+            list.extend(entries.iter().map(|e| e.owner));
             list.sort_unstable();
             list.dedup();
-            let mut sources = Vec::new();
+            let mut sources = Vec::with_capacity(list.len());
+            let mut forced = Forced::default();
             for o in &list {
                 match *o {
-                    Owner::Process(p) => match items.get(&(of, p)) {
-                        Some(list) => sources.extend(list.iter().map(|i| Source::Item(*i))),
-                        None => sources.push(Source::Process(p)),
+                    Owner::Process(p) => match self.items_of(p, of) {
+                        [] => sources.push(Source::Process(p)),
+                        list => sources.extend(list.iter().map(|i| Source::Item(*i))),
                     },
                     Owner::Block(region, connection) => {
                         sources.push(Source::Block { region, connection });
@@ -96,14 +93,14 @@ impl Lower<'_> {
                         instance,
                         connection,
                     }),
-                    Owner::Force => {}
+                    Owner::Force { effective: true } => forced.effective = true,
+                    Owner::Force { effective: false } => forced.driving = true,
                 }
             }
             if is_open {
                 sources.push(Source::Unknown);
             }
-            let forced = entries.iter().any(|e| e.owner == Owner::Force);
-            if sources.is_empty() && !forced {
+            if sources.is_empty() && forced == Forced::default() {
                 continue;
             }
             sources.sort_unstable();
@@ -118,6 +115,21 @@ impl Lower<'_> {
                 resolution,
             });
         }
+    }
+
+    /// The items of the process `id` for the signal. They stand together, as the
+    /// items of a process are in the order of their targets.
+    fn items_of(&self, id: ProcessId, of: Driven) -> &[ItemId] {
+        let Outcome::Items(list) = &self.out.processes[id.index()].outcome else {
+            return &[];
+        };
+        let key = |i: &ItemId| {
+            let of = self.out.items[i.index()].target.of;
+            (!matches!(of, Driven::State(_)), of)
+        };
+        let start = list.partition_point(|i| key(i) < (true, of));
+        let end = list.partition_point(|i| key(i) <= (true, of));
+        &list[start..end]
     }
 
     /// Whether it is an implicit signal GUARD, which has no source.
@@ -172,10 +184,11 @@ impl Lower<'_> {
             _ => return Ok(Rule::Unresolved),
         };
         // Most signals need no look at their elements.
-        if let Some(rule) = self.without_look(resolution)
-            && (rule != Rule::Unresolved || !is_shared(entries))
+        let rule = self.without_look(resolution);
+        if let Some(rule) = &rule
+            && (!has_unresolved(rule) || !is_shared(entries))
         {
-            return Ok(rule);
+            return Ok(rule.clone());
         }
         let ty = match ty {
             Known::Known(ty) => *ty,
@@ -185,18 +198,17 @@ impl Lower<'_> {
         // Those that have a driver that is off at times. The design does not
         // say whether a port is guarded.
         let is_guarded = guarded.is_some() || is_port;
-        let off: FastSet<ProcessId> = (self.out.items.iter())
-            .filter(|i| i.target.of == of)
-            .filter(|i| matches!(i.kind, ItemKind::Tristate { off: Off::Null, .. }))
-            .map(|i| i.process)
-            .collect();
+        let is_off = |i: &ItemId| {
+            let kind = &self.out.items[i.index()].kind;
+            matches!(kind, ItemKind::Tristate { off: Off::Null, .. })
+        };
         let can_be_off = |p: ProcessId| {
             let refused = matches!(self.out.processes[p.index()].outcome, Outcome::Refused(_));
-            off.contains(&p) || refused && is_guarded
+            self.items_of(p, of).iter().any(is_off) || refused && is_guarded
         };
         let mut reaches: Vec<Reach> = Vec::new();
         let mut order: Vec<&Entry> = entries.iter().collect();
-        order.retain(|e| e.owner != Owner::Force);
+        order.retain(|e| !matches!(e.owner, Owner::Force { .. }));
         order.sort_by_key(|e| e.owner);
         for e in order {
             let run = self.run_of(e, ty, sizes);
@@ -214,6 +226,12 @@ impl Lower<'_> {
             }
         }
         reaches.iter_mut().for_each(|r| r.runs.sort_unstable());
+        if (shared(&reaches).iter()).any(|run| self.is_unresolved(resolution, ty, sizes, *run)) {
+            return Err(several());
+        }
+        if let Some(rule) = rule {
+            return Ok(rule);
+        }
         let mut of = Of {
             functions,
             reaches: &reaches,
@@ -230,12 +248,56 @@ impl Lower<'_> {
         Some(match r {
             Resolution::Unresolved => Rule::Unresolved,
             Resolution::Function(d) if self.is_resolved(*d) => Rule::Resolved,
-            Resolution::Elements(r) => match self.without_look(r)? {
-                Rule::Resolved => Rule::Elements(Box::new(Rule::Resolved)),
-                _ => return None,
-            },
-            _ => return None,
+            Resolution::Elements(r) => Rule::Elements(Box::new(self.without_look(r)?)),
+            Resolution::Fields(list) => {
+                let list = list.iter().map(|r| self.without_look(r));
+                Rule::Fields(list.collect::<Option<_>>()?)
+            }
+            Resolution::Function(_) | Resolution::Unknown(_) => return None,
         })
+    }
+
+    /// Whether one of the elements `run` of an object of the subtype `ty` has no
+    /// resolution.
+    fn is_unresolved(
+        &self,
+        r: &Resolution,
+        ty: TypeId,
+        sizes: &[Option<i128>],
+        run: (i128, i128),
+    ) -> bool {
+        let mut todo = vec![(r, ty, run)];
+        while let Some((r, ty, (start, end))) = todo.pop() {
+            let size = |ty: TypeId| sizes[ty.index()].unwrap_or(0);
+            match (r, &self.unit.types[ty.index()].kind) {
+                _ if start >= end => {}
+                (Resolution::Unresolved, _) => return true,
+                (Resolution::Elements(r), TypeKind::Array { element, .. }) => {
+                    let step = size(*element).max(1);
+                    let (first, last) = (start.div_euclid(step), (end - 1).div_euclid(step));
+                    let (a, b) = (start - first * step, end - last * step);
+                    // One element, a whole one, or the end of one and the start
+                    // of the next.
+                    match last - first {
+                        0 => todo.push((r, *element, (a, b))),
+                        1 if a > 0 && b < step => {
+                            todo.extend([(&**r, *element, (a, step)), (&**r, *element, (0, b))]);
+                        }
+                        _ => todo.push((r, *element, (0, step))),
+                    }
+                }
+                (Resolution::Fields(list), TypeKind::Record { fields }) => {
+                    let mut at = 0;
+                    for (r, f) in list.iter().zip(fields) {
+                        let size = size(f.ty);
+                        todo.push((r, f.ty, ((start - at).max(0), (end - at).min(size))));
+                        at += size;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     fn not_known(&self, u: UnknownId) -> Against {
@@ -254,6 +316,10 @@ impl Lower<'_> {
         ty: TypeId,
         starts: Vec<i128>,
     ) -> Result<Rule, Against> {
+        // Only a function of the user needs the places of the elements.
+        if let Some(rule) = self.without_look(r) {
+            return Ok(rule);
+        }
         let sizes = self.sizes.get_or_init(|| sizes(&self.unit.types));
         let not_static = || Against::new("it has a subtype that is not static");
         let size = |ty: TypeId| sizes[ty.index()].ok_or_else(not_static);
@@ -283,34 +349,11 @@ impl Lower<'_> {
                 Rule::Fields(rules)
             }
             (Resolution::Unknown(u), _) => return Err(self.not_known(*u)),
-            (Resolution::Function(d), _) if self.is_resolved(*d) => Rule::Resolved,
             (Resolution::Function(d), _) => {
                 let counts = self.counts(of, ty, size(ty)?, &starts)?;
                 self.by_function(of, *d, ty, &counts)?
             }
-            _ => {
-                let end = size(ty)?;
-                let steps = (starts.len() * of.reaches.len()) as i128;
-                of.count(steps, self.max_steps)?;
-                let mut runs: Vec<(i128, i128)> = Vec::new();
-                for r in of.reaches.iter().filter(|r| !r.can_be_off) {
-                    let at = runs.len();
-                    for s in &starts {
-                        for (a, b) in r.within(*s, s + end) {
-                            // A process has one driver for an element.
-                            match runs.get_mut(at..).and_then(|l| l.last_mut()) {
-                                Some(l) if a <= l.1 => l.1 = l.1.max(b),
-                                _ => runs.push((a, b)),
-                            }
-                        }
-                    }
-                }
-                runs.sort_unstable();
-                if runs.windows(2).any(|w| w[1].0 < w[0].1) {
-                    return Err(several());
-                }
-                Rule::Unresolved
-            }
+            _ => return Err(not_static()),
         })
     }
 
@@ -406,10 +449,10 @@ impl Lower<'_> {
                  sources"
             )));
         }
-        let too_many = || Against {
+        let too_many = |what: &str| Against {
             reason: Reason::Limit,
             message: format!(
-                "it is resolved by {name}, and to try it for every choice of values takes more than \
+                "it is resolved by {name}, and to try it for every {what} takes more than \
                  {} steps",
                 self.max_steps
             ),
@@ -424,14 +467,21 @@ impl Lower<'_> {
         // Each takes a call at least.
         let steps = choices.saturating_mul(u128::from(CALL));
         if steps > u128::from(self.max_steps) {
-            return Err(too_many());
+            return Err(too_many("choice of values"));
         }
-        let values = self.every(ty, has_port).ok_or_else(too_many)?;
+        let values = self
+            .every(ty, has_port)
+            .ok_or_else(|| too_many("choice of values"))?;
         let counts = counts.iter().copied().collect();
         let table = of.functions.table(at, &values, counts);
         let table = match &*table {
             Ok(t) => t,
-            Err(Why::Limit) => return Err(too_many()),
+            Err(Why::Limit) => return Err(too_many("choice of values")),
+            Err(Why::Ranges) => {
+                let what = "index range of a single source, which the text leaves open (LRM \
+                            14.7.3.2),";
+                return Err(too_many(what));
+            }
             Err(Why::Form(why)) => {
                 return Err(Against::new(format!(
                     "it is resolved by {name}, which {why}"
@@ -440,7 +490,7 @@ impl Lower<'_> {
         };
         of.steps = of.steps.saturating_add(table.steps);
         if of.steps > self.max_steps {
-            return Err(too_many());
+            return Err(too_many("choice of values"));
         }
         let mut merges = table.merges.clone();
         for v in merges.iter_mut().filter_map(|m| m.value.as_mut()) {
@@ -679,6 +729,39 @@ fn several() -> Against {
     Against::new(
         "it has several sources and no resolution function, which is an error (LRM 6.4.2.3)",
     )
+}
+
+/// Whether an element of a rule has no resolution.
+fn has_unresolved(rule: &Rule) -> bool {
+    match rule {
+        Rule::Unresolved => true,
+        Rule::Elements(r) => has_unresolved(r),
+        Rule::Fields(list) => list.iter().any(has_unresolved),
+        _ => false,
+    }
+}
+
+/// The elements that more than one source has, of those that are never off.
+fn shared(reaches: &[Reach]) -> Vec<(i128, i128)> {
+    let mut runs: Vec<(i128, i128)> = Vec::new();
+    for r in reaches.iter().filter(|r| !r.can_be_off) {
+        let at = runs.len();
+        for (a, b) in &r.runs {
+            // A process has one driver for an element.
+            match runs.get_mut(at..).and_then(|l| l.last_mut()) {
+                Some(l) if *a <= l.1 => l.1 = l.1.max(*b),
+                _ => runs.push((*a, *b)),
+            }
+        }
+    }
+    runs.sort_unstable();
+    let mut end = 0;
+    let twice = runs.into_iter().filter_map(|(a, b)| {
+        let run = (a, b.min(end));
+        end = end.max(b);
+        (run.0 < run.1).then_some(run)
+    });
+    twice.collect()
 }
 
 /// Whether an element has two sources, as a signal without a resolution
