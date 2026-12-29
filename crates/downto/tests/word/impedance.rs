@@ -20,9 +20,12 @@ const Z: i64 = 4;
 /// The constant of the design, with its index values from 7 down to 0.
 const TABLE: &str = "ZZZ01ZZ1";
 
+/// A run of elements: its name after that of the target, and the index values.
+type Named = (&'static str, &'static [i64]);
+
 /// The types of the targets: how the elements are named after the target, from
 /// the left, and in runs of an array each.
-const TYPES: [(&str, &[(&str, &[i64])]); 6] = [
+const TYPES: [(&str, &[Named]); 6] = [
     ("std_logic", &[("", &[])]),
     ("std_logic_vector(7 downto 0)", &[("", &[7, 6, 5, 4, 3, 2, 1, 0])]),
     ("std_logic_vector(0 to 3)", &[("", &[0, 1, 2, 3])]),
@@ -93,7 +96,7 @@ enum E {
     Gate(Box<E>, C),
     Join(Vec<E>),
     /// The value of each element, with the text.
-    Named(String, Vec<Box<E>>, Vec<usize>),
+    Named(String, Vec<E>, Vec<usize>),
 }
 
 impl E {
@@ -275,7 +278,7 @@ impl Maker<'_> {
         }
         let ends = [self.rng.below(at.len()), self.rng.below(at.len())];
         let (first, last) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
-        let list: Vec<Box<E>> = (0..2).map(|_| self.bit(1).into()).collect();
+        let list: Vec<E> = (0..2).map(|_| self.bit(1)).collect();
         let to = if at[0] < at[1] { "to" } else { "downto" };
         let (left, right) = (at[first], at[last]);
         let (some, others) = (list[0].text(), list[1].text());
@@ -290,7 +293,7 @@ impl Maker<'_> {
         if let [one] = runs {
             return of(one.1);
         }
-        let list: Vec<Box<E>> = runs.iter().map(|r| of(r.1).into()).collect();
+        let list: Vec<E> = runs.iter().map(|r| of(r.1)).collect();
         let text: Vec<String> = list.iter().map(|e| e.text()).collect();
         E::Named(format!("({})", text.join(", ")), list, (0..runs.len()).collect())
     }
