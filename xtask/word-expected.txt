@@ -97,9 +97,9 @@ generate_zoo 1 lowered 93 wait 1
 generate_zoo 2 lowered 56 wait 1
 generate_zoo 3 lowered 11
 generate_zoo 4 lowered 7
-guarded_blocks 1 lowered 5 unknown 10 wait 1
-guarded_blocks 2 lowered 5 unknown 19 wait 1
-guarded_blocks 3 lowered 4 unknown 4
+guarded_blocks 1 lowered 12 wait 1 disconnection 3
+guarded_blocks 2 lowered 18 wait 1 disconnection 6
+guarded_blocks 3 lowered 7 disconnection 1
 resolved_bus 1 lowered 1 unknown 4 wait 5
 resolved_bus 2 lowered 1 unknown 7 wait 8
 resolved_bus 3 lowered 1 unknown 1 wait 2
@@ -186,11 +186,11 @@ framer_default 2 lowered 1 unknown 2 activity 6
 power_meter 1 lowered 3 unknown 3 postponed 2 attribute 3 type 2 wait 1 activity 3
 power_meter 2 lowered 3 unknown 3 postponed 2 attribute 3 type 2 wait 1 activity 3
 power_meter 3 lowered 0 unknown 2 postponed 2 attribute 2 type 2 activity 2
-bus_matrix_guarded 1 lowered 31 unknown 8 wait 1
-bus_matrix_guarded 2 lowered 29 unknown 8
-bus_matrix_guarded 3 lowered 25 unknown 8
-bus_matrix_guarded 4 lowered 21 unknown 7
-bus_matrix_guarded 5 lowered 21 unknown 6
+bus_matrix_guarded 1 lowered 31 unknown 6 wait 1 disconnection 1 clock 1
+bus_matrix_guarded 2 lowered 29 unknown 6 disconnection 1 clock 1
+bus_matrix_guarded 3 lowered 25 unknown 6 disconnection 1 clock 1
+bus_matrix_guarded 4 lowered 21 unknown 5 disconnection 1 clock 1
+bus_matrix_guarded 5 lowered 21 unknown 4 disconnection 1 clock 1
 probe_harness 1 lowered 2 unknown 2 activity 4
 probe_harness 2 lowered 2 unknown 2 activity 4
 probe_harness 3 lowered 2 unknown 1 activity 3
@@ -210,9 +210,9 @@ perf_counters 5 lowered 0 unknown 8 activity 10
 sensor_frontend 1 lowered 3 type 5 wait 1 activity 14
 sensor_frontend 2 lowered 3 type 3 activity 7
 sensor_frontend 3 lowered 3 type 5 activity 13
-backplane_arb 1 lowered 0 unknown 28 postponed 1 attribute 2 clock 1 activity 18
-backplane_arb 2 lowered 0 unknown 10 postponed 1 attribute 2 clock 1 activity 16
-backplane_arb 3 lowered 0 unknown 54 postponed 1 attribute 2 clock 1 activity 14
+backplane_arb 1 lowered 0 unknown 1 postponed 1 attribute 2 disconnection 24 clock 1 activity 21
+backplane_arb 2 lowered 0 unknown 1 postponed 1 attribute 2 disconnection 8 clock 1 activity 17
+backplane_arb 3 lowered 0 postponed 1 attribute 2 disconnection 48 clock 1 activity 20
 xbar_cfgs 1 lowered 1 unknown 1 wait 5 activity 17
 xbar_cfgs 2 lowered 5 unknown 1 wait 5 activity 17
 xbar_cfgs 3 lowered 1 unknown 1 activity 16
@@ -236,9 +236,9 @@ cdc_constraints 3 lowered 3
 barrel_ctx 1 lowered 10 wait 1
 barrel_ctx 2 lowered 9 wait 1
 barrel_ctx 3 lowered 11
-irq_wired 1 lowered 7 unknown 12 postponed 1 attribute 4 wait 1
-irq_wired 2 lowered 7 unknown 18 postponed 1 attribute 4 wait 1
-irq_wired 3 lowered 6 unknown 4 postponed 1 attribute 2
+irq_wired 1 lowered 7 postponed 1 attribute 4 wait 1 disconnection 12
+irq_wired 2 lowered 7 postponed 1 attribute 4 wait 1 disconnection 18
+irq_wired 3 lowered 6 postponed 1 attribute 2 disconnection 4
 trace_recorder 1 lowered 0 unknown 2 wait 1 activity 1
 trace_recorder 2 lowered 0 unknown 2 wait 1 activity 1
 trace_recorder 3 lowered 0 unknown 2
@@ -340,8 +340,8 @@ axil_interconnect 4 lowered 3
 hdlc_framer 1 lowered 1 wait 3 activity 9
 hdlc_framer 2 lowered 1 wait 3 activity 9
 hdlc_framer 3 lowered 2
-manchester_codec 1 lowered 11 unknown 1 attribute 1 wait 2
-manchester_codec 2 lowered 11 unknown 1 attribute 1 wait 2
+manchester_codec 1 lowered 12 attribute 1 wait 2
+manchester_codec 2 lowered 12 attribute 1 wait 2
 manchester_codec 3 lowered 3
 ps2_receiver 1 lowered 11 wait 2
 ps2_receiver 2 lowered 11 wait 2
@@ -406,10 +406,10 @@ generate_nest 2 lowered 32 wait 1
 generate_nest 3 lowered 106 wait 1
 generate_nest 4 lowered 17 wait 1
 generate_nest 5 lowered 61
-guarded_regs 1 lowered 42 unknown 265 wait 1
-guarded_regs 2 lowered 50 unknown 529 wait 1
-guarded_regs 3 lowered 39 unknown 166 wait 1
-guarded_regs 4 lowered 65 unknown 1057
+guarded_regs 1 lowered 307 wait 1
+guarded_regs 2 lowered 579 wait 1
+guarded_regs 3 lowered 205 wait 1
+guarded_regs 4 lowered 1122
 wrr_scheduler 1 lowered 4 wait 1
 wrr_scheduler 2 lowered 4 wait 1
 wrr_scheduler 3 lowered 4 wait 1
@@ -439,4 +439,4 @@ seq_forms_2008 1 lowered 7 wait 2
 seq_forms_2008 2 lowered 7 wait 2
 seq_forms_2008 3 lowered 7 wait 2
 seq_forms_2008 4 lowered 3
-total tops 438 complete 96 lowered 5465 unknown 2406 postponed 36 foreign 1 attribute 69 type 24 wait 404 loop 3 delay 22 clock 8 stored_off 7 activity 563
+total tops 438 complete 97 lowered 7507 unknown 220 postponed 36 foreign 1 attribute 69 type 24 wait 404 loop 3 delay 22 disconnection 129 clock 13 stored_off 7 activity 573
