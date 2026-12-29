@@ -27,6 +27,10 @@ pub struct Visible {
     pub via_use: Vec<Def>,
     /// Types whose implicitly declared operations have this designator.
     pub implicit_from: Vec<Def>,
+    /// The literals and units among `direct` that the alias of a type
+    /// declares, each with the depth of the region of the innermost such
+    /// alias: the implicit alias is declared right after it (LRM 6.6.3 c, d).
+    pub aliased: Vec<(Def, u32)>,
     /// Use clauses make different declarations visible that are not all
     /// overloadable, so none of them is (LRM 12.4).
     pub conflict: bool,
@@ -365,8 +369,9 @@ pub(crate) fn resolve_name_in(
 
 /// The candidates of a simple name at a place, direct first, each with how
 /// it became visible: declarations of the regions around the place are
-/// direct, ranked by [`super::decl_depth`]; declarations use clauses make visible
-/// are imported. The predefined operations of a type are direct when the
+/// direct, ranked by [`super::decl_depth`], or where the alias of a type
+/// declares them by the region of the alias; declarations use clauses make
+/// visible are imported. The predefined operations of a type are direct when the
 /// type is declared in a region around the place, or at the root of the
 /// unit the place's unit extends, and imported otherwise. Empty when the
 /// name is not visible or use clauses conflict.
@@ -379,7 +384,9 @@ pub fn candidates_at(
 ) -> Vec<super::Candidate> {
     use super::{Candidate, Visibility};
     let v = resolve_name_query(db, project, scope, pos, name.clone());
+    let aliased: FastMap<&Def, u32> = v.aliased.iter().map(|(d, x)| (d, *x)).collect();
     let direct = |d: &Def| match d {
+        _ if aliased.contains_key(d) => Visibility::Direct(aliased[d]),
         Def::Decl(k) | Def::Implicit(k) => Visibility::Direct(super::decl_depth(db, k)),
         _ => Visibility::Direct(0),
     };
@@ -1208,7 +1215,18 @@ pub(crate) fn lookup(
         if overloads.is_empty() {
             plain.extend(unit);
         }
-        for (pos, def) in frame_alias_members(db, project, here, frame, name) {
+        let members = frame_alias_members(db, project, here, frame, name);
+        if !members.is_empty() {
+            let mut seen: FastSet<&Def> = v.direct.iter().collect();
+            let region = here.lookup(frame.scope.region);
+            let depth = super::scope::region_depth(db, frame.scope.arena, region);
+            v.aliased.extend(
+                (members.iter())
+                    .filter(|(_, d)| matches!(d, Def::Decl(_)) && seen.insert(d))
+                    .map(|(_, d)| (d.clone(), depth)),
+            );
+        }
+        for (pos, def) in members {
             match &def {
                 Def::Implicit(_) => implicit.push(def),
                 _ if is_overloadable(db, &def) => overloads.push(def),

@@ -105,9 +105,10 @@ pub fn narrowed_query(
     let mut out = (*raw).clone();
     // One overload set looked up at many places of one region is narrowed
     // once. What narrowing gives depends on the candidates, the region of
-    // the place and the use clauses of that region before it: the
-    // enclosing regions are the same for every place of the region.
-    type Place = Option<(resolve::ScopeId, u32)>;
+    // the place, the use clauses of that region before it and what type
+    // aliases declare of the name before it: the enclosing regions are the
+    // same for every place of the region.
+    type Place = Option<(resolve::ScopeId, u32, Vec<(Def, u32)>)>;
     type Sets = Vec<(Arc<[Def]>, Option<Res>)>;
     let mut memo: FastMap<(Place, Name), Sets> = FastMap::default();
     for u in &mut out.uses {
@@ -122,7 +123,16 @@ pub fn narrowed_query(
             (false, Some(at)) => Some(at),
             _ => None,
         };
-        let place = at.map(|f| (f.scope, resolve::imports_before(db, f.scope, f.pos)));
+        let place = at.map(|f| {
+            let aliased = if resolve::alias_before(db, f.scope, f.pos) {
+                let v = resolve_name_query(db, project, f.scope, f.pos, u.name.clone());
+                v.aliased.clone()
+            } else {
+                Vec::new()
+            };
+            let imports = resolve::imports_before(db, f.scope, f.pos);
+            (f.scope, imports, aliased)
+        });
         let sets = memo.entry((place, u.name.clone())).or_default();
         let known = sets
             .iter()
