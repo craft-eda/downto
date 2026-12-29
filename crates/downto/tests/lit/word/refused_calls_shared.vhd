@@ -9,7 +9,8 @@
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
--- CHECK: process aliased in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: t(3) is also a parameter of the call, so that the result depends on how that is passed (LRM 4.2.2.2)
+-- CHECK: expr 18 : type 18 = ieee.std_logic_1164."not"[ieee.std_logic_1164.std_ulogic_vector return ieee.std_logic_1164.std_ulogic_vector](type 18'(v(3 downto 2))) as type 18
+-- CHECK-NEXT: process aliased in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: t(3) is also a parameter of the call, so that the result depends on how that is passed (LRM 4.2.2.2)
 -- CHECK-NEXT: without item: y(0)
 -- CHECK-NEXT: process other in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: two parameters are associated with the same variable, so that the result depends on how they are passed (LRM 4.2.2.2)
 -- CHECK-NEXT: without item: y(1)
@@ -43,13 +44,21 @@
 -- CHECK-NEXT: data: type 4'(ieee.std_logic_1164."not"[ieee.std_logic_1164.std_ulogic_vector return ieee.std_logic_1164.std_ulogic_vector]((3 => v(3), 2 downto 0 => v(2 downto 0)) as type 6))(3)
 -- CHECK-NEXT: process target in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a variable parameter with an actual of this form is not lowered by this version of the stage
 -- CHECK-NEXT: without item: y(15)
+-- CHECK-NEXT: process parts in block 0 at t.vhd:{{[0-9.]+}}: items 2, 3
+-- CHECK-NEXT: item 2: assign y(16) : type 1, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: expr 18(0)
+-- CHECK-NEXT: item 3: assign y(17) : type 1, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: ieee.std_logic_1164."not"[ieee.std_logic_1164.std_ulogic_vector return ieee.std_logic_1164.std_ulogic_vector](expr 18 as type 18) as type 18 as type 12(3)
+-- CHECK-NEXT: process chosen in block 0 at t.vhd:{{[0-9.]+}}: items 4
+-- CHECK-NEXT: item 4: assign y(18) : type 1, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: ieee.std_logic_1164."not"[ieee.std_logic_1164.std_ulogic_vector return ieee.std_logic_1164.std_ulogic_vector]((v, v, v)(0 to 1)(1)) as type 4(0)
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 entity top is
-  port (v : in std_logic_vector(3 downto 0); y : out std_logic_vector(0 to 15));
+  port (v : in std_logic_vector(3 downto 0); y : out std_logic_vector(0 to 18));
 end entity;
 architecture rtl of top is
   subtype slv4 is std_logic_vector(3 downto 0);
@@ -280,5 +289,32 @@ begin
     t := v;
     two(v, at); k := t(0);
     y(15) <= k;
+  end process;
+  parts : process (all)
+    subtype pair is std_logic_vector(1 downto 0);
+    variable t : slv4;
+    procedure two(q : pair; variable o : out pair) is
+    begin
+      o := not q;
+    end procedure;
+  begin
+    t := v;
+    two(pair'(t(3 downto 2)), t(1 downto 0));
+    y(16) <= t(0);
+    two(pair(t(1 downto 0)), t(3 downto 2));
+    y(17) <= t(3);
+  end process;
+  chosen : process (all)
+    variable r : rows(0 to 2);
+    variable i : integer;
+    procedure two(q : slv4; variable o : out slv4) is
+    begin
+      o := not q;
+    end procedure;
+  begin
+    i := 1;
+    r := (v, v, v);
+    two(r(i), r(i + 1));
+    y(18) <= r(2)(0);
   end process;
 end architecture;

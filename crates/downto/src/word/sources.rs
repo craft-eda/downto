@@ -116,26 +116,14 @@ impl<'a> Drivers<'a> {
         if bodies.is_empty() || drives.is_empty() {
             return false;
         }
-        let mut called: Vec<usize> = called()
-            .iter()
-            .filter(|s| s.file == at.file)
-            .map(|s| s.start)
-            .collect();
-        called.sort_unstable();
-        // The innermost body around each name is the one that is called.
+        // A name stands at the head of its own body, before those in it.
         let mut is_called = vec![false; bodies.len()];
-        let (mut around, mut next): (Vec<usize>, usize) = (Vec::new(), 0);
-        for s in called {
-            while bodies.get(next).is_some_and(|b| b.start <= s) {
-                around.push(next);
-                next += 1;
-            }
-            // One that ends before this name is around no later one.
-            while around.last().is_some_and(|b| bodies[*b].end <= s) {
-                around.pop();
-            }
-            if let Some(b) = around.last() {
-                is_called[*b] = true;
+        for s in called().iter().filter(|s| s.file == at.file) {
+            let before = bodies.partition_point(|b| b.start <= s.start);
+            if let Some(b) = before.checked_sub(1)
+                && s.start < bodies[b].end
+            {
+                is_called[b] = true;
             }
         }
         bodies.iter().zip(is_called).any(|(b, is_called)| {

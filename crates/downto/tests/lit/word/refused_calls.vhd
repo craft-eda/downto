@@ -8,7 +8,7 @@
 -- them an assignment (LRM 4.2.2.2), a function that can end without a value (LRM
 -- 10.13), values with different index ranges that one call can return, a call in the
 -- condition of a wait statement, and a procedure that drives a signal and is not
--- called, beside one that is (LRM 14.7.2), or an instance of a generic one.
+-- called, beside or in one that is (LRM 14.7.2), or an instance of a generic one.
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
 -- CHECK-NEXT: downto-design 5
@@ -60,6 +60,8 @@
 -- CHECK-NEXT: without item: y(16)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (attribute) at t.vhd:{{[0-9.]+}}: the attribute last_value reads an earlier value outside an edge
 -- CHECK-NEXT: without item: y(23)
+-- CHECK-NEXT: process inside in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage
+-- CHECK-NEXT: without item: y(31)
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- FILE: t.vhd
 entity top is
@@ -68,7 +70,7 @@ end entity;
 architecture rtl of top is
   type numbers is file of integer;
   file log : numbers;
-  signal y : bit_vector(0 to 30);
+  signal y : bit_vector(0 to 31);
   signal n, m : integer;
   procedure waits(signal c : in bit) is
   begin
@@ -245,4 +247,16 @@ begin
   end process;
   process begin wait until sometimes(c) = '1'; y(16) <= a; end process;
   last(c, y(23));
+  inside : process (all)
+    procedure outer is
+      procedure never is
+      begin
+        y(31) <= b;
+      end procedure;
+    begin
+      y(31) <= a;
+    end procedure;
+  begin
+    outer;
+  end process;
 end architecture;

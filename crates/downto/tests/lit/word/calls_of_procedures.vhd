@@ -5,7 +5,7 @@
 -- element that an actual names is chosen at the call (LRM 10.7). A signal parameter
 -- is its actual, whose driver is that of the process (LRM 4.2.2.3, 14.7.2). A
 -- procedure of the process assigns its signals and variables, and `return` ends one
--- (LRM 10.13).
+-- (LRM 10.13). A procedure that drives nothing need not be called.
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
 -- CHECK-NEXT: downto-design 5
@@ -102,6 +102,9 @@
 -- CHECK-NEXT: initial: (0, 0) (2 downto 1), default
 -- CHECK-NEXT: item 29: assign u(0) : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: a
+-- CHECK-NEXT: process beside in block 0 at t.vhd:{{[0-9.]+}}: items 30
+-- CHECK-NEXT: item 30: assign y(14) : type 0, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: a
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- FILE: t.vhd
 entity top is
@@ -109,7 +112,7 @@ entity top is
 end entity;
 architecture rtl of top is
   type rec is record f : bit; k : integer range 0 to 3; end record;
-  signal y : bit_vector(0 to 13);
+  signal y : bit_vector(0 to 14);
   signal z, w, u, x, s, r : bit_vector(3 downto 0);
   procedure swap(variable x, y : inout bit) is
     constant t : bit := x;
@@ -241,4 +244,21 @@ begin
   turned : process (all) begin turn(v, x); end process;
   concurrent : store(c, b, y(11));
   latched : part(a, u);
+  beside : process (all)
+    procedure idle is
+    begin
+      null;
+    end procedure;
+    procedure drive;
+    procedure drive is
+    begin
+      y(14) <= a;
+    end procedure;
+    procedure quiet is
+    begin
+      null;
+    end procedure;
+  begin
+    drive;
+  end process;
 end architecture;
