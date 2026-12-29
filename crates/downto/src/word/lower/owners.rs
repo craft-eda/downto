@@ -253,11 +253,6 @@ impl Lower<'_> {
         }
         let mut seen: FastSet<ObjectId> = FastSet::default();
         while let Some(e) = todo.pop() {
-            let kind = &unit.exprs[e.index()].kind;
-            if let design::ExprKind::Aggregate(list) = kind {
-                todo.extend(list.iter().map(|a| a.value));
-                continue;
-            }
             let Some(n) = name(unit, &self.types, e) else {
                 out.add_blind(None);
                 continue;
