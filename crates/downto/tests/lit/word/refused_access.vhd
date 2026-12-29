@@ -13,7 +13,10 @@
 -- CHECK-NEXT: without item: c
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design has something it does not know, which can read the activity of o
 -- CHECK-NEXT: without item: o
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of a: unknown; unresolved
+-- CHECK-NEXT: sources of b: unknown; unresolved
+-- CHECK-NEXT: sources of o: process 1, unknown; unresolved
+-- CHECK-NEXT: sources of c: process 0, unknown; unresolved
 -- CHECK: unit 1: work.top(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: items 0
 -- CHECK-NEXT: item 0: assign d : type 1, start run, from t.vhd:{{[0-9.]+}}
@@ -31,7 +34,12 @@
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 3
 -- CHECK-NEXT: item 3: assign o : type 1, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: b
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of o: item 3; unresolved
+-- CHECK-NEXT: sources of q: process 2; unresolved
+-- CHECK-NEXT: sources of t: process 3; unresolved
+-- CHECK-NEXT: sources of u: item 2; unresolved
+-- CHECK-NEXT: sources of d: item 0; unresolved
+-- CHECK-NEXT: sources of e: item 1; unresolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a part of a condition of the assignment reads or makes an access value, which is not lowered (in work.allocates(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of c has no item: the design does not know a part of a condition of the assignment (in work.allocates(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: a part of a condition of the assignment reads or makes an access value, which is not lowered (in work.allocates(rtl))

@@ -18,7 +18,13 @@
 -- CHECK-NEXT: without item: y
 -- CHECK-NEXT: process p_called in block 0 at t.vhd:{{[0-9.]+}}: refused (force) at t.vhd:{{[0-9.]+}}: a signal is forced or released (LRM 10.5.2.1)
 -- CHECK-NEXT: without item: z, s
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of a: unknown; unresolved
+-- CHECK-NEXT: sources of v: process 2, unknown; unresolved
+-- CHECK-NEXT: sources of w: process 1, unknown; unresolved
+-- CHECK-NEXT: sources of x: process 0, unknown; unresolved
+-- CHECK-NEXT: sources of y: process 3, unknown; unresolved
+-- CHECK-NEXT: sources of z: process 4, unknown; unresolved
+-- CHECK-NEXT: sources of s: process 4, unknown, effective value forced; unresolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_force has no items: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_conditional has no items: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_selected has no items: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage (in work.top(rtl))

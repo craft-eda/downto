@@ -16,7 +16,10 @@
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 1
 -- CHECK-NEXT: item 1: assign w : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: a
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of w: item 1; resolved
+-- CHECK-NEXT: sources of x: process 0; resolved
+-- CHECK-NEXT: sources of y: item 0; resolved
+-- CHECK-NEXT: sources of z: process 2; resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0709]: the driver of x has no item: the assignment takes more than 4 steps to execute (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0709]: the driver of z has no item: the assignment takes more than 4 steps to execute (in work.top(rtl))
 -- FILE: t.vhd

@@ -17,7 +17,9 @@
 -- CHECK-NEXT: data: select expr 8: expr 11(0), else expr 13(0)
 -- CHECK-NEXT: item 2: assign z : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: select expr 8: expr 11(1), else expr 13(1)
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of x: item 0; resolved
+-- CHECK-NEXT: sources of y: item 1; resolved
+-- CHECK-NEXT: sources of z: item 2; resolved
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

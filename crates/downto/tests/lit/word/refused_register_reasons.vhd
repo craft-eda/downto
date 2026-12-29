@@ -26,7 +26,8 @@
 -- CHECK-NEXT: without item: x
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (attribute) at t.vhd:{{[0-9.]+}}: the function now reads the time
 -- CHECK-NEXT: without item: q(9)
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: process 0, process 1, process 2, process 3, process 4, process 5, process 6, process 7, process 9; elements resolved
+-- CHECK-NEXT: sources of x: process 8; unresolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0716]: the driver of q(0) has no item: q(0) stores 'Z', which a register does not drive (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0716]: the driver of q(1 to 2) has no item: q(1 to 2) stores 'Z', which a register does not drive (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0710]: the driver of q(3) has no item: q(3) is assigned with different delays (in work.top(rtl))

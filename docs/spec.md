@@ -983,7 +983,7 @@ How a call is executed:
 
 ## WS-10 • Drivers, guards and resolution
 
-An item gives the value of one driver. The value of a signal with several sources comes from its resolution function (LRM 4.6, 14.7.3.2). The stage lists each signal with the items and instances that are its sources and with its resolution, as DS-4 and DS-5 give it, and does not merge them. A signal without a resolution has one source at most (LRM 6.4.2.3). One whose resolution function is not `resolved` of the logic package is refused as a signal (`resolution`), while its items stay; RTL 8.2.4 ignores such functions.
+An item gives the value of one driver. The value of a signal with several sources comes from its resolution function (LRM 4.6, 14.7.3.2). The stage lists each signal with its sources and what its resolution gives for them, and does not merge the drivers.
 
 | Shape | Item | Baseline | Equal because | Refused |
 |---|---|---|---|---|
@@ -1012,7 +1012,47 @@ The implicit signal GUARD is replaced by its condition, since it is updated in t
 
 With an edge in its condition, GUARD is TRUE in the cycle of the edge and in the next one only if that has another edge. An assignment runs for GUARD and for each signal that it reads, so what it drives while GUARD stays TRUE is what it would drive at the later edge, and the register has the value of the source. A process statement can wait for less, and is not lowered if it reads such a GUARD.
 
-**In this version.** These have the reason `unknown`: a driver that is `'Z'` in part; `null` for a part of a driver whose elements are also chosen by an index that is not static, or for the part that such an index chooses; a process statement that reads GUARD where its condition has an edge; one that waits for GUARD before its first run; and a condition of a guard that calls a subprogram. An assignment that calls a subprogram has the reason `sensitivity` if its guard has an edge and another condition, as the subprogram can read signals of that condition for which nothing waits. The table of the signals with their sources and resolution is pending (WS-13), and no signal has the reason `resolution`.
+**In this version.** These have the reason `unknown`: a driver that is `'Z'` in part; `null` for a part of a driver whose elements are also chosen by an index that is not static, or for the part that such an index chooses; a process statement that reads GUARD where its condition has an edge; one that waits for GUARD before its first run; and a condition of a guard that calls a subprogram. An assignment that calls a subprogram has the reason `sensitivity` if its guard has an edge and another condition, as the subprogram can read signals of that condition for which nothing waits.
+
+**Table of signals.** A unit has an entry for each signal that has a source in the unit or that a statement of the unit forces or releases: its own signals and ports, and signals of packages. The table is about the driving value of a signal (LRM 14.7.3.2). A signal without an entry drives its default value. What is read of a port of mode `in` or `inout` that is connected is the value of its actual (LRM 14.7.3.3). The implicit signals GUARD have no entry. A null slice has no element and so no driver: an item or a refused process is no source of the signal by such a target. The entry of a signal of a package lists the sources in this unit, once for all instances that share it; the signal has those of every unit and instance together. The sources of a signal (LRM 6.4.2.3) are:
+
+| Source | What it gives |
+|---|---|
+| An item | The value of the driver of its target, or nothing while a `tristate` is off with `null` |
+| A process, by its number | A process that is refused and has a driver of the signal, for the parts that its refusal lists. One that only forces the signal, in a statement of its own or of a subprogram that it declares, is listed too, as a force is a form of signal assignment and what LRM 14.7.2 says of its driver is taken as said. One that calls a subprogram declared elsewhere to do so is not, but the entry says that the signal is forced |
+| A port of a block statement, by the position of its connection in the block | The driving value of the port, which has an entry of its own, by way of the conversions of the connection (LRM 14.7.3.2) |
+| A port of an instance or black box, by the position of its connection | The same, for a port of another unit |
+| `unknown` | The unit has a part that the design does not know (DS-12), or an external name in the design can denote the signal. Something not listed can then be a source, and can force the signal |
+
+**Combination.** In the initialization phase and in each cycle the driving value of a signal follows from its sources and its rule (LRM 14.7.3.2, 14.7.5.2):
+
+- At the start each driver has the default value of the signal, before any process runs.
+- `forced` says which values of the signal a statement of the unit forces or releases (LRM 10.5.2.1). A force of the driving value takes the place of what the sources give until its release (LRM 14.7.3.2). A force of the effective value changes only what is read of the signal: the driving value, which the table is about and which a connected signal gets, stays what the sources give (LRM 14.7.3.3). The processes that force are among those refused.
+- A driver that is off takes no part. The value of a port always does. The items of one process for the parts of a composite that is resolved as a whole are together one source, and so are the connections of one instance or block for such parts. One of which some elements are off and others are not is an error.
+- A signal of kind `register` whose sources are all off keeps its driving value, whatever the rule. A signal of kind `bus` goes by the rule, with no values.
+- The rule `unresolved` gives the value of the one source. `resolved` is the function of the logic package: the value of one source unchanged, `'Z'` for none, and otherwise its table in any order (LRM 16.7). `elements` and `fields` give a rule for the elements of an array or record, each of which has its own sources. An element without a source has its default value.
+- `function` stands for any other function, by the values that a source can have and a list of entries. The combination begins at the first entry. From each entry the value of one more source leads to another one, and the last one reached has the result. The sources can be taken in any order. The list holds for the numbers of sources that can take part: that of the signal, or with a driver that can be off each smaller one too. An entry or a step that only another number of sources would need is given where it is known, and is empty otherwise.
+- `refused` says that the sources are listed but not how they combine; the refusal says why.
+
+**Functions of the user.** RTL 8.2.4 ignores them. A resolution function is pure and has one parameter, an unconstrained array (LRM 4.6), so its result depends on the values, their number, their order and the index range alone. LRM 14.7.3.2 calls it with the concatenation of the values and does not say in which order they stand. A concatenation of two or more elements begins at the left bound of the index subtype (LRM 9.2.5). For no value, or for a single one, which is no concatenation, the index range is not stated. The entries of `function` are given only if the function has been evaluated for each number of sources that can take part, and the result does not depend on what the text leaves open:
+
+- **Two or more values** are tried in every order, with the index range that LRM 9.2.5 gives them. If there are more than 64 choices of values, a function that reads each value in an iteration of its own of one `for` loop is followed from iteration to iteration instead: from each state that the iterations until then can leave in its variables it is evaluated for each next value. That gives the same as every order would. If the body asks its parameter for nothing but the element of each iteration, an iteration does the same for every number of sources, and one evaluation of it stands for all of them.
+- **A single value** is tried at every value of the index subtype, in both directions. That is left out only for a function that asks for nothing that differs between these ranges: each use of its parameter in the body is its length, the range of a loop over all of it, its element at one of its own bounds, or an element at the parameter of such a loop, which is used for nothing else. If neither applies, as for an index subtype with too many values, the signal is refused.
+- **No value** leaves even bounds outside the index subtype possible, so only such a function has a result for it.
+
+What a body does is taken from what its names denote and not from their spelling. A form of use that is not known to be harmless counts as one that depends on the range or on the order, which leads to more evaluation or to a refusal and never to a table.
+
+The values that a driver can have are those of the subtype of the signal, and with a port among the sources those of the type. What the function gives has the index ranges of the signal.
+
+**Refused signals.** The items of a refused signal stay. The reason is `resolution` where
+
+- the function gives different results for different orders or index ranges, no result for some choice of values, or one outside the subtype of the signal;
+- the values are not a static set of discrete ones, are integers of a port, or are arrays that the function takes with the index range that a port gives them;
+- the function belongs to a package instance or is one of a generic subprogram;
+- the signal belongs to a package, as other units can have sources of it, and is resolved by a function of the user;
+- the sources break a rule of LRM 6.4.2.3 that no earlier stage reports: more than one source without a resolution, a composite resolved as a whole of which a source has some elements only or has one twice, or more sources than the index subtype of the parameter has values.
+
+It is `unknown` where the source `unknown` is listed and the function is one of the user. It is `limit` where the choices of values, or the index ranges of a single one, are more than WS-15 allows, and where a function of the user resolves more elements than it allows. `resolved` needs none of this and is never refused, however many elements a signal has.
 
 ## WS-11 • Instances and external names
 
@@ -1026,7 +1066,7 @@ A process is lowered as a whole or refused as a whole. A refusal has the process
 
 | Reason | Meaning | In RTL |
 |---|---|---|
-| `unknown` | The design does not know a part of the process (DS-12), or a later slice of the stage lowers the construct | none |
+| `unknown` | The design does not know a part of the process (DS-12) or whether a signal has another source (WS-10), or a later slice of the stage lowers the construct | none |
 | `postponed` | The process is postponed | not supported (8.9.2 to 8.9.5) |
 | `foreign` | A subprogram without a body in VHDL, or a statement that is not elaborated because an architecture has the attribute FOREIGN: one of that architecture, its entity or a unit that is only below it (LRM 14.5.1) | not addressed |
 | `side_effect` | Files, access values, protected objects, shared variables or impure effects | not supported, declarations of files ignored (8.4.3.1, 8.9.2) |
@@ -1035,7 +1075,7 @@ A process is lowered as a whole or refused as a whole. A refusal has the process
 | `type` | A physical or floating-point value that is not static, or that a register or latch stores | not supported or ignored (8.3.1.3, 8.3.1.4) |
 | `wait` | The process waits in more than one place, between other statements or for a time, or waits last and has an effect of its own before | several on one edge: supported (6.1.3.4). Last: supported (6.1.3.2). Timeout: ignored (8.8.1). Between other statements: not supported |
 | `loop` | A loop whose number of iterations is not decided by static values, or which has no end (WS-9) | `while` and bounds that are not static: not supported (8.8.9) |
-| `limit` | A limit of WS-15, or more than 64 edges in a process | none |
+| `limit` | A limit of WS-15, for a process or for the resolution of a signal, or more than 64 edges in a process | none |
 | `delay` | Several waveform elements, a delay that is not static, different delays in different assignments to a driver, two assignments to a driver in one run with a pulse rejection limit above zero (WS-5), or any delay where `null` becomes a hold (WS-10) | several elements and the time of `reject`: not supported (8.8.4). `after`: ignored (8.8.4.1) |
 | `disconnection` | A disconnection with a delay | not supported (8.5.3) |
 | `clock` | An edge is used in a way that is no register, overrides an asynchronous value, gives another result than the items when it coincides with another edge, or has a clock of another type or without a static name; or a guard with an edge drives a signal of kind `bus` or with several sources, or has one next to an edge of the assignment, or has one by `'EVENT`, `'LAST_VALUE` or an edge function | clocks and forms of edges outside 6.1.1 and 6.1.2, and an overridden value (6.1.3.1 b): not supported. Several edges: supported if they exclude each other (6.1.3.3). The guard: supported for kind `register` (6.1.3.6) |
@@ -1044,7 +1084,7 @@ A process is lowered as a whole or refused as a whole. A refusal has the process
 | `state_mix` | A value outside an edge depends on a variable an edge stores and on present signals | statements outside the edge branch are allowed (6.1.3.1, example 7), this case is not addressed |
 | `stored_off` | A register or latch would store `'Z'` or a driver that is off | `'Z'`: permitted by a note (6.3.1). `null`: not supported (8.8.4.1) |
 | `activity` | The process drives a signal whose activity the design observes (WS-2) | the attributes are not supported (8.6.6) |
-| `resolution` | A signal with a resolution function of the user | ignored (8.2.4) |
+| `resolution` | A signal whose resolution function gives what the LRM leaves open, or cannot be evaluated for each value, or whose sources break LRM 6.4.2.3 (WS-10) | ignored (8.2.4) |
 
 In this version of the stage the reason `side_effect` comes from a file or an access value that a statement or a declaration of a subprogram uses, as in `b <= endfile(input);` and `p := null;`, from an assignment to what an access value designates, from a predefined procedure, and from a function that assigns to an object that is not its own. An allocator and a method of a protected object are in constructs refused with `unknown`.
 
@@ -1072,7 +1112,7 @@ The reasons have these codes:
 | DT0717 | Warning: a process or signal has no items, with the reason `activity` |
 | DT0718 | Warning: a process or signal has no items, with the reason `resolution` |
 
-A refusal is the same in both modes: no reason is a row of the strict mode table, whose rows are sources the LRM excludes. `cargo xtask word` counts for each corpus top how many processes are lowered and how many refused, by reason, and compares the counts with `xtask/word-expected.txt`.
+A refusal is the same in both modes: no reason is a row of the strict mode table, whose rows are sources the LRM excludes. `cargo xtask word` counts for each corpus top how many processes are lowered and how many refused, by reason, and how many signals have a source, several, or a resolution that is refused, and compares the counts with `xtask/word-expected.txt`.
 
 ## WS-13 • Command and format
 
@@ -1080,15 +1120,15 @@ A refusal is the same in both modes: no reason is a row of the strict mode table
 
 A run with an error has no items, whatever the error is about. Each process of the design is refused with `unknown` and a message that says so, in the text, in the JSON and in the report of `Session::word`, so the output alone never passes for that of a design without errors.
 
-The output begins with `downto-word 1`. The version rises by the rules of DS-1. Text is for people; JSON follows the rule of DS-1 and is canonical. Its member `design` has the format and version of the parts that are those of the design, and each unit has its design unit whole under the same name. A table that a version of the tool does not fill is `null` and listed in `pending`, and the text says so. For each unit of the design, under its number, both give:
+The output begins with `downto-word 1`. The version rises by the rules of DS-1. While a table is pending in every output of a version, its content has no form yet, and the form it is first given does not raise the version. Text is for people; JSON follows the rule of DS-1 and is canonical. Its member `design` has the format and version of the parts that are those of the design, and each unit has its design unit whole under the same name. A table that a version of the tool does not fill is `null` and listed in `pending`, and the text says so. So is the table of signals in a run with an error. For each unit of the design, under its number, both give:
 
 1. the unit, its children, and the tables of the design it refers to: declarations, types, objects, ports, blocks, instances and places, in the form of `downto-design`, whose version is named in the second line;
 2. the states, each with its variable, subtype and process;
 3. the expressions, each after those it uses;
 4. the items, each with its process, target and places;
-5. the signals with their sources and resolution;
+5. the signals, each with its sources, whether it is forced, and its rule (WS-10);
 6. the processes, each with its items or its refusal, and the places of assertions and reports left out;
-7. the refusals.
+7. the refusals, first those of processes and then those of signals.
 
 In outline, for a counter with an asynchronous reset, where `N` is the version of the design:
 
@@ -1107,7 +1147,7 @@ unit 0: work.counter(rtl)
 
 ## WS-14 • Determinism and places
 
-DS-13 holds for this stage: the same sources and request give the same bytes. Items are in the order of the processes of the unit, within a process states before signals, both in the order of their objects and parts. Equal expressions of a process are one entry. The structure of an expression follows the order of the statements, and no simplification depends on a limit or a hash.
+DS-13 holds for this stage: the same sources and request give the same bytes. Items are in the order of the processes of the unit, within a process states before signals, both in the order of their objects and parts. Signals are in the order of the objects of the unit, those of packages last, and their sources are items, processes, blocks and instances by number. The entries of a function are in the order in which its values first lead to them. Equal expressions of a process are one entry. The structure of an expression follows the order of the statements, and no simplification depends on a limit or a hash.
 
 Every item, expression and refusal has a place. An item names the process, each assignment to its target that contributes to it and, for a register, each clock condition. An expression has the place of the source expression, or of the `if`, `case` or loop that made it; an `update` has that of the name assigned to. One that was inlined has its place in the subprogram and that of the innermost call it comes from; an actual has its own place alone. Units name places by index as in DS-13, so an edit that only moves text leaves the words of a unit equal.
 
@@ -1115,7 +1155,7 @@ Every item, expression and refusal has a place. An item names the process, each 
 
 Work and memory grow in proportion to the statements executed in all runs, one for each combination of edges (WS-7), loops unrolled and calls inlined, times the parts of drivers and variables that a statement assigns or reads, and never with the number of paths. An `if` or `case` statement joins a value of each branch for each part that any branch assigns. The jumps of a loop are joined once for each part, by the points at which its value changes, so the work of a loop is linear in the iterations executed. For a bounded number of these parts per statement the work and memory are linear in the unit. Expressions are shared, and printed once.
 
-A process has a budget of steps, 1,048,576 unless `--max-steps` sets another; a step is one statement executed, the call of a subprogram, one parameter, local object or part of a variable of one that is called, one such part that its end puts back, the start of an iteration or the end of a loop, one choice of a case statement executed, one value joined, for a `case` of a concurrent assignment once for each choice, one jump or one change of a part behind a jump that is joined, 64 elements of a static array that an expression copies, one part that an assignment or a read takes beyond the first, one expression followed to see whether a driver keeps its value, or, for what is stored, one part of the process in each run with an edge, one value or condition looked at to compare a run with the item or with a second run, or to find what a variable or latch keeps, one operand of a condition joined by `or` that is looked for in a choice below it, one edge looked at for a run or for another edge, or one element, 64 of them for scalars, of an initial value that the source does not give. A process that assigns with the parameter of a loop, or another index that only the execution knows, is executed twice, first to find the parts, and both count. The process that passes it is refused with `limit` and the statement in which it did, and the next process begins with a full budget. No nesting of statements, expressions or calls reaches the stack of the thread. Cancellation is as in DS-14.
+A process has a budget of steps, 1,048,576 unless `--max-steps` sets another; a step is one statement executed, the call of a subprogram, one parameter, local object or part of a variable of one that is called, one such part that its end puts back, the start of an iteration or the end of a loop, one choice of a case statement executed, one value joined, for a `case` of a concurrent assignment once for each choice, one jump or one change of a part behind a jump that is joined, 64 elements of a static array that an expression copies, one part that an assignment or a read takes beyond the first, one expression followed to see whether a driver keeps its value, or, for what is stored, one part of the process in each run with an edge, one value or condition looked at to compare a run with the item or with a second run, or to find what a variable or latch keeps, one operand of a condition joined by `or` that is looked for in a choice below it, one edge looked at for a run or for another edge, or one element, 64 of them for scalars, of an initial value that the source does not give. A process that assigns with the parameter of a loop, or another index that only the execution knows, is executed twice, first to find the parts, and both count. The process that passes it is refused with `limit` and the statement in which it did, and the next process begins with a full budget. The resolution of a signal has a budget of the same size: a call of its function counts 16 steps, one for each value given to it and one for each operation of its body, the comparison of two orders after each iteration of a loop one for each pair of values and each state, the search for the entries one for each value and each number of sources that can still follow at each state, and the search for the sources one for each source of each element that a function of the user resolves. No nesting of statements, expressions or calls reaches the stack of the thread. Cancellation is as in DS-14.
 
 ## DT-06 • Correctness and performance
 

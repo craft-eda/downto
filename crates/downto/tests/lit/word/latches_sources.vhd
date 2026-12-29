@@ -11,7 +11,7 @@
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: items 0
 -- CHECK-NEXT: item 0: assign y : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: a
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of y: item 0; resolved
 -- CHECK: unit 1: work.top(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: items 0
 -- CHECK-NEXT: item 0: latch s(0) : type 2, start run, from t.vhd:{{[0-9.]+}}
@@ -78,7 +78,15 @@
 -- CHECK-NEXT: enable: (en = '1')
 -- CHECK-NEXT: data: a
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of io: item 13, item 14; elements resolved
+-- CHECK-NEXT: sources of s: item 0, item 1, item 2, item 5, item 6, item 7, instance 0 connection 1, instance 0 connection 2; elements resolved
+-- CHECK-NEXT: sources of t: item 8, item 9, item 10; elements resolved
+-- CHECK-NEXT: sources of r: item 3, item 4; fields (resolved, resolved)
+-- CHECK-NEXT: sources of u: item 11; by work.top(rtl).any[ieee.std_logic_1164.std_ulogic_vector return ieee.std_logic_1164.std_ulogic]
+-- CHECK-NEXT: 0: 'X', 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' '-' to 0
+-- CHECK-NEXT: sources of b: item 15, block 1 connection 0; resolved
+-- CHECK-NEXT: sources of w: item 12; resolved
+-- CHECK-NEXT: sources of y: item 16; resolved
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

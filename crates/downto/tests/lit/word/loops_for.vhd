@@ -83,7 +83,14 @@
 -- CHECK-NEXT: data: b(2 downto 1) as type 15
 -- CHECK-NEXT: item 23: assign v(1 downto 0) : type 13, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: b(1 downto 0)
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0, item 1, item 2, item 3; elements resolved
+-- CHECK-NEXT: sources of r: item 4, item 5, item 6, item 7; elements resolved
+-- CHECK-NEXT: sources of s: item 8, item 9, item 10, item 11; elements resolved
+-- CHECK-NEXT: sources of t: item 17; elements resolved
+-- CHECK-NEXT: sources of u: item 18, item 19, item 20, item 21; elements resolved
+-- CHECK-NEXT: sources of v: item 22, item 23; elements resolved
+-- CHECK-NEXT: sources of p: item 12; resolved
+-- CHECK-NEXT: sources of n: item 13; resolved
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

@@ -11,7 +11,8 @@
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: items 0
 -- CHECK-NEXT: item 0: assign s : type 1, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: a
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of z: instance 0 connection 1; unresolved
+-- CHECK-NEXT: sources of s: item 0; unresolved
 -- FILE: t.vhd
 entity model is port (p : in bit; o : out bit); end entity;
 architecture c of model is

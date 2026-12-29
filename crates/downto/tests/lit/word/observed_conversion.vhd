@@ -11,7 +11,7 @@
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: items 0
 -- CHECK-NEXT: item 0: assign q : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: p
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0; unresolved
 -- CHECK: unit 1: work.number(rtl)
 -- CHECK: unit 2: work.top(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design reads the activity of s
@@ -26,7 +26,13 @@
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 1
 -- CHECK-NEXT: item 1: assign w : type 1, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: i
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of y: instance 0 connection 1; unresolved
+-- CHECK-NEXT: sources of z: instance 2 connection 1; unresolved
+-- CHECK-NEXT: sources of s: process 0; unresolved
+-- CHECK-NEXT: sources of t: process 1; unresolved
+-- CHECK-NEXT: sources of u: process 2; unresolved
+-- CHECK-NEXT: sources of v: item 0; unresolved
+-- CHECK-NEXT: sources of w: item 1; unresolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of s has no item: the design reads the activity of s (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of t has no item: the design reads the activity of t (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of u has no item: the design reads the activity of u (in work.top(rtl))

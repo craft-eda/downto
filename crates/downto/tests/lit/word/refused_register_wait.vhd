@@ -25,7 +25,7 @@
 -- CHECK-NEXT: without item: q(7)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (wait) at t.vhd:{{[0-9.]+}}: the process waits in a procedure
 -- CHECK-NEXT: without item: q(8)
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: process 0, process 1, process 2, process 3, process 4, process 5, process 6, process 7, process 8; elements resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0707]: the driver of q(8) has no item: the process waits in a procedure (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0707]: the driver of q(0) has no item: the process waits in more than one place (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0707]: the driver of q(1) has no item: the process waits between other statements (in work.top(rtl))

@@ -4,7 +4,7 @@
 -- procedure, and with an index that depends on the call.
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK-NOT: refused
--- CHECK: not yet emitted
+-- CHECK: sources of y: item 0, item 1, item 2, item 3, item 4, item 5; unresolved
 -- CHECK-NOT: DT0700
 -- FILE: t.vhd
 package types is

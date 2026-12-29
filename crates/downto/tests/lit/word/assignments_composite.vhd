@@ -20,7 +20,9 @@
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 4
 -- CHECK-NEXT: item 4: assign work.p.shared_out : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: b(0).h(1)
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of x: item 0, item 1; fields (resolved, elements resolved)
+-- CHECK-NEXT: sources of y: item 2, item 3; elements fields (resolved, elements resolved)
+-- CHECK-NEXT: sources of work.p.shared_out: item 4; resolved
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

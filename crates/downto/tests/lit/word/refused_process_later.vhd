@@ -57,7 +57,15 @@
 -- CHECK-NEXT: initial: (0, 0, 0, 0) (0 to 1) (0 to 1), default
 -- CHECK-NEXT: item 11: assign m : type 7, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: state 0 with (0, 0) => a with (0, 1) => a with (1, 0) => b with (1, 1) => b
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of a: unknown; resolved
+-- CHECK-NEXT: sources of b: unknown; resolved
+-- CHECK-NEXT: sources of c: unknown; resolved
+-- CHECK-NEXT: sources of i: unknown; unresolved
+-- CHECK-NEXT: sources of v: unknown; elements resolved
+-- CHECK-NEXT: sources of s: item 0, item 1, item 2, item 3, item 4, item 5, item 6, item 7, item 8, item 9, process 7, process 8, process 9, unknown; elements resolved
+-- CHECK-NEXT: sources of t: process 10, unknown; elements resolved
+-- CHECK-NEXT: sources of u: process 11, unknown; elements resolved
+-- CHECK-NEXT: sources of m: item 11, unknown; elements resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(8) has no item: a driver that is 'Z' in part is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(9) has no item: a driver that is 'Z' in part is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(11) has no item: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage (in work.top(rtl))

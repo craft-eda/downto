@@ -31,7 +31,7 @@
 -- CHECK-NEXT: async (s = '1'): '1'
 -- CHECK-NEXT: rising c from '0' 'L' to '1' 'H': d
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0, item 1, item 2, item 3, item 4; elements resolved
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

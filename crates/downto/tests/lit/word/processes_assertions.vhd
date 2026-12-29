@@ -17,7 +17,7 @@
 -- CHECK-NEXT: left out: assertion at t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: no items
 -- CHECK-NEXT: left out: assertion at t.vhd:{{[0-9.]+}}
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of y: item 0; resolved
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

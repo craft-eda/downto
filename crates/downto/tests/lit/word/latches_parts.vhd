@@ -43,7 +43,10 @@
 -- CHECK-NEXT: enable: select expr 22: false, expr 23: true, else false
 -- CHECK-NEXT: data: expr 30(0 downto 0)
 -- CHECK-NEXT: initial: (0) (0 downto 0), default
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of x: item 0, item 1; elements resolved
+-- CHECK-NEXT: sources of y: item 2, item 3; elements resolved
+-- CHECK-NEXT: sources of z: item 4; elements resolved
+-- CHECK-NEXT: sources of r: item 5, item 6, item 7; fields (resolved, elements resolved)
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

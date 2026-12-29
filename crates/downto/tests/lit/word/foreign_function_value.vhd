@@ -15,7 +15,8 @@
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 0
 -- CHECK-NEXT: item 0: assign r : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: 2
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: process 0, unknown; unresolved
+-- CHECK-NEXT: sources of r: item 0, unknown; unresolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the value of constant foreign_value is not evaluated (call) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of q has no item: the design does not know the value of constant foreign_value (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: the value of constant foreign_value is not evaluated (call) (in work.top(rtl))

@@ -15,7 +15,7 @@
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 1
 -- CHECK-NEXT: item 1: assign q(2) : type 1, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: case v(1 downto 0), "1" (0 to 0): '0', others: a
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0, item 1, process 1; elements resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0712]: the driver of q(1) has no item: an edge gives q(1) another value than the asynchronous branch does whose condition holds (in work.top(rtl))
 -- FILE: t.vhd
 library ieee;

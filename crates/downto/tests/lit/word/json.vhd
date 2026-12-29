@@ -1,5 +1,5 @@
 -- The JSON form has the design unit whole and the tables of the words, by the
--- rule of the design. The table of the signals is null while it is pending
+-- rule of the design. Each signal has its sources and how it is resolved
 -- (WS-13).
 -- RUN: downto word --format=json --top work.top t.vhd | FileCheck %s
 -- CHECK: {"format":"downto-word","version":1,"design":{"format":"downto-design","version":5}
@@ -9,8 +9,8 @@
 -- CHECK-SAME: ,"items":[{"process":0,"target":{"of":{"object":4},"part":[]},"type":0,"kind":{"assign":{"data":5}},"start":"run","delay":null,"spans":[
 -- CHECK-SAME: [1,181,208]]},{"process":1,"target":{"of":{"object":5},"part":[]},"type":0,"kind":{"assign":{"data":9}},"start":"run","delay":{"after":1,"mechanism":"transport"},"spans":[
 -- CHECK-SAME: [1,211,289]]}]
--- CHECK-SAME: ,"signals":null,"processes":[{"outcome":{"items":[0]},"assertions":[]},{"outcome":{"items":[1]},"assertions":[]},{"outcome":{"refused":0},"assertions":[]}]
--- CHECK-SAME: ,"refusals":[{"of":{"process":2},"reason":"delay","span":[1,311,312],"message":"the waveform has 2 elements","unknown":null,"drivers":[{"of":{"object":6},"part":[]}]}],"pending":["signals"]}]}
+-- CHECK-SAME: ,"signals":[{"signal":{"object":4},"sources":[{"item":0}],"forced":{"driving":false,"effective":false},"resolution":"unresolved"},{"signal":{"object":5},"sources":[{"item":1}],"forced":{"driving":false,"effective":false},"resolution":"unresolved"},{"signal":{"object":6},"sources":[{"process":2}],"forced":{"driving":false,"effective":false},"resolution":"unresolved"}],"processes":[{"outcome":{"items":[0]},"assertions":[]},{"outcome":{"items":[1]},"assertions":[]},{"outcome":{"refused":0},"assertions":[]}]
+-- CHECK-SAME: ,"refusals":[{"of":{"process":2},"reason":"delay","span":[1,311,312],"message":"the waveform has 2 elements","unknown":null,"drivers":[{"of":{"object":6},"part":[]}]}],"pending":[]}]}
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

@@ -32,6 +32,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod home;
+mod resolver;
+pub(crate) use resolver::{Execution, Reads, Resolver};
 
 type R<T> = Result<T, Stop>;
 /// The body a called subprogram resolves to, the declaration of the root
@@ -212,6 +214,9 @@ pub(crate) struct Run {
     counted: u64,
     pub(super) most: Most,
     pub(super) elements: u64,
+    /// For a [`Resolver`], what the variables of the outermost frame have at
+    /// the start of a loop and after each iteration.
+    seen: Option<Vec<Vec<Value>>>,
     /// While library packages are elaborated, how many reads and calls
     /// lacked a value because of a need; debug builds check that no
     /// operation completes after one.
@@ -1138,6 +1143,7 @@ impl Ev<'_> {
     /// [`Self::enter`], with the values `given` of the actuals another
     /// evaluator evaluated instead of `actuals`.
     #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
     fn enter_with(
         &mut self,
         e: ExprId,
@@ -1291,6 +1297,7 @@ impl Ev<'_> {
 
     /// The subtypes of the parameters and the result of `ir`, evaluated
     /// where the body is declared.
+    #[inline(always)]
     fn formals(&mut self, ir: &IrBody) -> R<Rc<Formals>> {
         let key = (ir.parent, ir.spec, self.inst.cur);
         if let Some(f) = self.run.formals.get(&key) {
@@ -1576,8 +1583,7 @@ impl Ev<'_> {
     ) -> R<Option<Option<Value>>> {
         match op {
             Op::Hole(e) => {
-                let v = self.expr_in(*e, None)?;
-                self.run.frames[fi].holes.insert(*e, v);
+                self.fill(*e, fi)?;
             }
             Op::Short { lhs, on, to } => {
                 let f = &self.run.frames[fi];
@@ -1681,6 +1687,7 @@ impl Ev<'_> {
                 self.run.frames[fi].pc = to as usize;
             }
             Op::ForStart { slot, range, exit } => {
+                self.look(fi);
                 let (r, ty) = self.range(*range)?;
                 let kind = self.info(&ty)?.kind.ok_or(Stop::NotStatic(Why::Typing))?;
                 if r.is_null() {
@@ -1699,6 +1706,7 @@ impl Ev<'_> {
                 }
             }
             Op::ForNext { slot, body } => {
+                self.look(fi);
                 let next = match &self.run.frames[fi].slots[*slot as usize] {
                     Slot::Object {
                         value: Value::Int(i),
@@ -2876,6 +2884,18 @@ impl Holes {
     pub(super) fn remove(&mut self, e: &ExprId) -> Option<Value> {
         let i = self.0.iter().position(|(x, _)| x == e)?;
         Some(self.0.swap_remove(i).1)
+    }
+}
+
+impl Ev<'_> {
+    /// Evaluate `e` into its hole in the frame `fi`.
+    #[inline(never)]
+    fn fill(&mut self, e: ExprId, fi: usize) -> R<()> {
+        // Not what an earlier iteration of a loop left there.
+        self.run.frames[fi].holes.remove(&e);
+        let v = self.expr_in(e, None)?;
+        self.run.frames[fi].holes.insert(e, v);
+        Ok(())
     }
 }
 

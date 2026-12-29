@@ -26,7 +26,12 @@
 -- CHECK-NEXT: initial: 0, default
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: t(3 downto 2) can keep a part of its value on a path of the process, which is not lowered by this version of the stage
 -- CHECK-NEXT: without item: t
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of io: item 2; resolved
+-- CHECK-NEXT: sources of x: item 0; resolved
+-- CHECK-NEXT: sources of y: item 3; resolved
+-- CHECK-NEXT: sources of s: item 1; elements resolved
+-- CHECK-NEXT: sources of t: process 5; elements resolved
+-- CHECK-NEXT: sources of d: process 3; resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0710]: the driver of d has no item: the paths of the assignment have different delays (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of t has no item: t(3 downto 2) can keep a part of its value on a path of the process, which is not lowered by this version of the stage (in work.top(rtl))
 -- FILE: t.vhd

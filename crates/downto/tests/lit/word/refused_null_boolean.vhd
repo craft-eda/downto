@@ -8,7 +8,7 @@
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a condition that a case statement makes in a design unit without the type BOOLEAN is not lowered by this version of the stage
 -- CHECK-NEXT: without item: b
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of b: process 0; resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of b has no item: a condition that a case statement makes in a design unit without the type BOOLEAN is not lowered by this version of the stage (in work.top(rtl))
 -- FILE: t.vhd
 library ieee;

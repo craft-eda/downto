@@ -47,7 +47,8 @@
 -- CHECK-NEXT: without item: q(17)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (clock) at t.vhd:{{[0-9.]+}}: q(18) is assigned without an edge on every path, and another value with one
 -- CHECK-NEXT: without item: q(18)
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: process 0, process 1, process 2, process 3, process 4, process 5, process 6, process 7, process 8, process 9, process 10, process 11, process 12, process 14, process 15, process 16, process 17, process 18, process 19; elements resolved
+-- CHECK-NEXT: sources of t: process 13; unresolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0712]: the driver of q(0) has no item: an edge gives q(0) another value than the asynchronous branch does whose condition holds (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0712]: the driver of q(1) has no item: an edge gives q(1) another value than the asynchronous branch does whose condition holds (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0712]: the driver of q(2) has no item: q(2) gets a value from edges that occur in one cycle that no order of clock branches gives (in work.top(rtl))

@@ -13,7 +13,11 @@
 -- CHECK-NEXT: without item: y
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design has something it does not know, which can read the activity of z
 -- CHECK-NEXT: without item: z
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of a: unknown; unresolved
+-- CHECK-NEXT: sources of b: unknown; unresolved
+-- CHECK-NEXT: sources of y: process 1, unknown; unresolved
+-- CHECK-NEXT: sources of z: process 2, unknown; unresolved
+-- CHECK-NEXT: sources of m: process 0, unknown; unresolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the value assigned is an aggregate of several dimensions, which is not lowered (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of m has no item: the design does not know the value assigned (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: the value assigned is an aggregate of several dimensions, which is not lowered (in work.top(rtl))

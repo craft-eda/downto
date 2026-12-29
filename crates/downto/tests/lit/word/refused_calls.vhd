@@ -62,7 +62,14 @@
 -- CHECK-NEXT: without item: y(23)
 -- CHECK-NEXT: process inside in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage
 -- CHECK-NEXT: without item: y(31)
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of c: unknown; unresolved
+-- CHECK-NEXT: sources of a: unknown; unresolved
+-- CHECK-NEXT: sources of b: unknown; unresolved
+-- CHECK-NEXT: sources of v: unknown; unresolved
+-- CHECK-NEXT: sources of i: unknown; unresolved
+-- CHECK-NEXT: sources of y: process 0, process 1, process 3, process 4, process 5, process 6, process 7, process 8, process 9, process 12, process 13, process 14, process 15, process 16, process 17, process 18, process 19, process 20, process 21, process 22, process 23, unknown; unresolved
+-- CHECK-NEXT: sources of n: process 10, unknown; unresolved
+-- CHECK-NEXT: sources of m: process 11, unknown; unresolved
 -- FILE: t.vhd
 entity top is
   port (c, a, b : in bit; v : in bit_vector(3 downto 0); i : in integer range 0 to 3);

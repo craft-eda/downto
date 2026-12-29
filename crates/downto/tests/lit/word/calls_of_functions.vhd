@@ -41,7 +41,9 @@
 -- CHECK-NEXT: data: ieee.std_logic_1164."and"[ieee.std_logic_1164.std_ulogic, ieee.std_logic_1164.std_ulogic return ieee.std_logic_1164.std_ulogic](a, b)
 -- CHECK-NEXT: item 9: assign y(6) : type 2, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: ieee.std_logic_1164."and"[ieee.std_logic_1164.std_ulogic, ieee.std_logic_1164.std_ulogic return ieee.std_logic_1164.std_ulogic](ieee.std_logic_1164."not"[ieee.std_logic_1164.std_ulogic return ieee.std_logic_1164.std_ulogic](a), b)
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of n: item 0; unresolved
+-- CHECK-NEXT: sources of y: item 1, item 2, item 3, item 5, item 6, item 7, item 8, item 9; elements resolved
+-- CHECK-NEXT: sources of z: item 4; elements resolved
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;
