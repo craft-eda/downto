@@ -1,9 +1,11 @@
 -- A signal that a statement of the unit forces or releases does not have the value of its
--- driver alone. After a release one of kind register keeps the value it was forced to, so
--- its driver is a three-state driver and not a latch. That counts for a force in a procedure
--- outside of the processes, at any depth, by an alias, and through a signal parameter, one
--- of mode in and one of a function too. The signals k5 and kv(0) are not forced (WS-5, WS-6, WS-10,
--- LRM 10.5.2.1, 10.5.2.2, 14.7.3.2).
+-- driver alone. After a release of its driving value while the driver is off, one of kind
+-- register keeps the value it was forced to, which the driver need not have had, so its driver is a
+-- three-state driver and not a latch. That is the item for each signal that is forced, also
+-- where only its effective value is. It counts for a force in a procedure outside of the
+-- processes, at any depth, by an alias, and through a signal parameter, one of mode in and
+-- one of a function too. The signals k5 and kv(0) are not forced (WS-5, WS-6, WS-10,
+-- LRM 10.5.2.1, 10.5.2.2, 14.7.3.2, 14.7.3.3).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
 -- CHECK-NEXT: downto-design 5

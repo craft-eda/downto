@@ -882,7 +882,7 @@ Refused in every shape: more than one wait statement, or one in another place or
 
 An assignment that reads its own target is exact as it stands. It becomes a `latch` where the value it reads is certain to be that of its own driver, so that `y <= a when en = '1' else y;` keeps what it has. That is so if all of these hold:
 
-- the target is declared by a signal declaration, or is a port of mode `out` or `buffer`, whose effective value is its driving value (LRM 14.7.3.3);
+- the target is declared by a signal declaration, or is a port of mode `out` or `buffer`, and no statement of the unit forces or releases it, so that its effective value is its driving value (LRM 14.7.3.3);
 - the driver of this process is its only source, those by external names and instances counted, and it is not resolved or resolved by `resolved` of the logic package, which returns a single value unchanged (LRM 14.7.3.2, 16.7);
 - the assignment has no delay.
 
@@ -999,7 +999,7 @@ An item gives the value of one driver. The value of a signal with several source
 
 Where `null` becomes a hold, no delay is allowed, also not the same one on each path. The null transaction of the source can remove a value that is still pending in the driver (LRM 10.5.2.2), which the signal then never takes. The item would assign its stored value again and keep it. A `tristate` assigns `null` itself and has no such limit.
 
-A signal of kind `register` has one source if the design shows no other one. For a composite that is resolved as a whole the sources of all its elements count (LRM 6.4.2.3). Where an instance, an external name or a part that the design does not know can be another source, the driver is a `tristate`, which is right for any number of them. So it is where a statement of the unit forces or releases the signal: after a release it keeps the value it was forced to, and not the one of its driver (LRM 14.7.3.2). Every such statement counts, also in a subprogram outside of the processes, which can name any signal it sees (LRM 10.5.2.2), and on a parameter of mode `in`. A driver that reads its own signal is a `latch` by the same rule (WS-6).
+A signal of kind `register` has one source if the design shows no other one. For a composite that is resolved as a whole the sources of all its elements count (LRM 6.4.2.3). Where an instance, an external name or a part that the design does not know can be another source, the driver is a `tristate`, which is right for any number of them. So it is where a statement of the unit forces or releases the signal: after a release of its driving value while the driver is off, it keeps the value it was forced to, which the driver need not have had (LRM 14.7.3.2). After a release of its effective value it has its driving value again, which that force did not change (LRM 14.7.3.3), and with the driver on it has the value of the driver after a release of either kind (LRM 14.7.3.2). A `tristate` is right in these cases too. Every such statement counts, also in a subprogram outside of the processes, which can name any signal it sees (LRM 10.5.2.2), and on a parameter of mode `in`. A driver that reads its own signal is a `latch` by the same rule (WS-6).
 
 A driver that is `null` on every path has the enable FALSE. Its data is the default value of the signal, which it never drives. With one source of kind `register` it is a `latch` with the enable FALSE.
 
