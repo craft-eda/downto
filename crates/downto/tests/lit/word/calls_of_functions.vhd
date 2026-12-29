@@ -33,10 +33,13 @@
 -- CHECK-NEXT: item 6: register y(4) : type 2, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: rising c from '0' to '1': a
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: process own in block 0 at t.vhd:{{[0-9.]+}}: items 7, 8
--- CHECK-NEXT: item 7: assign y(5) : type 2, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: process sized in block 0 at t.vhd:{{[0-9.]+}}: items 7
+-- CHECK-NEXT: item 7: assign y(7) : type 2, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: v(2)
+-- CHECK-NEXT: process own in block 0 at t.vhd:{{[0-9.]+}}: items 8, 9
+-- CHECK-NEXT: item 8: assign y(5) : type 2, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: ieee.std_logic_1164."and"[ieee.std_logic_1164.std_ulogic, ieee.std_logic_1164.std_ulogic return ieee.std_logic_1164.std_ulogic](a, b)
--- CHECK-NEXT: item 8: assign y(6) : type 2, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 9: assign y(6) : type 2, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: ieee.std_logic_1164."and"[ieee.std_logic_1164.std_ulogic, ieee.std_logic_1164.std_ulogic return ieee.std_logic_1164.std_ulogic](ieee.std_logic_1164."not"[ieee.std_logic_1164.std_ulogic return ieee.std_logic_1164.std_ulogic](a), b)
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- FILE: t.vhd
@@ -50,6 +53,7 @@ package p is
   function pick(a, b : std_logic; first : boolean := true) return std_logic;
   function pick(a, b : integer; first : boolean := true) return integer;
   function rises(signal c : std_logic) return boolean;
+  function log2(n : positive) return natural;
 end package;
 package body p is
   function first(v : std_logic_vector) return integer is
@@ -96,6 +100,19 @@ package body p is
     end if;
     return b;
   end function;
+  function above(n, k : natural) return boolean is
+  begin
+    return 2 ** k < n;
+  end function;
+  -- The condition of a loop calls a function before each iteration.
+  function log2(n : positive) return natural is
+    variable k : natural := 0;
+  begin
+    while above(n, k) loop
+      k := k + 1;
+    end loop;
+    return k;
+  end function;
   function rises(signal c : std_logic) return boolean is
   begin
     return c'event and c = '1' and c'last_value = '0';
@@ -109,7 +126,7 @@ entity top is
 end entity;
 architecture rtl of top is
   signal n : integer;
-  signal y : std_logic_vector(0 to 6);
+  signal y : std_logic_vector(0 to 7);
   signal z : std_logic_vector(3 downto 0);
 begin
   n <= first(v);
@@ -119,6 +136,7 @@ begin
   masked : process (all) begin z <= v and mask(i); end process;
   recursive : process (all) begin if count(v) = 2 then y(3) <= '1'; else y(3) <= '0'; end if; end process;
   edge : process (c) begin if rises(c) then y(4) <= a; end if; end process;
+  sized : process (all) begin y(7) <= v(log2(v'length)); end process;
   own : process (all)
     variable x : std_logic;
     impure function both return std_logic is

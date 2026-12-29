@@ -1,12 +1,14 @@
 -- Calls that no item stands for (WS-9, WS-12). A wait statement in a procedure is one
 -- of the process (`wait`, LRM 10.2). A function whose effect is more than its result
--- has `side_effect`, as has a file that a body uses, and an attribute
--- there has the reason of any other. A signal read in a body is one that the process
--- has to wait for (`sensitivity`, LRM 10.2, 11.3). A recursion that static values do
--- not end has `limit`. The others have `unknown`: a composite variable that the
--- procedure reaches in two ways, one of them an assignment (LRM 4.2.2.2), a function
--- that can end without a value (LRM 10.13), values with different index ranges that
--- one call can return, and a call in the condition of a wait statement.
+-- has `side_effect`, as has a file that a body uses, and an attribute there has the
+-- reason of any other. A signal read in a body is one that the process has to wait for
+-- (`sensitivity`, LRM 10.2, 11.3). A recursion that static values do not end has
+-- `limit`, and a loop that only a `return` behind a signal leaves `loop`. The others
+-- have `unknown`: a composite variable that the procedure reaches in two ways, one of
+-- them an assignment (LRM 4.2.2.2), a function that can end without a value (LRM
+-- 10.13), values with different index ranges that one call can return, a call in the
+-- condition of a wait statement, and a procedure that drives a signal and is not
+-- called, beside one that is (LRM 14.7.2), or an instance of a generic one.
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
 -- CHECK-NEXT: downto-design 5
@@ -22,6 +24,8 @@
 -- CHECK-NEXT: without item: y(2)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (side_effect) at t.vhd:{{[0-9.]+}}: a function assigns to k, which is not its own
 -- CHECK-NEXT: without item: y(24)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (side_effect) at t.vhd:{{[0-9.]+}}: a function assigns to k, which is not its own
+-- CHECK-NEXT: without item: y(27)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (side_effect) at t.vhd:{{[0-9.]+}}: a function assigns to y(25), which is not its own
 -- CHECK-NEXT: without item: y(26), y(25)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (side_effect) at t.vhd:{{[0-9.]+}}: a predefined procedure has an effect outside the process
@@ -32,6 +36,8 @@
 -- CHECK-NEXT: without item: y(5)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (limit) at t.vhd:{{[0-9.]+}}: the process takes more than 1048576 steps to execute
 -- CHECK-NEXT: without item: n
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (loop) at t.vhd:{{[0-9.]+}}: the loop has no end that static values decide about
+-- CHECK-NEXT: without item: m
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: two parameters are associated with the same variable, so that the result depends on how they are passed (LRM 4.2.2.2)
 -- CHECK-NEXT: without item: y(6 to 9)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: x(0) is also a parameter of the call, so that the result depends on how that is passed (LRM 4.2.2.2)
@@ -46,6 +52,10 @@
 -- CHECK-NEXT: without item: y(14)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a function that returns values with different index ranges is not lowered by this version of the stage
 -- CHECK-NEXT: without item: y(15)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage
+-- CHECK-NEXT: without item: y(28)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage
+-- CHECK-NEXT: without item: y(30)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a call in this place is not lowered by this version of the stage
 -- CHECK-NEXT: without item: y(16)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (attribute) at t.vhd:{{[0-9.]+}}: the attribute last_value reads an earlier value outside an edge
@@ -58,8 +68,8 @@ end entity;
 architecture rtl of top is
   type numbers is file of integer;
   file log : numbers;
-  signal y : bit_vector(0 to 26);
-  signal n : integer;
+  signal y : bit_vector(0 to 30);
+  signal n, m : integer;
   procedure waits(signal c : in bit) is
   begin
     wait until c = '1';
@@ -80,6 +90,16 @@ architecture rtl of top is
       return 0;
     end if;
     return down(n - 1);
+  end function;
+  function search(x : bit) return natural is
+    variable k : natural := 0;
+  begin
+    loop
+      if x = '1' then
+        return k;
+      end if;
+      k := (k + 1) mod 1000;
+    end loop;
   end function;
   procedure move(variable x : in bit_vector; variable y : out bit_vector) is
   begin
@@ -127,6 +147,15 @@ begin
     y(24) <= a;
     steps(y(24));
   end process;
+  -- An assertion executes the function too.
+  process (all)
+    variable k : bit;
+    impure function next_one return bit is begin k := not k; return k; end function;
+  begin
+    k := a;
+    assert next_one = '1';
+    y(27) <= k;
+  end process;
   process (all)
     impure function driven return bit is begin y(25) <= a; return b; end function;
   begin
@@ -140,6 +169,7 @@ begin
     y(5) <= other(a);
   end process;
   process (all) begin n <= down(i); end process;
+  process (all) begin m <= search(a); end process;
   process (all)
     variable x : bit_vector(3 downto 0);
   begin
@@ -201,6 +231,18 @@ begin
   end process;
   process (all) begin y(14) <= sometimes(a); end process;
   process (all) begin y(15) <= either(a, v)(0); end process;
+  process (all)
+    procedure one is begin y(28) <= a; end procedure;
+    procedure other is begin y(29) <= a; end procedure;
+  begin
+    one;
+  end process;
+  process (all)
+    procedure generic_note generic (n : natural) parameter (x : bit) is begin null; end procedure;
+    procedure note is new generic_note generic map (1);
+  begin
+    y(30) <= a;
+  end process;
   process begin wait until sometimes(c) = '1'; y(16) <= a; end process;
   last(c, y(23));
 end architecture;
