@@ -732,10 +732,14 @@ fn merges(
         steps.add(inputs as u64 * u64::from(last - count + 1))?;
         if count < last {
             let skip = from(count).len() - from(count + 1).len();
-            for a in 0..inputs {
-                let of = from(count + 1).iter().zip(&nodes[at].states[skip..]);
-                let of = of.map(|(n, s)| machines[n].layers[count as usize][*s as usize][a]);
-                let states = of.collect();
+            let states: Vec<Vec<u32>> = (0..inputs)
+                .map(|a| {
+                    let of = from(count + 1).iter().zip(&nodes[at].states[skip..]);
+                    of.map(|(n, s)| machines[n].layers[count as usize][*s as usize][a])
+                        .collect()
+                })
+                .collect();
+            for states in states {
                 let next = add(&mut nodes, count + 1, states);
                 nodes[at].next.push(next);
             }
