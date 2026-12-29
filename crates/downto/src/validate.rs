@@ -30,11 +30,16 @@ use crate::ty::{self, Ty, TypeKind};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+mod calls;
 mod files;
+mod parents;
+pub(crate) use calls::{Call, actuals_of, body_calls, is_generic};
+pub use calls::{body_calls_query, package_calls_query};
 pub use files::{
     FileLinks, cycle_notes, file_diagnostics_query, file_links_query, project_cycles, shared_paths,
     unit_cycle_notes_query, unit_diagnostics_query, unit_links_query,
 };
+pub use parents::readers_query;
 
 /// Counts of static evaluation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -161,6 +166,18 @@ fn obligations(
     std::mem::take(&mut ev.issues)
 }
 
+/// What a diagnostic says of the place in a called body that it refers to.
+fn related_note(severity: eval::Severity, code: &str) -> &'static str {
+    if code == eval::ops::code::PARENT_READS {
+        "the signal is read here"
+    } else if severity == eval::Severity::Warning || crate::base::strict::row(code).is_some() {
+        // A deviation of the strict table lets evaluation continue too.
+        "reported here"
+    } else {
+        "evaluation stopped here"
+    }
+}
+
 /// Evaluate every declaration of the host's units, and with `bundled` of
 /// the bundled units too.
 pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
@@ -211,6 +228,7 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                 issues.extend(eval::statement_issues(db, project, arena).iter().cloned());
                 issues.extend(eval::alias_issues(db, project, arena).iter().cloned());
                 issues.extend(obligations(db, project, arena, &values, &mut metrics));
+                issues.extend(parents::issues(db, project, arena));
                 let map = source_map(db, arena);
                 for issue in issues {
                     let range = map.expr_node(issue.expr).map_or(0..0, |(s, e, _)| s..e);
@@ -242,16 +260,7 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                                     source: source.id(db),
                                     range: s..e,
                                 },
-                                // A deviation of the strict table lets evaluation
-                                // continue too.
-                                if issue.severity == crate::eval::Severity::Warning
-                                    || crate::base::strict::row(issue.code).is_some()
-                                {
-                                    "reported here"
-                                } else {
-                                    "evaluation stopped here"
-                                }
-                                .to_owned(),
+                                related_note(issue.severity, issue.code).to_owned(),
                             ));
                         }
                     }

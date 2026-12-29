@@ -1,8 +1,9 @@
 -- The subprograms a process is a parent of (LRM 4.3) can be methods of a
 -- protected type, be declared in a package, an entity or a generated block, or
 -- be instances: an instance reads what its uninstantiated subprogram does. The
--- set of `all` has the signals they read (11.3), those of a package too.
--- RUN: downto elab --top work.e t.vhd 2>&1 | FileCheck %s
+-- set of `all` has the signals they read (11.3), those of a package too, though
+-- a process with `all` cannot call a subprogram of another unit that reads one.
+-- RUN: not downto elab --top work.e t.vhd 2>&1 | FileCheck %s
 -- CHECK-NOT: error
 -- CHECK:     inner: process
 -- CHECK-NEXT:       sensitivity all: v(0), gs
@@ -21,7 +22,12 @@
 -- CHECK-NEXT:     sensitivity all: a
 -- CHECK:   seen: process
 -- CHECK-NEXT:     sensitivity all: inside
--- CHECK-NOT: sensitivity
+-- CHECK-NOT: sensitivity all:
+-- CHECK: error[DT0420]: function rd of package work.lib reads the signal ps,
+-- CHECK: error[DT0420]: function r of package work.lib reads the signal ps,
+-- CHECK: error[DT0420]: procedure m of package work.lib reads the signal ps,
+-- CHECK: error[DT0420]: function ent of entity work.e reads the signal a,
+-- CHECK-NOT: error
 -- FILE: t.vhd
 package lib is
   signal ps : bit_vector(0 to 3);
