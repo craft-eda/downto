@@ -248,7 +248,10 @@ impl Walk {
 
 /// The choices of inputs up to which each order of each is tried, also where the
 /// body shows that fewer calls tell the same.
-const EACH: u64 = 1024;
+const EACH: u64 = 64;
+
+/// The same where only a check of the two against each other asks for it.
+const CHECKED: u64 = 1024;
 
 /// The steps that a table takes.
 struct Steps {
@@ -337,12 +340,10 @@ impl Function<'_> {
             if matches!(folded, Ok(None)) {
                 folded = self.fold(is_reversed, ranges[0], inputs, count, &mut own);
             }
-            if choices > EACH {
-                if let Some(m) = folded? {
-                    *steps = own;
-                    return Ok(m);
-                }
-            } else if let Ok(Some(m)) = folded {
+            if let Ok(Some(m)) = &folded
+                && choices <= CHECKED
+                && cfg!(debug_assertions)
+            {
                 let mut free = Steps {
                     taken: 0,
                     most: u64::MAX,
@@ -352,9 +353,15 @@ impl Function<'_> {
                 assert!(
                     [fold.ok().flatten(), each.ok()]
                         .iter()
-                        .all(|x| x.as_ref() == Some(&m)),
+                        .all(|x| x.as_ref() == Some(m)),
                     "a fold is not what each order gives"
                 );
+            }
+            if choices > EACH
+                && let Some(m) = folded?
+            {
+                *steps = own;
+                return Ok(m);
             }
         }
         // Before anything that takes as long: at least a step for each call.

@@ -1583,10 +1583,7 @@ impl Ev<'_> {
     ) -> R<Option<Option<Value>>> {
         match op {
             Op::Hole(e) => {
-                // Not what an earlier iteration of a loop left there.
-                self.run.frames[fi].holes.remove(e);
-                let v = self.expr_in(*e, None)?;
-                self.run.frames[fi].holes.insert(*e, v);
+                self.fill(*e, fi)?;
             }
             Op::Short { lhs, on, to } => {
                 let f = &self.run.frames[fi];
@@ -2887,6 +2884,18 @@ impl Holes {
     pub(super) fn remove(&mut self, e: &ExprId) -> Option<Value> {
         let i = self.0.iter().position(|(x, _)| x == e)?;
         Some(self.0.swap_remove(i).1)
+    }
+}
+
+impl Ev<'_> {
+    /// Evaluate `e` into its hole in the frame `fi`.
+    #[inline(never)]
+    fn fill(&mut self, e: ExprId, fi: usize) -> R<()> {
+        // Not what an earlier iteration of a loop left there.
+        self.run.frames[fi].holes.remove(&e);
+        let v = self.expr_in(e, None)?;
+        self.run.frames[fi].holes.insert(e, v);
+        Ok(())
     }
 }
 
