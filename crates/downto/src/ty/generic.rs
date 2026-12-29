@@ -64,6 +64,12 @@ pub struct InstanceTypes {
     /// The uninstantiated package or subprogram, when its name resolves to
     /// one. None for an interface package that leads back to itself.
     pub of: Option<Uninstantiated>,
+    /// Whether the name denotes something that is not uninstantiated: an
+    /// ordinary or generic-mapped package or subprogram, an instance, or for
+    /// a subprogram anything else (LRM 4.2.1, 4.7). `of` is it if it has no
+    /// generics, and None otherwise: those of a generic-mapped one have their
+    /// actuals, and the instance would give them others.
+    pub(crate) ordinary: bool,
     /// Its generics in order, by their keys in the uninstantiated unit.
     pub formals: Vec<Formal>,
     /// The actuals, by the key of the generic in the uninstantiated unit.
@@ -219,18 +225,33 @@ fn instantiation(t: &Typer<'_>, site: &Container) -> Option<(Target, Vec<hir::As
 /// the arena `t` types.
 pub(super) fn actuals_of(t: &mut Typer<'_>, site: &Container) -> Option<InstanceTypes> {
     let (target, map) = instantiation(t, site)?;
-    let of = match target {
-        Target::Itself(of) => of,
+    // What it instantiates, and whether that can be instantiated.
+    let (of, fits) = match target {
+        Target::Itself(of) => (Some(of), true),
         Target::Named {
             name,
             signature,
             subprogram: true,
-        } => Uninstantiated::Subprogram(uninstantiated_subprogram(t, name, signature.as_ref())?),
+        } => {
+            let (k, fits) = uninstantiated_subprogram(t, name, signature.as_ref())?;
+            (k.map(Uninstantiated::Subprogram), fits)
+        }
         Target::Named { name, .. } => {
             let Some(Res::Def(def)) = t.res_of(name).cloned() else {
                 return None;
             };
-            Uninstantiated::Package(crate::resolve::container_of(t.db(), t.project(), &def)?)
+            let c = crate::resolve::container_of(t.db(), t.project(), &def)?;
+            let fits = crate::resolve::uninstantiated_package(t.db(), &c);
+            (Some(Uninstantiated::Package(c)), fits)
+        }
+    };
+    let of = match of {
+        Some(of) if fits || generics(t.db(), &of).is_empty() => of,
+        _ => {
+            return Some(InstanceTypes {
+                ordinary: true,
+                ..InstanceTypes::default()
+            });
         }
     };
     let back = leads_back(t.db(), t.project(), site, &of);
@@ -281,6 +302,7 @@ pub(super) fn actuals_of(t: &mut Typer<'_>, site: &Container) -> Option<Instance
     }
     Some(InstanceTypes {
         of: followed.then_some(of),
+        ordinary: !fits,
         formals,
         actuals,
         leads_back: back,
@@ -353,16 +375,16 @@ fn precedes(db: &dyn Db, p: &Container, k: &DeclKey) -> bool {
     table.find(&p.uninstantiated()) < table.find(&k.uninstantiated())
 }
 
-/// The uninstantiated subprogram a subprogram instantiation names: the one
-/// candidate with a generic list and no generic map, or the one its
-/// signature matches (LRM 4.4). When the name denotes only ordinary
-/// subprograms, the first of them, so that the instantiation reports it is
-/// not uninstantiated (DT0354).
+/// What a subprogram instantiation names, and whether that is an
+/// uninstantiated subprogram: the one candidate with a generic list and no
+/// generic map, or the one its signature matches (LRM 4.4). Without one, the
+/// first ordinary subprogram of the name, if it has any. None where several
+/// are left, and for what name resolution reported.
 fn uninstantiated_subprogram(
     t: &mut Typer<'_>,
     name: ExprId,
     signature: Option<&hir::Signature>,
-) -> Option<DeclKey> {
+) -> Option<(Option<DeclKey>, bool)> {
     let defs: Vec<Def> = match t.res_of(name).cloned() {
         Some(Res::Def(d)) => vec![d],
         Some(Res::Overloaded(ds)) => ds.to_vec(),
@@ -401,19 +423,30 @@ fn uninstantiated_subprogram(
     // The same one named by several aliases is one subprogram.
     let mut met: FastSet<DeclKey> = FastSet::default();
     found.retain(|k| met.insert(k.clone()));
-    // A name of ordinary subprograms only: the instantiation is checked
-    // against the first, which has no generics to instantiate (LRM 4.4).
     if found.is_empty() {
-        return subprograms.into_iter().next();
+        return Some((subprograms.into_iter().next(), false));
     }
-    if found.len() > 1
-        && let Some(sig) = signature
+    if let Some(sig) = signature
+        && subprograms.len() > 1
     {
-        let wanted = t.signature_of(sig)?;
-        found.retain(|k| matches!(t.type_of(k), DeclTy::Subprogram(p) if p.signature() == wanted));
+        let wanted = t.signature_of(sig);
+        let mut fits = |k: &DeclKey| {
+            let wanted = wanted.as_ref()?;
+            let p = t.type_of(k);
+            matches!(p, DeclTy::Subprogram(p) if p.signature() == *wanted).then(|| k.clone())
+        };
+        let matched: Vec<DeclKey> = found.iter().filter_map(&mut fits).collect();
+        if matched.is_empty()
+            && let Some(k) = subprograms.iter().find_map(fits)
+        {
+            return Some((Some(k), false));
+        }
+        if found.len() > 1 {
+            found = matched;
+        }
     }
     match found.as_slice() {
-        [one] => Some(one.clone()),
+        [one] => Some((Some(one.clone()), true)),
         _ => None,
     }
 }

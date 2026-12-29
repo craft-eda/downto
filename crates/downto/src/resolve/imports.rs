@@ -245,9 +245,10 @@ fn on_cycle(db: &dyn Db, project: Project, unit: UnitSource, inner: &Container) 
 /// The exports of the uninstantiated package `inner` as seen through the
 /// instance or interface package `c`.
 fn instantiate(db: &dyn Db, c: &Container, inner: Container) -> ExportSource {
-    // A package that is not generic cannot be instantiated (LRM 4.9); the
-    // type stage reports it, and nothing is selected from the instance.
-    if !generic_package(db, &inner) {
+    // Only an uninstantiated package can be instantiated (LRM 4.9). The type
+    // stage reports another, and nothing is selected from the instance of a
+    // package that a package declaration declares.
+    if is_package(db, &inner) && !uninstantiated_package(db, &inner) {
         return ExportSource::Broken;
     }
     let depth = match &inner {
@@ -262,7 +263,7 @@ fn instantiate(db: &dyn Db, c: &Container, inner: Container) -> ExportSource {
 /// generic map (LRM 4.7).
 pub(crate) fn uninstantiated_unit(db: &dyn Db, u: crate::index::UnitSource) -> bool {
     unit_kind(db, u) == Some(UnitKind::Package)
-        && generic_package(db, &Container::Unit(u))
+        && generic_unit_query(db, u.file, u.ast)
         && !items(db, Arena::Unit(u))
             .tree()
             .has_generic_map(ItemTree::ROOT)
@@ -283,18 +284,27 @@ pub(super) fn uninstantiated_decl(db: &dyn Db, k: &super::DeclKey) -> bool {
         && decl.region.is_some_and(|r| !tree.has_generic_map(r))
 }
 
-/// Whether a package has a generic list.
-fn generic_package(db: &dyn Db, c: &Container) -> bool {
+/// Whether a package is declared by a package declaration, so that it is no
+/// instance, interface package or alias.
+fn is_package(db: &dyn Db, c: &Container) -> bool {
     match c {
-        Container::Unit(u) => generic_unit_query(db, u.file, u.ast),
+        Container::Unit(u) => unit_kind(db, *u) == Some(UnitKind::Package),
         Container::Decl(k) => {
             let base = k.uninstantiated();
             let t = table(db, base.arena);
             let it = items(db, base.arena);
-            t.find(&base).is_none_or(|d| {
-                !matches!(it.tree().decl(d).kind, DeclKind::Package { generic: false })
-            })
+            t.find(&base)
+                .is_some_and(|d| matches!(it.tree().decl(d).kind, DeclKind::Package { .. }))
         }
+    }
+}
+
+/// Whether a package is uninstantiated (LRM 4.7): neither an ordinary one, nor
+/// one with a generic map, nor an instance.
+pub(crate) fn uninstantiated_package(db: &dyn Db, c: &Container) -> bool {
+    match c {
+        Container::Unit(u) => uninstantiated_unit(db, *u),
+        Container::Decl(k) => uninstantiated_decl(db, k),
     }
 }
 
@@ -1050,33 +1060,7 @@ impl UseClause<'_> {
     /// A use clause naming an uninstantiated package from outside it
     /// (LRM 12.4): only package instances may be used.
     fn uninstantiated(&mut self, c: &Container, site: Site) {
-        // A package whose header has a generic map is an instance of itself
-        // (LRM 4.7): only a generic package without one is uninstantiated.
-        let generic = match c {
-            Container::Unit(u) => {
-                let it = items(self.db, Arena::Unit(*u));
-                let tree = it.tree();
-                unit_kind(self.db, *u) == Some(UnitKind::Package)
-                    && !tree.has_generic_map(ItemTree::ROOT)
-                    && tree.regions.first().is_some_and(|root| {
-                        root.entries.iter().any(|e| {
-                            matches!(e.kind, EntryKind::Interface(l)
-                                if tree.region(l).owner
-                                    == crate::hir::Owner::Interface(crate::hir::ListKind::Generic))
-                        })
-                    })
-            }
-            Container::Decl(k) => {
-                let t = table(self.db, k.arena);
-                let it = items(self.db, k.arena);
-                t.find(k).is_some_and(|d| {
-                    let decl = it.tree().decl(d);
-                    matches!(decl.kind, DeclKind::Package { generic: true })
-                        && !decl.region.is_some_and(|r| it.tree().has_generic_map(r))
-                })
-            }
-        };
-        if generic {
+        if uninstantiated_package(self.db, c) {
             self.issue(
                 code::NOT_SELECTABLE,
                 site,
