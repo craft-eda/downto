@@ -35,7 +35,7 @@ pub(super) struct Outside {
 
 /// What a callee is lowered for: a declaration in one of the places that
 /// elaborate it, with what it takes from the call (DS-10).
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct Shape {
     key: DeclKey,
     within: Option<Scope>,
@@ -44,6 +44,15 @@ struct Shape {
     subs: Vec<(u32, Sub)>,
     /// The values of the arguments that shape the body.
     values: Vec<(u32, eval::Value)>,
+}
+
+/// A subprogram with the shape of a call of it.
+#[derive(Clone)]
+pub(super) struct Shaped {
+    callable: Rc<Callable>,
+    shape: Shape,
+    /// What it takes of the limit of its family.
+    cost: u64,
 }
 
 /// A subprogram as every call of it finds it.
@@ -471,6 +480,27 @@ impl<'a> Build<'a> {
                 }
             }
         }
+        let shaped = Shaped {
+            callable,
+            shape,
+            cost,
+        };
+        if let Some(v) = &mut self.port_value {
+            v.shaped = Some(shaped.clone());
+        }
+        Ok(Callee::Subprogram(self.shaped_callee(shaped)?))
+    }
+
+    /// The callee of a call of this shape.
+    pub(super) fn shaped_callee(&mut self, s: Shaped) -> R<SubprogramId> {
+        let Shaped {
+            callable,
+            shape,
+            cost,
+        } = s;
+        if let Some(&id) = self.subprograms.table.get(&shape) {
+            return Ok(id);
+        }
         let shape = Rc::new(shape);
         let declaration = self.declaration(&callable.key)?;
         let span = self.span(&callable.span);
@@ -497,7 +527,7 @@ impl<'a> Build<'a> {
             callable,
             shape,
         });
-        Ok(Callee::Subprogram(id))
+        Ok(id)
     }
 
     /// The callee of a call of the subprogram `k`, which is not lowered: one
@@ -511,9 +541,15 @@ impl<'a> Build<'a> {
             _ => Gap::Unsupported(why),
         };
         let u = self.unknown(gap, format!("subprogram {}", k.name), span);
-        self.callees.insert(k.clone(), u);
-        self.log.push(Logged::Callee(k.clone()));
+        self.note_not_lowered(k, u);
         Callee::Unknown(u)
+    }
+
+    /// Note the reason `u` that the subprogram `k` is not lowered.
+    pub(super) fn note_not_lowered(&mut self, k: &DeclKey, u: UnknownId) {
+        if self.callees.insert(k.clone(), u).is_none() {
+            self.log.push(Logged::Callee(k.clone()));
+        }
     }
 
     /// Note what the generics of the unit denote that the unit would take for
@@ -1732,19 +1768,32 @@ impl<'a> Build<'a> {
         for (at, i) in order.iter().enumerate() {
             new[*i] = SubprogramId(at as u32);
         }
-        let renumber = |c: &mut Call| {
-            if let Callee::Subprogram(id) = &mut c.callee {
+        let renumber = |c: &mut Callee| {
+            if let Callee::Subprogram(id) = c {
                 *id = new[id.index()];
             }
         };
         for e in &mut self.exprs {
             if let ExprKind::Call(c) = &mut e.kind {
-                renumber(c);
+                renumber(&mut c.callee);
             }
         }
         for s in &mut self.stmts {
             if let StmtKind::Call(c) = &mut s.kind {
-                renumber(c);
+                renumber(&mut c.callee);
+            }
+        }
+        // The functions of the formal parts of port maps.
+        let blocks = self.regions.iter_mut().filter_map(|r| match &mut r.kind {
+            RegionKind::Block { connections, .. } => Some(connections),
+            _ => None,
+        });
+        let instances = self.instances.iter_mut().map(|i| &mut i.connections);
+        for c in blocks.chain(instances).flatten() {
+            for c in &mut c.conversions {
+                if let Conversion::Function(f) = c {
+                    renumber(f);
+                }
             }
         }
         let mut list: Vec<Option<Subprogram>> =

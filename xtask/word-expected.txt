@@ -89,10 +89,10 @@ risc_cpu 4 lowered 23
 stack_machine 1 lowered 3 wait 1
 stack_machine 2 lowered 3 wait 1
 stack_machine 3 lowered 1
-config_zoo 1 lowered 14 unknown 1 wait 1 activity 22
-config_zoo 2 lowered 1 unknown 1 activity 15
-config_zoo 3 lowered 18 unknown 1 activity 16
-config_zoo 4 lowered 2 unknown 1 activity 14
+config_zoo 1 lowered 17 unknown 1 wait 1 activity 19
+config_zoo 2 lowered 16 unknown 1
+config_zoo 3 lowered 17 unknown 1 activity 17
+config_zoo 4 lowered 16 unknown 1
 generate_zoo 1 lowered 93 wait 1
 generate_zoo 2 lowered 56 wait 1
 generate_zoo 3 lowered 11
@@ -312,8 +312,8 @@ phys_units 1 lowered 5 type 1 wait 2
 phys_units 2 lowered 5 type 1 wait 2
 phys_units 3 lowered 3
 phys_units 4 lowered 0 type 1
-assoc_zoo 1 lowered 5 wait 1 activity 13
-assoc_zoo 2 lowered 5 wait 1 activity 13
+assoc_zoo 1 lowered 18 wait 1
+assoc_zoo 2 lowered 18 wait 1
 assoc_zoo 3 lowered 4
 wait_forms 1 lowered 4 attribute 4 wait 4 clock 1
 wait_forms 2 lowered 4 attribute 4 wait 4 clock 1
@@ -439,4 +439,4 @@ seq_forms_2008 1 lowered 7 wait 2
 seq_forms_2008 2 lowered 7 wait 2
 seq_forms_2008 3 lowered 7 wait 2
 seq_forms_2008 4 lowered 3
-total tops 438 complete 96 lowered 5408 unknown 2406 postponed 36 foreign 1 attribute 69 type 24 wait 404 loop 3 delay 22 clock 8 stored_off 7 activity 620
+total tops 438 complete 96 lowered 5465 unknown 2406 postponed 36 foreign 1 attribute 69 type 24 wait 404 loop 3 delay 22 clock 8 stored_off 7 activity 563

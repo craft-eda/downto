@@ -384,6 +384,7 @@ DS-2	instances_share_the_units_of_a_tree
 DS-5	lit::design
 DS-6	lit::design
 DS-7	lit::design
+DS-7	random_maps_associate_every_scalar_once
 DS-5	corpus_tops_have_designs
 DS-6	corpus_tops_have_designs
 DS-7	corpus_tops_have_designs

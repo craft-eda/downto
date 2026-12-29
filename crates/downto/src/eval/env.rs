@@ -851,6 +851,10 @@ impl<'a> Ev<'a> {
         self.db
     }
 
+    pub(crate) fn project(&self) -> Project {
+        self.project
+    }
+
     pub(crate) fn arena(&self) -> Arena {
         self.cx.arena
     }
