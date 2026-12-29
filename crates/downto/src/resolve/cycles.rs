@@ -639,7 +639,7 @@ fn subtype_roots(si: &SubtypeIndication, out: &mut Vec<ExprId>) {
 }
 
 /// The expressions a declaration writes, as the roots of its names.
-fn decl_roots(d: &DeclData, out: &mut Vec<ExprId>) {
+pub(crate) fn decl_roots(d: &DeclData, out: &mut Vec<ExprId>) {
     match d {
         DeclData::None | DeclData::ConfigurationSpec { .. } => {}
         DeclData::Object { subtype, init } => {

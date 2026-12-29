@@ -34,10 +34,15 @@ impl Shape {
     /// Whether `k`, seen through no instance, is a declaration of the
     /// uninstantiated package or subprogram or of the package body.
     pub(crate) fn inside(&self, k: &DeclKey) -> bool {
-        k.instance.is_none()
-            && ((k.arena == self.spec && k.region.starts_with(&self.prefix))
-                || (k.arena == self.body.unwrap_or(self.spec)
-                    && self.below.as_ref().is_some_and(|p| k.region.starts_with(p))))
+        k.instance.is_none() && self.holds(k.arena, &k.region)
+    }
+
+    /// Whether the region with the path `region` in `arena` is that of these
+    /// declarations, or in it.
+    pub(crate) fn holds(&self, arena: Arena, region: &[RegionSeg]) -> bool {
+        (arena == self.spec && region.starts_with(&self.prefix))
+            || (arena == self.body.unwrap_or(self.spec)
+                && self.below.as_ref().is_some_and(|p| region.starts_with(p)))
     }
 }
 

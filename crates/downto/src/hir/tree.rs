@@ -620,6 +620,7 @@ pub enum DeclKind {
     InterfaceType,
     InterfaceSubprogram {
         function: bool,
+        impure: bool,
         default: SubprogramDefault,
     },
     InterfacePackage {

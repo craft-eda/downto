@@ -1166,6 +1166,73 @@ end architecture;
     }
 }
 
+/// An edit of a subprogram changes the set of the processes that call it,
+/// directly or through others (LRM 4.3, 11.3), and what no process calls
+/// changes none. A subprogram that reads the same signals after the edit
+/// gives no process a new shape.
+#[test]
+fn an_edit_of_a_subprogram_updates_the_sensitivity_of_the_processes_that_call_it() {
+    let source = |f: &str, h: &str| {
+        format!(
+            "entity top is
+end entity;
+architecture a of top is
+  signal p, q, r, s : bit;
+  impure function h return bit is
+  begin
+    return {h};
+  end function;
+  impure function f return bit is
+  begin
+    return {f};
+  end function;
+  impure function g return bit is
+  begin
+    return p xor f;
+  end function;
+begin
+  one : process (all) is
+  begin
+    assert g = '1';
+  end process;
+  two : process (all) is
+  begin
+    assert s = '1';
+  end process;
+end architecture;
+"
+        )
+    };
+    let req = ElabRequest::new("work", "top");
+    let mut s = session(&[("top.vhd", "work", &source("q", "q"))]);
+    let first = downto::dump::elab(&s.elab(&req).expect("root"));
+    assert!(first.contains("sensitivity all: p, q\n"), "{first}");
+    s.take_executions();
+    for (f, h, line, shapes) in [
+        ("r", "q", "sensitivity all: p, r\n", 1),
+        ("r", "s", "sensitivity all: p, r\n", 0),
+        ("not r", "s", "sensitivity all: p, r\n", 0),
+        ("not r and h", "s", "sensitivity all: p, r, s\n", 1),
+        ("not r and h", "q", "sensitivity all: p, r, q\n", 1),
+    ] {
+        let text = source(f, h);
+        s.set_file(SourceId(0), "top.vhd", "work", text.clone());
+        let edited = downto::dump::elab(&s.elab(&req).expect("root"));
+        assert!(edited.contains(line), "no {line:?} in\n{edited}");
+        let runs = s.take_executions();
+        assert_eq!(
+            runs.get("process_shape").copied().unwrap_or(0),
+            shapes,
+            "{f} {h} {runs:?}"
+        );
+        let fresh = session(&[("top.vhd", "work", &text)]);
+        assert_eq!(
+            edited,
+            downto::dump::elab(&fresh.elab(&req).expect("root"))
+        );
+    }
+}
+
 /// A root whose environment holds a generic, with `n` processes that each
 /// drive one element of a signal through an object alias.
 fn aliased_processes(n: usize) -> String {

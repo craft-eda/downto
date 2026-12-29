@@ -37,7 +37,7 @@ Decision:
 - An attribute name whose prefix typing left at one of its limits is deferred for that limit, so the warning DT0418 names it.
 - An attribute name whose prefix no interpretation fits is illegal, and the prefix is typed for its report: `k'delayed'event` with a constant `k` is one DT0330, at `k'delayed`. The prefix of an attribute of 16.2.4 denotes a signal, which only `'DELAYED`, `'STABLE`, `'QUIET` and `'TRANSACTION` of a signal do among the attributes, so `s'event'delayed` and `s'last_value'stable` are DT0330.
 - What the rule of the disputed family (0016) finds of an expression is kept with it, so a name with several interpretations that go through all its links is typed in linear work.
-- The names of a set are in the order in which they begin in the text, in `all` as in the sets of concurrent statements. In `all`, those of the subprograms the process declares follow those of its statements.
+- The names of a set are in the order in which they begin in the text, in `all` as in the sets of concurrent statements. In `all`, those of the subprograms the process calls follow those of its statements.
 - The interpretation of the prefix of `.all` and of a record element is chosen as that of a call: the one legal interpretation among those that fit (LRM 9.3.6, 12.5). Several are DT0305 at the name or call at the root of the prefix that has them.
 
 Consequences:
