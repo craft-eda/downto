@@ -9,8 +9,8 @@
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
--- CHECK: expr 53 : type 16 = v(3 downto 2) as type 16
--- CHECK-NEXT: expr 62 : type 16 = v(1 downto 0)
+-- CHECK: expr 53 : type 18 = v(3 downto 2) as type 18
+-- CHECK-NEXT: expr 62 : type 18 = v(1 downto 0)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 0
 -- CHECK-NEXT: item 0: assign n : type 5, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: select (v(3) = '1'): 3, (v(2) = '1'): 2, (v(1) = '1'): 1, (v(0) = '1'): 0, else -1
@@ -28,7 +28,7 @@
 -- CHECK-NEXT: data: ieee.std_logic_1164."and"[ieee.std_logic_1164.std_ulogic_vector, ieee.std_logic_1164.std_ulogic_vector return ieee.std_logic_1164.std_ulogic_vector](v, (select (0 = i): (3 => '0', 2 => '0', 1 => '0', 0 => '0'), (1 = i): (3 => '0', 2 => '0', 1 => '0', 0 => '1'), (2 = i): (3 => '0', 2 => '0', 1 => '1', 0 => '1'), (3 = i): (3 => '0', 2 => '1', 1 => '1', 0 => '1'), else (3 => '1', 2 => '1', 1 => '1', 0 => '1'))) as type 3
 -- CHECK-NEXT: process recursive in block 0 at t.vhd:{{[0-9.]+}}: items 5
 -- CHECK-NEXT: item 5: assign y(3) : type 2, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
--- CHECK-NEXT: data: select (((ieee.numeric_std.to_integer[ieee.numeric_std.unresolved_unsigned return std.standard.integer](expr 53(1 downto 1) as type 19 as type 20) + ieee.numeric_std.to_integer[ieee.numeric_std.unresolved_unsigned return std.standard.integer](expr 53(0 downto 0) as type 20)) + (ieee.numeric_std.to_integer[ieee.numeric_std.unresolved_unsigned return std.standard.integer](expr 62(1 downto 1) as type 19 as type 20) + ieee.numeric_std.to_integer[ieee.numeric_std.unresolved_unsigned return std.standard.integer](expr 62(0 downto 0) as type 20))) = 2): '1', else '0'
+-- CHECK-NEXT: data: select (((ieee.numeric_std.to_integer[ieee.numeric_std.unresolved_unsigned return std.standard.integer](expr 53(1 downto 1) as type 21 as type 22) + ieee.numeric_std.to_integer[ieee.numeric_std.unresolved_unsigned return std.standard.integer](expr 53(0 downto 0) as type 22)) + (ieee.numeric_std.to_integer[ieee.numeric_std.unresolved_unsigned return std.standard.integer](expr 62(1 downto 1) as type 21 as type 22) + ieee.numeric_std.to_integer[ieee.numeric_std.unresolved_unsigned return std.standard.integer](expr 62(0 downto 0) as type 22))) = 2): '1', else '0'
 -- CHECK-NEXT: process edge in block 0 at t.vhd:{{[0-9.]+}}: items 6
 -- CHECK-NEXT: item 6: register y(4) : type 2, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: rising c from '0' to '1': a
@@ -136,7 +136,12 @@ begin
   masked : process (all) begin z <= v and mask(i); end process;
   recursive : process (all) begin if count(v) = 2 then y(3) <= '1'; else y(3) <= '0'; end if; end process;
   edge : process (c) begin if rises(c) then y(4) <= a; end if; end process;
-  sized : process (all) begin y(7) <= v(log2(v'length)); end process;
+  sized : process (all)
+    variable k : positive;
+  begin
+    k := v'length;
+    y(7) <= v(log2(k));
+  end process;
   own : process (all)
     variable x : std_logic;
     impure function both return std_logic is
