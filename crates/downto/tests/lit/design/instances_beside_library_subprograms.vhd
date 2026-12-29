@@ -1,4 +1,4 @@
--- RUN: downto design --top work.top t.vhd 2>&1 | FileCheck %s
+-- RUN: not downto design --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: type 0: integer = std.standard.integer range -2147483648 to 2147483647
 -- CHECK-NEXT: type 1: std.standard.integer range -2147483648 to 2147483647
@@ -23,6 +23,8 @@
 -- CHECK-NEXT: parameter n : constant in type 0 at
 -- CHECK-NEXT: constant y of work.pj(body).outer[std.standard.integer return std.standard.integer].l1 : type 0 = 7 at
 -- CHECK-NEXT: return value subprogram 2(n) : type 0
+-- CHECK: error[DT0420]: function lf of package instance work.pi reads the signal gs,
+-- CHECK: error[DT0420]: function lf of package instance work.pj reads the signal gs,
 
 -- FILE: t.vhd
 package gp is

@@ -94,6 +94,9 @@ pub const LOOP_PARAMETER_CHOICES: &str = "DT0918";
 /// A file type whose type mark denotes a subtype that gives the ranges its
 /// base type leaves open.
 pub const FILE_OF_CONSTRAINED: &str = "DT0919";
+/// A process with the sensitivity list `all` in an architecture that is a
+/// parent of a subprogram which its entity declares and which reads a signal.
+pub const ENTITY_READER: &str = "DT0920";
 
 /// The table, one row per deviation, in code order.
 pub const TABLE: &[Deviation] = &[
@@ -215,6 +218,12 @@ pub const TABLE: &[Deviation] = &[
         code: FILE_OF_CONSTRAINED,
         name: "file-of-constrained-subtype",
         clause: "5.5.1",
+        default: None,
+    },
+    Deviation {
+        code: ENTITY_READER,
+        name: "signal-reader-of-the-entity",
+        clause: "11.3, 13.1",
         default: None,
     },
 ];

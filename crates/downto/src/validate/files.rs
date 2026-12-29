@@ -73,6 +73,7 @@ fn eval_diagnostics(db: &dyn Db, project: Project, unit: UnitSource) -> Vec<Diag
         issues.extend(eval::statement_issues(db, project, arena).iter().cloned());
         issues.extend(eval::alias_issues(db, project, arena).iter().cloned());
         issues.extend(obligations(db, project, arena, &values, &mut metrics));
+        issues.extend(super::parents::issues(db, project, arena));
         if issues.is_empty() {
             continue;
         }
@@ -105,14 +106,7 @@ fn eval_diagnostics(db: &dyn Db, project: Project, unit: UnitSource) -> Vec<Diag
                             source: source.id(db),
                             range: s..e,
                         },
-                        if issue.severity == eval::Severity::Warning
-                            || crate::base::strict::row(issue.code).is_some()
-                        {
-                            "reported here"
-                        } else {
-                            "evaluation stopped here"
-                        }
-                        .to_owned(),
+                        super::related_note(issue.severity, issue.code).to_owned(),
                     ));
                 }
             }
