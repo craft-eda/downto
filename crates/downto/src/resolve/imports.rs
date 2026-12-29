@@ -312,15 +312,24 @@ pub(crate) fn uninstantiated_package(db: &dyn Db, c: &Container) -> bool {
 /// generic list and no generic map (LRM 4.2.1).
 pub(crate) fn is_uninstantiated_subprogram(db: &dyn Db, k: &super::DeclKey) -> bool {
     let k = k.uninstantiated();
+    // Asked for each candidate of a call, most of which are not generic.
+    let Some(DeclKind::Subprogram {
+        generic: true,
+        form,
+        ..
+    }) = super::decl_kind_query(db, k.arena.unit().file, k.clone())
+    else {
+        return false;
+    };
+    if form == SubprogramForm::Instance {
+        return false;
+    }
     let Some(d) = table(db, k.arena).find(&k) else {
         return false;
     };
     let it = items(db, k.arena);
     let tree = it.tree();
-    let decl = tree.decl(d);
-    matches!(decl.kind, DeclKind::Subprogram { generic: true, form, .. }
-            if form != SubprogramForm::Instance)
-        && !decl.region.is_some_and(|r| tree.has_generic_map(r))
+    !(tree.decl(d).region).is_some_and(|r| tree.has_generic_map(r))
 }
 
 /// Whether a package unit has a generic list. Kept per unit: an expanded
