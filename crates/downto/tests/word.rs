@@ -17,7 +17,7 @@ use downto::design::{
     TypeKind, UnaryOp, Value,
 };
 use downto::dump;
-use downto::word::{Driven, ExprKind, ItemKind, Outcome, Reason, Refused, Step, WordUnit};
+use downto::word::{Driven, ExprKind, ItemKind, Off, Outcome, Reason, Refused, Step, WordUnit};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -27,6 +27,8 @@ mod common;
 mod processes;
 #[path = "word/registers.rs"]
 mod registers;
+#[path = "word/guards.rs"]
+mod guards;
 
 use common::mutate::Rng;
 use common::pool;
@@ -156,7 +158,10 @@ pub fn check_report(report: &WordReport) -> Counts<'static> {
                         }
                     }
                     ItemKind::Latch { data, .. } => values.push(*data),
-                    k => panic!("an item that this version has not: {k:?}"),
+                    ItemKind::Tristate { data, off, .. } => {
+                        assert_eq!(*off, Off::Null, "an off value that this version has not");
+                        values.push(*data);
+                    }
                 }
                 // What is stored is read in the values that are stored alone,
                 // and a variable reads itself by it.
@@ -165,6 +170,7 @@ pub fn check_report(report: &WordReport) -> Counts<'static> {
                         asynchronous.iter().map(|a| a.condition).collect()
                     }
                     ItemKind::Latch { enable, .. } => vec![*enable],
+                    ItemKind::Tristate { enable, data, .. } => vec![*enable, *data],
                     _ => values.clone(),
                 };
                 if let (Driven::State(s), false) = (item.target.of, matches!(item.kind, ItemKind::Assign { .. })) {
@@ -1498,7 +1504,7 @@ enum Gives {
 const SHAPES: &[(&str, Gives)] = {
     use Gives::{Items, Refused};
     use Reason::{
-        Activity, Attribute, Clock, Delay, Force, Loop, Postponed, Sensitivity, StateMix, StoredOff, Type,
+        Activity, Attribute, Clock, Delay, Disconnection, Force, Loop, Postponed, Sensitivity, StateMix, StoredOff, Type,
         Unknown, Unsettled, Wait,
     };
     &[
@@ -1621,7 +1627,23 @@ const SHAPES: &[(&str, Gives)] = {
         ("process (all) variable x : real; begin x := r; y <= a when x > 0.5 else c; end process;",
             Refused(Type)),
         ("process (all) begin y <= force a; end process;", Refused(Force)),
-        ("y <= guarded a;", Refused(Unknown)),
+        ("y <= guarded a;", Items(1)),
+        ("y <= guarded a when v(0) = '1' else v(1);", Items(1)),
+        ("y <= a when guard else v(0);", Items(1)),
+        ("gb <= guarded a;", Items(1)),
+        ("gb <= guarded a after 1 ns;", Refused(Delay)),
+        ("gb <= guarded a when v(0) = '1';", Refused(StoredOff)),
+        ("gr <= guarded a;", Items(1)),
+        ("gr <= guarded a after 1 ns;", Refused(Delay)),
+        ("gd <= guarded a;", Refused(Disconnection)),
+        ("process (all) begin if guard then gb <= a; else gb <= null; end if; end process;", Items(1)),
+        ("process (all) begin if rising_edge(c) then gb <= a; else gb <= null; end if; end process;",
+            Refused(StoredOff)),
+        ("process (all) begin if rising_edge(c) then gb <= a; gb <= null; end if; end process;",
+            Refused(StoredOff)),
+        ("process (all) begin if rising_edge(c) then gr <= a; elsif v(0) then gr <= null; end if; end process;",
+            Items(1)),
+        ("process (all) begin gr <= null; end process;", Items(1)),
         ("y <= f(a);", Items(1)),
         ("y <= a'last_value;", Refused(Attribute)),
         ("y <= a, c after 1 ns;", Refused(Delay)),
@@ -1652,7 +1674,8 @@ const LOCALS: &str = "signal y, watched : std_logic; signal z : std_logic_vector
      signal o : pair; signal m : pairs(0 to n); signal r : real; \
      type reals is array (natural range <>) of real; signal rs : reals(0 to n); \
      type integers is array (natural range <>) of integer; signal ks : integers(0 to n); \
-     signal k : integer;";
+     signal k : integer; signal gb : std_logic bus; signal gr : std_logic register; \
+     signal gd : std_logic bus; disconnect gd : std_logic after 1 ns;";
 
 /// Random concurrent statements in blocks and generate statements, at most
 /// `depth` in each other.

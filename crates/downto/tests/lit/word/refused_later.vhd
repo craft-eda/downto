@@ -1,6 +1,6 @@
--- What a later version of the stage lowers is refused with `unknown`: guards, an
--- index of the target of a concurrent assignment that is not static, and a driver
--- that is 'Z' in part. A concurrent call, a call of a function with a body and a
+-- What a later version of the stage lowers is refused with `unknown`: an index of the
+-- target of a concurrent assignment that is not static, and a driver that is 'Z' in
+-- part. A guarded assignment, a concurrent call, a call of a function with a body and a
 -- selected assignment that can keep the value of its target are lowered. An edge or an
 -- attribute that no version lowers in its place, and a signal that a process does
 -- not wait for, have the reason of that (WS-6 to WS-10, WS-12).
@@ -46,10 +46,14 @@
 -- CHECK-NEXT: without item: s(9)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a driver that is 'Z' in part is not lowered by this version of the stage
 -- CHECK-NEXT: without item: u(2 to 3)
--- CHECK-NEXT: process in block 1 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a read of the implicit signal GUARD is not lowered by this version of the stage
--- CHECK-NEXT: without item: s(10)
--- CHECK-NEXT: process in block 1 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a read of the implicit signal GUARD is not lowered by this version of the stage
--- CHECK-NEXT: without item: s(11)
+-- CHECK-NEXT: process in block 1 at t.vhd:{{[0-9.]+}}: items 5
+-- CHECK-NEXT: item 5: latch s(10) : type 3, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: enable: (c = '1')
+-- CHECK-NEXT: data: a
+-- CHECK-NEXT: initial: 0, default
+-- CHECK-NEXT: process in block 1 at t.vhd:{{[0-9.]+}}: items 6
+-- CHECK-NEXT: item 6: assign s(11) : type 3, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: select (c = '1'): '1', else '0'
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0713]: the drivers of s(0) and other signals have no items: the process does not wait for b (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0712]: the driver of s(5) has no item: s(5) is assigned without an edge on every path, and another value with one (in work.top(rtl))
@@ -58,8 +62,6 @@
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of t has no item: a target with an index that is not static is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(9) has no item: a driver that is 'Z' in part is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of u(2 to 3) has no item: a driver that is 'Z' in part is not lowered by this version of the stage (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(10) has no item: a read of the implicit signal GUARD is not lowered by this version of the stage (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(11) has no item: a read of the implicit signal GUARD is not lowered by this version of the stage (in work.top(rtl))
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

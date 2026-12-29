@@ -4,17 +4,17 @@
 //! of a run are the places that lead to them, a number for each step, so that
 //! two of them compare as the elements do.
 use super::parts::Part;
-use super::{Lower, Why};
-use crate::base::FastMap;
+use super::{Assigns, Lower, Why};
+use crate::base::{FastMap, FastSet};
 use crate::design::{
-    self, Binding, Connection, ExprId, Mode, ObjectKind, ProcessId, ProcessOrigin, RegionKind,
-    Resolution, Segment,
+    self, Binding, Callee, Connection, ExprId, Mode, ObjectId, ObjectKind, ProcessId,
+    ProcessOrigin, RegionKind, Resolution, Segment, Selector, SignalKind, StmtKind,
 };
 use crate::word::expr::operands;
 use crate::word::model::Driven;
 use crate::word::names::name;
 
-/// A process, or none for a port that is a source.
+/// A process, or none for a port that is a source and for a force or release.
 type Owner = Option<ProcessId>;
 
 /// A part of a signal that has a source.
@@ -34,8 +34,8 @@ struct Entry {
 pub(super) struct Owners {
     /// By signal, in the order in which they start.
     list: FastMap<Driven, Vec<Entry>>,
-    /// The first two processes that can drive a signal without a name here.
-    blind: Vec<ProcessId>,
+    /// The first two that can drive a signal without a name here.
+    blind: Vec<Owner>,
 }
 
 impl Owners {
@@ -48,6 +48,12 @@ impl Owners {
                 last: 0,
                 other: None,
             });
+        }
+    }
+
+    fn add_blind(&mut self, owner: Owner) {
+        if self.blind.len() < 2 && !self.blind.contains(&owner) {
+            self.blind.push(owner);
         }
     }
 
@@ -73,7 +79,7 @@ impl Owners {
 
     /// Whether the process `id` alone is a source of the part.
     fn is_only(&self, id: ProcessId, of: Driven, part: &Part) -> bool {
-        if self.blind.iter().any(|p| *p != id) {
+        if self.blind.iter().any(|p| *p != Some(id)) {
             return false;
         }
         let (Some(list), Some((start, end))) = (self.list.get(&of), part.ends()) else {
@@ -116,28 +122,74 @@ impl Lower<'_> {
             && (self.owners.get_or_init(|| self.find_owners())).is_only(id, of, part)
     }
 
+    /// Whether the signal keeps its value while the driver of the process `id`
+    /// for the part is off: it is of kind `register` and has no other source
+    /// (LRM 14.7.3.2).
+    pub(super) fn keeps_when_off(&self, id: ProcessId, of: Driven, part: &Part) -> bool {
+        let unit = self.unit;
+        let Driven::Object(o) = of else { return false };
+        let ObjectKind::Signal {
+            resolution,
+            guarded: Some(SignalKind::Register),
+        } = &unit.objects[o.index()].kind
+        else {
+            return false;
+        };
+        // A composite that is resolved as a whole has the sources of all its
+        // elements.
+        let mut way = part.clone();
+        let (mut r, mut depth) = (resolution, 0);
+        while let Some(s) = part.part.get(depth) {
+            r = match (r, s) {
+                (Resolution::Elements(r), Selector::Index(_)) => r,
+                (Resolution::Fields(list), Selector::Field(f)) => match list.get(*f as usize) {
+                    Some(r) => r,
+                    None => return false,
+                },
+                (Resolution::Function(_), _) => {
+                    way.leave(depth);
+                    break;
+                }
+                // The elements of a slice are resolved apart.
+                (Resolution::Elements(_), Selector::Slice(_)) => break,
+                _ => return false,
+            };
+            depth += 1;
+        }
+        !self.external
+            && unit.unknowns.is_empty()
+            && (self.owners.get_or_init(|| self.find_owners())).is_only(id, of, &way)
+    }
+
     fn find_owners(&self) -> Owners {
         let unit = self.unit;
         let mut out = Owners::default();
         for (i, process) in unit.processes.iter().enumerate() {
             let id = ProcessId(i as u32);
             let mut lost = Vec::new();
-            for (target, _) in self.targets(id, &[], &mut lost) {
+            for (target, assigns) in self.targets(id, &[], &mut lost) {
                 let mut todo = vec![target];
                 while let Some(e) = todo.pop() {
                     if let design::ExprKind::Aggregate(list) = &unit.exprs[e.index()].kind {
                         todo.extend(list.iter().map(|a| a.value));
                     } else if let Some(n) = name(unit, &self.types, e) {
                         out.add(n.of, &Part::of(&n), Some(id));
+                    } else if assigns != Assigns::Variable {
+                        out.add_blind(Some(id));
                     }
                 }
             }
-            let is_lost = lost.iter().any(|l| !matches!(l.1, Why::Force));
+            // The target of a force has a name, which `forced` looks at.
+            let is_lost = lost.iter().any(|l| match l.1 {
+                Why::Force => false,
+                Why::Unknown(_) | Why::Form(_) => true,
+            });
             let hides = || process.origin == ProcessOrigin::Process && self.is_hidden(id);
             if out.blind.len() < 2 && (is_lost || hides()) {
-                out.blind.push(id);
+                out.add_blind(Some(id));
             }
         }
+        self.forced(&mut out);
         for r in &unit.regions {
             if let RegionKind::Block {
                 ports, connections, ..
@@ -165,6 +217,55 @@ impl Lower<'_> {
         }
         out.sort();
         out
+    }
+
+    /// Add the signals that a statement of the unit forces or releases. That can
+    /// be in a subprogram outside of the processes too, which no signal has to be
+    /// a parameter of, and on a parameter of mode `in` (LRM 10.5.2.1, 10.5.2.2).
+    fn forced(&self, out: &mut Owners) {
+        let unit = self.unit;
+        let mut todo = Vec::new();
+        for s in &unit.stmts {
+            if let StmtKind::Force { target, .. } | StmtKind::Release { target, .. } = &s.kind {
+                todo.push(*target);
+            }
+        }
+        if todo.is_empty() {
+            return;
+        }
+        let of_stmts = unit.stmts.iter().filter_map(|s| match &s.kind {
+            StmtKind::Call(c) => Some(c),
+            _ => None,
+        });
+        let of_exprs = unit.exprs.iter().filter_map(|e| match &e.kind {
+            design::ExprKind::Call(c) => Some(c),
+            _ => None,
+        });
+        // What the calls give to each parameter.
+        let mut given: FastMap<ObjectId, Vec<ExprId>> = FastMap::default();
+        for c in of_stmts.chain(of_exprs) {
+            if let Callee::Subprogram(s) = c.callee {
+                let parameters = &unit.subprograms[s.index()].parameters;
+                for (p, x) in parameters.iter().zip(&c.arguments) {
+                    given.entry(p.object).or_default().extend(*x);
+                }
+            }
+        }
+        let mut seen: FastSet<ObjectId> = FastSet::default();
+        while let Some(e) = todo.pop() {
+            let Some(n) = name(unit, &self.types, e) else {
+                out.add_blind(None);
+                continue;
+            };
+            match n.of {
+                Driven::Object(o) if self.is_signal_parameter(o) => {
+                    if seen.insert(o) {
+                        todo.extend(given.get(&o).into_iter().flatten());
+                    }
+                }
+                of => out.add(of, &Part::of(&n), None),
+            }
+        }
     }
 
     /// Add the signals that the port of a connection can be a source of.

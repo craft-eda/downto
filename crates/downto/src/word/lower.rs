@@ -16,6 +16,7 @@ mod parts;
 mod process;
 mod register;
 mod stored;
+mod switched;
 
 use super::activity::{Observed, Reader, is_edge};
 use super::expr::{operands, renamed};
@@ -250,8 +251,8 @@ pub(super) struct Lower<'a> {
     loops: bool,
     /// The mode of each port.
     modes: FastMap<ObjectId, Mode>,
-    /// The implicit signals GUARD.
-    guards: FastSet<ObjectId>,
+    /// The implicit signals GUARD with their conditions.
+    guards: FastMap<ObjectId, ExprId>,
     /// The constants looked at for `'Z'`.
     off: FastMap<Driven, Off>,
     calls: calls::Calls,
@@ -326,12 +327,12 @@ pub(super) fn unit(
     let of = &design.units[number];
     let unit = &*of.unit;
     let mut modes = FastMap::default();
-    let mut guards = FastSet::default();
+    let mut guards = FastMap::default();
     modes.extend(unit.ports.iter().map(|p| (p.object, p.mode)));
     for r in &unit.regions {
         if let RegionKind::Block { guard, ports, .. } = &r.kind {
             modes.extend(ports.iter().map(|p| (p.object, p.mode)));
-            guards.extend(guard.map(|g| g.signal));
+            guards.extend(guard.map(|g| (g.signal, g.condition)));
         }
     }
     let mut lower = Lower {
@@ -350,7 +351,7 @@ pub(super) fn unit(
         classes: classes(&unit.types),
         numeric: numeric(&unit.types),
         logic: logic(unit),
-        edges: edges::with_edges(unit),
+        edges: edges::with_edges(unit, &guards),
         loops: (unit.stmts.iter()).any(|s| matches!(s.kind, StmtKind::Loop { .. })),
         modes,
         guards,
@@ -385,6 +386,10 @@ fn logic(unit: &Unit) -> Option<DeclarationId> {
     })?;
     Some(DeclarationId(at as u32))
 }
+
+/// What stands for the value of a driver that is off while a process is
+/// executed. No item has it, and nothing of the design has this number.
+const OFF: design::ExprKind = design::ExprKind::Unknown(UnknownId(u32::MAX));
 
 /// The position number of `'Z'` in it.
 const HIGH_IMPEDANCE: i64 = 4;
@@ -560,15 +565,20 @@ impl<'a> Lower<'a> {
     }
 
     /// Whether one of the branches `bodies` of a concurrent assignment assigns
-    /// nothing and another one does. A guarded assignment is none of these.
+    /// nothing and another one does, or whether it is a guarded assignment with
+    /// a branch that turns the driver off or has branches of its own.
     fn leaves_out<'s>(&self, bodies: impl Iterator<Item = &'s Vec<StmtId>>) -> bool {
         let (mut some, mut none) = (false, false);
         for b in bodies {
             match b.as_slice() {
                 [] => none = true,
                 [s] => match &self.unit.stmts[s.index()].kind {
-                    StmtKind::SignalAssign { waveform, .. } if waveform.is_empty() => none = true,
-                    StmtKind::SignalAssign { .. } => some = true,
+                    StmtKind::SignalAssign { waveform, .. } => match waveform.first() {
+                        None => none = true,
+                        Some(e) if e.value.is_none() => return true,
+                        Some(_) => some = true,
+                    },
+                    StmtKind::If { .. } | StmtKind::Case { .. } => return true,
                     _ => return false,
                 },
                 _ => return false,
@@ -971,6 +981,24 @@ impl<'a> Lower<'a> {
 
     /// What the assignment `s` does; none where it assigns no value.
     fn leaf(&self, s: &design::Stmt, faults: &mut Faults<'_>) -> Option<Leaf> {
+        let (value, delay) = self.waveform(s, faults)?;
+        // Of the statements that turn a driver off, only one of a postponed
+        // assignment is not executed.
+        let value = value?;
+        Some(Leaf {
+            span: s.span,
+            value,
+            delay,
+        })
+    }
+
+    /// The value of the first element of the waveform of `s`, none for a null
+    /// one, and its delay, none with a fault.
+    fn waveform(
+        &self,
+        s: &design::Stmt,
+        faults: &mut Faults<'_>,
+    ) -> Option<(Option<ExprId>, Option<Option<Delay>>)> {
         let (mechanism, waveform) = match &s.kind {
             StmtKind::SignalAssign {
                 delay, waveform, ..
@@ -979,12 +1007,9 @@ impl<'a> Lower<'a> {
                 faults.unknown(*u, s.span);
                 return None;
             }
-            // The statement of a guarded assignment is in an if statement on
-            // the signal GUARD.
-            _ => {
-                later(faults, s.span, "a guarded assignment");
-                return None;
-            }
+            // The statement of a guarded assignment that is postponed is in an if
+            // statement on the signal GUARD.
+            _ => return None,
         };
         let place = |e: ExprId| self.unit.exprs[e.index()].span;
         let [element, more @ ..] = waveform.as_slice() else {
@@ -1031,10 +1056,6 @@ impl<'a> Lower<'a> {
             }
             design::Delay::Transport => Some(None),
         };
-        let Some(value) = element.value else {
-            later(faults, s.span, "a null waveform element");
-            return None;
-        };
         let delay = after.zip(reject).and_then(|(after, reject)| {
             let after = after.unwrap_or(0);
             let reject = reject.unwrap_or(after);
@@ -1050,11 +1071,7 @@ impl<'a> Lower<'a> {
             };
             Some((after > 0).then_some(Delay { after, mechanism }))
         });
-        Some(Leaf {
-            span: s.span,
-            value,
-            delay,
-        })
+        Some((element.value, delay))
     }
 
     /// The signals that the target `e` consists of (LRM 10.5.2.1), in the
@@ -1182,11 +1199,28 @@ impl<'a> Lower<'a> {
         let mut next = Some((e, true));
         let mut todo = Vec::new();
         let mut below = Vec::new();
-        while let Some((e, outermost)) = next.take().or_else(|| todo.pop()) {
+        // The signals GUARD that are read, and how many of their conditions have
+        // been begun. What these read is for GUARD to wait for.
+        let (mut guards, mut begun): (Vec<ObjectId>, usize) = (Vec::new(), 0);
+        loop {
+            let Some((e, outermost)) = next.take().or_else(|| todo.pop()) else {
+                let Some(g) = guards.get(begun) else { break };
+                begun += 1;
+                reads = None;
+                next = Some((self.guards[g], true));
+                continue;
+            };
             let x = &self.unit.exprs[e.index()];
             self.check_type(x, faults);
             if outermost && let Some(n) = self.name(e) {
                 self.check_object(n.of, x.span, faults);
+                if !self.guards.is_empty()
+                    && let Driven::Object(o) = n.of
+                    && self.guards.contains_key(&o)
+                    && !guards.contains(&o)
+                {
+                    guards.push(o);
+                }
                 todo.extend(n.dynamic.iter().map(|d| (*d, true)));
                 if let Some(End::Unknown(u)) = n.end {
                     faults.unknown(u, x.span);
@@ -1229,6 +1263,13 @@ impl<'a> Lower<'a> {
                 }
                 design::ExprKind::Call(c) => {
                     self.check_call(c, x.span, edges, faults);
+                    if begun > 0 && matches!(c.callee, Callee::Subprogram(_)) {
+                        later(
+                            faults,
+                            x.span,
+                            "a call of a subprogram in a guard condition",
+                        );
+                    }
                     // The arguments of a call that is executed are looked at
                     // there.
                     if let Callee::Subprogram(_) = c.callee
@@ -1402,9 +1443,6 @@ impl<'a> Lower<'a> {
     fn check_object(&self, of: Driven, span: SpanId, faults: &mut Faults<'_>) {
         let (kind, init) = match of {
             Driven::Object(o) => {
-                if self.guards.contains(&o) {
-                    later(faults, span, "a read of the implicit signal GUARD");
-                }
                 let o = &self.unit.objects[o.index()];
                 (&o.kind, &o.init)
             }
@@ -1438,6 +1476,23 @@ impl<'a> Lower<'a> {
             ObjectKind::LoopParameter => {}
             ObjectKind::Bound => later(faults, span, "an object of a process or subprogram"),
         }
+    }
+
+    /// The condition of the implicit signal GUARD that `e` names.
+    #[inline]
+    fn guard(&self, e: ExprId) -> Option<ExprId> {
+        if self.guards.is_empty() {
+            return None;
+        }
+        match &self.unit.exprs[e.index()].kind {
+            design::ExprKind::Object(o) => self.guards.get(o).copied(),
+            _ => None,
+        }
+    }
+
+    /// Whether the entry `x` of a process stands for a driver that is off.
+    fn is_off(&self, x: ExprId) -> bool {
+        matches!(&self.out.exprs[x.index()].kind, ExprKind::Design(k) if *k == OFF)
     }
 
     fn is_signal(&self, of: Driven) -> bool {
@@ -1984,6 +2039,17 @@ impl<'a> Lower<'a> {
                 continue;
             }
             let x = &self.unit.exprs[e.index()];
+            if let Some(c) = self.guard(e) {
+                // GUARD has the value of its condition (LRM 14.7.4).
+                match entries.copied.get(&c) {
+                    Some(id) => {
+                        let id = *id;
+                        entries.copied.insert(e, id);
+                    }
+                    None => todo.extend([(e, true), (c, false)]),
+                }
+                continue;
+            }
             if !ready {
                 todo.push((e, true));
                 below.clear();

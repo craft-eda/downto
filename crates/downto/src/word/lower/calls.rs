@@ -1011,6 +1011,7 @@ impl<'a> Lower<'a> {
         let value = value.map(|v| self.fitted(&mut run.entries, v, ty, span));
         let new = New {
             data: value,
+            is_off: false,
             delay: None,
             origin: None,
             span,
