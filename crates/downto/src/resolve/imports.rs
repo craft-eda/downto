@@ -4,7 +4,8 @@ use super::data::{decl_target, instance_target, items, unit_kind};
 use super::scope::{Frame, chain};
 use super::table::{ItemDef, Table, table};
 use super::visible::{
-    Selected, alias_members, container_of, item_def_in, lookup, resolve_path, select, what,
+    Selected, alias_members, container_of, decl_kind, item_def_in, lookup, resolve_path, select,
+    what,
 };
 use super::{Arena, Def, Issue, NameUse, Pos, Res, ScopeId, Site, code};
 use crate::base::{FastMap, FastSet, Name};
@@ -1374,6 +1375,52 @@ pub(crate) fn undenoted(
         ));
     }
     (!v.unknown).then(|| (code::UNDECLARED, format!("{name} is not declared")))
+}
+
+/// What a type mark has to denote.
+pub(super) const TYPE_MARK: &str = "a type or subtype";
+
+/// Whether a declaration of the kind `kind` can be what a type mark denotes.
+/// Typing judges what an alias is of.
+pub(super) fn is_type_mark(kind: Option<&DeclKind>) -> bool {
+    matches!(
+        kind,
+        Some(
+            DeclKind::Type(_)
+                | DeclKind::Subtype
+                | DeclKind::InterfaceType
+                | DeclKind::Alias { .. }
+        )
+    )
+}
+
+/// The code and message for the name `name` of `def` where the place needs
+/// `expected`.
+pub(super) fn wrong_kind(
+    db: &dyn Db,
+    name: &Name,
+    def: &Def,
+    expected: &str,
+) -> (&'static str, String) {
+    let denoted = what(db, def);
+    (
+        code::WRONG_KIND,
+        format!("{name} denotes {denoted}, not {expected}"),
+    )
+}
+
+/// Why the type mark `name`, for which name resolution has `res`, is an error:
+/// the code and message to report. `None` when it denotes nothing, or when a
+/// declaration it denotes can be a type.
+pub(crate) fn no_type_mark(db: &dyn Db, name: &Name, res: &Res) -> Option<(&'static str, String)> {
+    let defs = match res {
+        Res::Def(d) => std::slice::from_ref(d),
+        Res::Overloaded(ds) => ds,
+        _ => return None,
+    };
+    let fits = |d: &Def| is_type_mark(decl_kind(db, d).as_ref());
+    let first = defs.first()?;
+    (!defs.iter().any(fits)).then(|| wrong_kind(db, name, first, TYPE_MARK))
 }
 
 /// The message of a conflict between declarations that use clauses make

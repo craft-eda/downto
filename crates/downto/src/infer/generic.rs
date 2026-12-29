@@ -267,12 +267,12 @@ impl Engine<'_> {
     }
 
     /// Report the type marks of the signature `sig` of the instantiation that
-    /// names `name` which only a subprogram hidden there has as a generic type:
-    /// name resolution, which does not compare profiles, takes these for
-    /// visible (LRM 12.3, 12.4).
+    /// names `name` which only a subprogram hidden there has as a generic type,
+    /// and which denote no type without it: name resolution, which does not
+    /// compare profiles, takes these for visible (LRM 12.3, 12.4).
     pub(super) fn instance_signature(&mut self, name: ExprId, sig: &crate::hir::Signature) {
         for &e in sig.params.iter().chain(&sig.result) {
-            let (Expr::Name(n), Some(Res::Unresolved)) = (self.expr(e).clone(), self.res.get(&e))
+            let (Expr::Name(n), Some(res)) = (self.expr(e).clone(), self.res.get(&e).cloned())
             else {
                 continue;
             };
@@ -281,20 +281,30 @@ impl Engine<'_> {
                 let site = crate::resolve::Site::Expr(self.arena, e);
                 resolved.uses.iter().find(|u| u.site == site)
             };
-            if use_of(e).is_none_or(|u| u.res == Res::Unresolved) {
+            // Name resolution reported a mark for which it had no type.
+            let taken = |u: &crate::resolve::NameUse| {
+                u.res != Res::Unresolved
+                    && u.res != res
+                    && crate::resolve::no_type_mark(self.db, &n, &u.res).is_none()
+            };
+            if !use_of(e).is_some_and(taken) {
                 continue;
             }
-            let Some(at) = use_of(name).and_then(|u| u.at) else {
-                continue;
+            let issue = if res == Res::Unresolved {
+                use_of(name).and_then(|u| u.at).and_then(|at| {
+                    let v = crate::resolve::resolve_name_query(
+                        self.db,
+                        self.project,
+                        at.scope,
+                        at.pos,
+                        n.clone(),
+                    );
+                    crate::resolve::undenoted(self.db, &n, &v)
+                })
+            } else {
+                crate::resolve::no_type_mark(self.db, &n, &res)
             };
-            let v = crate::resolve::resolve_name_query(
-                self.db,
-                self.project,
-                at.scope,
-                at.pos,
-                n.clone(),
-            );
-            if let Some((code, message)) = crate::resolve::undenoted(self.db, &n, &v) {
+            if let Some((code, message)) = issue {
                 self.issue(code, e, message);
             }
         }

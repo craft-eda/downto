@@ -1,6 +1,9 @@
 //! Resolution of every name use of a unit's declarations and of each body.
 use super::data::{Exprs, Held, Items, exprs, items, name_path, stub, unit_kind};
-use super::imports::{region_imports, undenoted, uninstantiated_decl, uninstantiated_unit};
+use super::imports::{
+    TYPE_MARK, is_type_mark, region_imports, undenoted, uninstantiated_decl, uninstantiated_unit,
+    wrong_kind,
+};
 use super::scope::{
     Frame, alternatives_of, chain, configured, extended_unit, label_decl, label_region,
 };
@@ -1078,7 +1081,13 @@ impl<'a> Walker<'a> {
     fn profile(&self, d: DeclId) -> Option<Profile> {
         let tree = self.items.tree();
         let decl = tree.decl(d);
-        let DeclKind::Subprogram { function, form, .. } = decl.kind else {
+        let DeclKind::Subprogram {
+            function,
+            form,
+            generic,
+            ..
+        } = decl.kind
+        else {
             return None;
         };
         let DeclData::Subprogram {
@@ -1119,7 +1128,8 @@ impl<'a> Walker<'a> {
         }
         let result = match result {
             // Its own generic types are visible there.
-            Some(r) => Some(mark(*r, Frame::new(self.arena, decl.region?, Pos::END))?),
+            Some(r) if generic => Some(mark(*r, Frame::new(self.arena, decl.region?, Pos::END))?),
+            Some(r) => Some(mark(*r, self.frame_of(d))?),
             None => None,
         };
         let body = form == crate::hir::SubprogramForm::Body;
@@ -3078,15 +3088,7 @@ impl<'a> Walker<'a> {
     fn fits(&self, def: &Def, want: Want) -> bool {
         let kind = self.kind_of(def);
         match want {
-            Want::Type => matches!(
-                kind,
-                Some(
-                    DeclKind::Type(_)
-                        | DeclKind::Subtype
-                        | DeclKind::InterfaceType
-                        | DeclKind::Alias { .. }
-                )
-            ),
+            Want::Type => is_type_mark(kind.as_ref()),
             Want::Component => self.is_component(def, kind.as_ref()),
             Want::Function => {
                 matches!(def, Def::Implicit(_))
@@ -3180,7 +3182,7 @@ impl<'a> Walker<'a> {
     fn report_kind(&mut self, site: &Site, n: &Name, def: &Def, want: Want, ok: bool) {
         if !ok {
             let expected = match want {
-                Want::Type => "a type or subtype",
+                Want::Type => TYPE_MARK,
                 Want::Component => "a component",
                 Want::Unit | Want::Package => "a design unit",
                 Want::Function => "a resolution function",
@@ -3190,11 +3192,8 @@ impl<'a> Walker<'a> {
                 Want::Callee => "a function, an object or a type",
                 _ => "a loop label",
             };
-            self.issue(
-                code::WRONG_KIND,
-                site.clone(),
-                format!("{n} denotes {}, not {expected}", what(self.db, def)),
-            );
+            let (code, message) = wrong_kind(self.db, n, def, expected);
+            self.issue(code, site.clone(), message);
         }
     }
 
