@@ -588,7 +588,9 @@ impl Printer<'_> {
             DeclKind::InterfaceType => {
                 let _ = write!(out, "type {name}");
             }
-            DeclKind::InterfaceSubprogram { function, default } => {
+            DeclKind::InterfaceSubprogram {
+                function, default, ..
+            } => {
                 let word = if *function { "function" } else { "procedure" };
                 let _ = write!(out, "{word} {name}");
                 if let DeclData::InterfaceSubprogram { result, default: d } = data {

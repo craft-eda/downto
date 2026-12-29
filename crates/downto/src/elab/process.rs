@@ -28,7 +28,7 @@ use crate::hir::{
 use crate::index::{FileAstId, UnitSource};
 use crate::infer::{Classes, Denotes, Fact, ObjClass, Origin, StaticClass, Via, decl_denotes};
 use crate::ir::FastMap;
-use crate::resolve::{Arena, Def, Defer, Res, Site};
+use crate::resolve::{Arena, DeclKey, Def, Defer, Res};
 use crate::ty::Overload;
 use std::sync::Arc;
 
@@ -50,12 +50,21 @@ pub enum Sens {
     None,
     /// An explicit sensitivity list (LRM 11.3).
     List(Vec<Lsp>),
-    /// `all`, with the set the rules of 11.3 construct.
-    All(Vec<Lsp>),
+    /// `all`, with the set the rules of 11.3 construct, and the first place
+    /// where what it has besides is not known.
+    All {
+        names: Vec<Lsp>,
+        unknown: Option<Lsp>,
+    },
     /// The sensitivity clause of the final wait statement of an equivalent
     /// process (11.4 to 11.6); `guard` when it holds the signal GUARD of a
-    /// guarded assignment.
-    Implicit { names: Vec<Lsp>, guard: bool },
+    /// guarded assignment. `unknown` is an actual with the name of a signal
+    /// whose formal is not known, where the clause depends on its mode.
+    Implicit {
+        names: Vec<Lsp>,
+        guard: bool,
+        unknown: Option<Lsp>,
+    },
 }
 
 /// The shape of one process or equivalent process.
@@ -67,6 +76,9 @@ pub struct Shape {
     pub sensitivity: Sens,
     /// The longest static prefixes of the signals the process drives.
     pub drivers: Vec<Lsp>,
+    /// The first actual with the name of a signal whose formal is not known,
+    /// so that the process can drive it too.
+    pub unknown_driver: Option<Lsp>,
     /// The body of a process statement, whose declarative part is
     /// elaborated with the process.
     pub body: Option<BodyId>,
@@ -158,6 +170,7 @@ pub fn process_shape_query(
             postponed: false,
             sensitivity: Sens::None,
             drivers: Vec::new(),
+            unknown_driver: None,
             body: None,
         });
     };
@@ -165,9 +178,7 @@ pub fn process_shape_query(
     let body = hir::body(db, id);
     // The process body and the subprogram bodies declared in it, at any
     // depth: a signal assignment in a procedure declared in the process
-    // affects a driver of the process (LRM 10.5.2.2, 14.7.2), and the
-    // set `all` constructs takes in the subprograms the process is the
-    // parent of (11.3).
+    // affects a driver of the process (LRM 10.5.2.2, 14.7.2).
     let mut bodies = vec![id];
     let mut i = 0;
     while i < bodies.len() && bodies.len() < 4096 {
@@ -193,29 +204,44 @@ pub fn process_shape_query(
         }
     }
     let mut drivers = Vec::new();
-    let mut all = Vec::new();
-    let want_all = matches!(body.sensitivity, Some(Sensitivity::All));
-    for (n, b) in bodies.iter().enumerate() {
+    let mut an = Analyser::new(db, project, Arena::Body(id));
+    let own = body.stmts.iter();
+    own.for_each(|st| an.drivers(&st.kind, &mut drivers));
+    let mut unknown_driver = an.unknown_driver.take();
+    db.note_steps("process shape", body.stmts.len());
+    for b in &bodies[1..] {
         let mut an = Analyser::new(db, project, Arena::Body(*b));
-        // Within a subprogram, the formal signal parameters of it and of
-        // its parents are left out (11.3); its drivers are those of the
-        // actuals the calls associate with them (4.2.2.3).
-        an.skip_parameters = n > 0;
-        let from = all.len();
+        // The drivers of a subprogram are those of the actuals the calls
+        // associate with its formal signal parameters (4.2.2.3).
+        an.skip_parameters = true;
         for st in an.body.clone().stmts.iter() {
             an.drivers(&st.kind, &mut drivers);
-            if want_all {
-                an.all_rule(&st.kind, &mut all);
-            }
         }
-        in_order(&mut all[from..]);
+        unknown_driver = unknown_driver.or(an.unknown_driver.take());
         db.note_steps("process shape", an.body.stmts.len());
     }
     let sensitivity = match &body.sensitivity {
         None => Sens::None,
-        Some(Sensitivity::All) => Sens::All(dedup(all.into_iter().map(|n| n.1).collect())),
+        Some(Sensitivity::All) => {
+            let mut own = Vec::new();
+            for st in body.stmts.iter() {
+                an.all_rule(&st.kind, &mut own);
+            }
+            in_order(&mut own);
+            let mut names = Vec::with_capacity(own.len());
+            names.extend(own.into_iter().map(|(_, l)| {
+                let object = an.object(&l);
+                (l, object)
+            }));
+            // The process is a parent of the subprograms it calls (4.3).
+            let reads = super::reads::own_calls(&an);
+            let unknown = super::reads::called(db, project, &reads.calls, &mut names);
+            Sens::All {
+                names: super::reads::once(names).into_iter().map(|n| n.0).collect(),
+                unknown: reads.unknown.or(an.unknown).or(unknown),
+            }
+        }
         Some(Sensitivity::List(list)) => {
-            let mut an = Analyser::new(db, project, Arena::Body(id));
             Sens::List(dedup(list.iter().filter_map(|e| an.lsp(*e)).collect()))
         }
     };
@@ -224,6 +250,7 @@ pub fn process_shape_query(
         postponed: false,
         sensitivity,
         drivers: dedup(drivers),
+        unknown_driver,
         body: Some(id),
     })
 }
@@ -248,12 +275,12 @@ impl<'a> Rule<'a> {
 
 /// A name of a signal that a rule adds to a set: the expression at its root,
 /// and its longest static prefix.
-type Found = (ExprId, Lsp);
+pub(super) type Found = (ExprId, Lsp);
 
 /// Put names in the order of the text, each where it begins. Expressions are
 /// numbered as they are written, operands before what applies to them, so
 /// the first of a name is the one at its root.
-fn in_order(names: &mut [Found]) {
+pub(super) fn in_order(names: &mut [Found]) {
     names.sort_by_key(|n| n.0);
 }
 
@@ -292,52 +319,114 @@ enum Root {
     Other,
 }
 
-struct Analyser<'a> {
-    db: &'a dyn Db,
-    project: Project,
-    arena: Arena,
-    body: Arc<hir::Body>,
-    facts: Arc<crate::infer::Inferred>,
-    res: FastMap<ExprId, Res>,
+pub(super) struct Analyser<'a> {
+    pub(super) db: &'a dyn Db,
+    pub(super) project: Project,
+    pub(super) arena: Arena,
+    pub(super) body: Arc<hir::Body>,
+    pub(super) facts: Arc<crate::infer::Inferred>,
+    pub(super) res: FastMap<ExprId, Res>,
     classes: Classes<'a>,
     /// Whether names of formal parameters are left out.
-    skip_parameters: bool,
+    pub(super) skip_parameters: bool,
+    /// The first actual with the name of a signal that is associated with a
+    /// formal that is not known, so that the rule of 11.3 for a call does not
+    /// tell whether it adds the signal.
+    pub(super) unknown: Option<Lsp>,
+    /// Such an actual for the drivers of a call (4.2.2.3).
+    unknown_driver: Option<Lsp>,
+}
+
+/// What an expression applied to others is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Applied {
+    Index,
+    Slice,
+    /// A call, a conversion or an attribute with an expression.
+    Other,
 }
 
 impl<'a> Analyser<'a> {
-    fn new(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
+    pub(super) fn new(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
         let Arena::Body(b) = arena else {
             unreachable!("statements live in bodies")
         };
-        let resolved = crate::ty::narrowed(db, project, arena);
-        let mut res = FastMap::default();
-        for u in &resolved.uses {
-            if let Site::Expr(a, e) = &u.site
-                && *a == arena
-            {
-                res.entry(*e).or_insert_with(|| u.res.clone());
-            }
-        }
         Self {
             db,
             project,
             arena,
             body: hir::body(db, b),
             facts: crate::infer::infer_arena(db, project, arena),
-            res,
+            res: crate::infer::resolution(db, project, arena),
             classes: Classes::new(db, project, arena),
             skip_parameters: false,
+            unknown: None,
+            unknown_driver: None,
         }
     }
 
-    fn expr(&self, e: ExprId) -> &Expr {
+    pub(super) fn expr(&self, e: ExprId) -> &Expr {
         self.body.expr(e)
     }
 
     fn via(&self, e: ExprId) -> Option<&Via> {
-        match self.facts.facts.get(e.0 as usize) {
+        match self.facts.fact(e) {
             Some(Fact::Typed(t)) => Some(&t.via),
             _ => None,
+        }
+    }
+
+    /// What `prefix(args)`, the expression `e`, is. Where typing leaves it
+    /// open, it is an indexed name or a slice name by its form, which is so
+    /// where the root of the prefix turns out to be a signal and makes no
+    /// difference where it is something else.
+    fn applied(&self, e: ExprId, prefix: ExprId, args: &[hir::Assoc]) -> Applied {
+        match self.via(e) {
+            Some(Via::Index) => Applied::Index,
+            Some(Via::Slice) => Applied::Slice,
+            Some(_) => Applied::Other,
+            None if matches!(self.expr(prefix), Expr::Attribute { .. }) => Applied::Other,
+            None => match args {
+                [
+                    hir::Assoc {
+                        formal: None,
+                        actual: Actual::Expr(x),
+                    },
+                ] if self.is_range(*x) => Applied::Slice,
+                _ => Applied::Index,
+            },
+        }
+    }
+
+    /// Whether the expression `e` is a discrete range by its form.
+    fn is_range(&self, e: ExprId) -> bool {
+        match self.expr(e) {
+            Expr::Range { .. } | Expr::Subtype(_) => true,
+            Expr::Name(_) | Expr::Selected { .. } => match self.res.get(&e) {
+                Some(Res::Def(Def::Decl(k))) => {
+                    let kind = crate::resolve::decl_kind_query(
+                        self.db,
+                        k.arena.unit().file,
+                        k.uninstantiated(),
+                    );
+                    matches!(
+                        kind,
+                        Some(DeclKind::Type(_) | DeclKind::Subtype | DeclKind::InterfaceType)
+                    )
+                }
+                _ => false,
+            },
+            Expr::Apply { prefix, .. } => {
+                matches!(self.expr(*prefix), Expr::Attribute { .. }) && self.is_range(*prefix)
+            }
+            Expr::Attribute {
+                designator: Some(n),
+                ..
+            } => matches!(
+                n.as_str(),
+                "range" | "reverse_range" | "base" | "subtype" | "element"
+            ),
+            _ => false,
         }
     }
 
@@ -372,7 +461,7 @@ impl<'a> Analyser<'a> {
     fn prefix(&self, e: ExprId) -> Option<ExprId> {
         match self.expr(e) {
             Expr::Paren(x) => Some(*x),
-            Expr::Apply { prefix, .. } if matches!(self.via(e), Some(Via::Index | Via::Slice)) => {
+            Expr::Apply { prefix, args } if self.applied(e, *prefix, args) != Applied::Other => {
                 Some(*prefix)
             }
             Expr::Selected {
@@ -432,7 +521,7 @@ impl<'a> Analyser<'a> {
     /// The longest static prefix of `e`, a name whose root is a signal
     /// (LRM 8.1); None for any other expression and, with
     /// `skip_parameters`, for a formal parameter.
-    fn lsp(&mut self, e: ExprId) -> Option<Lsp> {
+    pub(super) fn lsp(&mut self, e: ExprId) -> Option<Lsp> {
         let chain = self.chain(e);
         (chain.root == Root::Signal).then(|| self.static_prefix(&chain))
     }
@@ -448,8 +537,8 @@ impl<'a> Analyser<'a> {
                 // is static (LRM 16.2.4) and no part of the rule for static
                 // names (8.1).
                 Expr::Apply { .. } if self.implicit_signal(step).is_some() => true,
-                Expr::Apply { args, .. } => {
-                    let slice = matches!(self.via(step), Some(Via::Slice));
+                Expr::Apply { prefix, args } => {
+                    let slice = self.applied(step, prefix, &args) == Applied::Slice;
                     args.iter().all(|a| match a.actual {
                         Actual::Expr(x) => {
                             let c = if slice {
@@ -457,7 +546,11 @@ impl<'a> Analyser<'a> {
                             } else {
                                 self.classes.expr(x)
                             };
-                            c != StaticClass::None
+                            match c {
+                                StaticClass::None => false,
+                                StaticClass::Local => true,
+                                _ => !self.is_of_a_call(x),
+                            }
                         }
                         _ => false,
                     })
@@ -473,6 +566,65 @@ impl<'a> Analyser<'a> {
             arena: self.arena,
             expr: best,
         }
+    }
+
+    /// Whether the static expression `e` has an attribute of an object that a
+    /// call elaborates: a parameter or an object that a subprogram declares
+    /// (LRM 14.6). Its value differs between calls, as the length of a
+    /// parameter does, so no name that holds in all of them has it.
+    fn is_of_a_call(&self, e: ExprId) -> bool {
+        let mut todo = vec![e];
+        while let Some(e) = todo.pop() {
+            let e = self.expr(e);
+            if let Expr::Attribute { prefix, .. } = e
+                && let Some(Res::Def(Def::Decl(k))) = self.res.get(&self.chain(*prefix).end())
+                && crate::infer::is_object_of_a_call(self.db, k)
+            {
+                return true;
+            }
+            hir::expr_children(e, &mut todo);
+        }
+        false
+    }
+
+    /// The object that `name` names as a whole.
+    pub(super) fn object(&self, name: &Lsp) -> Option<DeclKey> {
+        match self.res.get(&name.expr) {
+            Some(Res::Def(Def::Decl(k))) => Some(k.clone()),
+            _ => None,
+        }
+    }
+
+    /// The target of the alias that `name` is as a whole, with its arena,
+    /// where a process or subprogram declares the alias.
+    pub(super) fn local_alias(&self, name: &Lsp) -> Option<(Arena, ExprId)> {
+        let Some(Res::Def(Def::Decl(k))) = self.res.get(&name.expr) else {
+            return None;
+        };
+        let Arena::Body(b) = k.arena else { return None };
+        let (file, ast, key) = crate::infer::split(k.arena);
+        let d = crate::resolve::table_query(self.db, file, ast, key).find(k)?;
+        match hir::body(self.db, b).decl_data.get(d.0 as usize)? {
+            DeclData::Alias { target, .. } => Some((k.arena, *target)),
+            _ => None,
+        }
+    }
+
+    /// Whether `name`, in a body that instances of a generic package or
+    /// subprogram share, denotes the same signal in all of them: it is
+    /// declared outside such packages, and each index of the name is a
+    /// literal.
+    pub(super) fn is_same_in_instances(&self, name: &Lsp) -> bool {
+        let chain = self.chain(name.expr);
+        let literal = |a: &hir::Assoc| matches!(a.actual, Actual::Expr(x) if matches!(self.expr(x), Expr::Literal(_)));
+        let literals = chain.links.iter().all(|x| match self.expr(*x) {
+            Expr::Apply { args, .. } => args.iter().all(literal),
+            _ => true,
+        });
+        let (db, project) = (self.db, self.project);
+        literals
+            && matches!(self.res.get(&chain.end()), Some(Res::Def(Def::Decl(k)))
+                if !crate::eval::by_uninstantiated(db, project, k, &|_| false))
     }
 
     /// The rule of LRM 10.2 that constructs a sensitivity set from an
@@ -511,7 +663,12 @@ impl<'a> Analyser<'a> {
                     constraint: Some(hir::Constraint::Range(r)),
                     ..
                 }) => next.push(r),
-                _ => {}
+                // The forms the rule adds nothing for (10.2).
+                Expr::Missing
+                | Expr::Literal(_)
+                | Expr::Physical { .. }
+                | Expr::Allocator(_)
+                | Expr::Subtype(_) => {}
             }
             stack.extend(next.drain(..).rev());
         }
@@ -525,9 +682,13 @@ impl<'a> Analyser<'a> {
             let l = self.static_prefix(&chain);
             out.push((chain.end(), l));
         }
-        let links = match (chain.root, self.via(e)) {
-            (Root::Other, _) | (_, Some(Via::Index)) => chain.links.as_slice(),
-            (_, Some(Via::Slice)) => &chain.links[..1],
+        let applied = match self.expr(e) {
+            Expr::Apply { prefix, args } => self.applied(e, *prefix, args),
+            _ => Applied::Other,
+        };
+        let links = match (chain.root, applied) {
+            (Root::Other, _) | (_, Applied::Index) => chain.links.as_slice(),
+            (_, Applied::Slice) => &chain.links[..1],
             _ => &[],
         };
         if chain.root == Root::Other {
@@ -570,7 +731,19 @@ impl<'a> Analyser<'a> {
                     stack.push(prefix);
                 }
                 Expr::Selected { prefix, .. } => stack.push(prefix),
-                _ => {}
+                // A name without an expression in it, and what is no target.
+                Expr::Missing
+                | Expr::Name(_)
+                | Expr::External { .. }
+                | Expr::Literal(_)
+                | Expr::Physical { .. }
+                | Expr::Attribute { .. }
+                | Expr::Qualified { .. }
+                | Expr::Allocator(_)
+                | Expr::Unary { .. }
+                | Expr::Binary { .. }
+                | Expr::Range { .. }
+                | Expr::Subtype(_) => {}
             }
         }
     }
@@ -645,7 +818,7 @@ impl<'a> Analyser<'a> {
     /// The set the rules of LRM 11.3 construct from one statement of a
     /// process whose sensitivity list is `all`; statements nested in it are
     /// visited on their own.
-    fn all_rule(&mut self, kind: &StmtKind, out: &mut Vec<Found>) {
+    pub(super) fn all_rule(&mut self, kind: &StmtKind, out: &mut Vec<Found>) {
         match kind {
             StmtKind::Assert {
                 condition,
@@ -710,12 +883,28 @@ impl<'a> Analyser<'a> {
             },
             StmtKind::Call(e) | StmtKind::InstanceOrCall(e) => {
                 for (x, mode) in self.actuals(*e) {
-                    if matches!(mode, Some(Mode::In | Mode::Inout)) {
-                        self.rule(x, out);
+                    match mode {
+                        Some(Mode::In | Mode::Inout) => self.rule(x, out),
+                        Some(Mode::Out | Mode::Buffer | Mode::Linkage) => {}
+                        None => {
+                            let mut found = Vec::new();
+                            self.rule(x, &mut found);
+                            self.unknown = self.unknown.take().or(found.pop().map(|f| f.1));
+                        }
                     }
                 }
             }
-            _ => {}
+            StmtKind::Return(None) | StmtKind::Null => {}
+            // No wait statement is in a process with a sensitivity list or a
+            // subprogram it is a parent of, and the rest are concurrent.
+            StmtKind::Wait { .. }
+            | StmtKind::Process { .. }
+            | StmtKind::Block { .. }
+            | StmtKind::Instance { .. }
+            | StmtKind::ForGenerate { .. }
+            | StmtKind::IfGenerate { .. }
+            | StmtKind::CaseGenerate { .. }
+            | StmtKind::Psl => {}
         }
     }
 
@@ -734,9 +923,9 @@ impl<'a> Analyser<'a> {
         let Expr::Apply { args, .. } = self.expr(e).clone() else {
             return Vec::new();
         };
-        let formals = self.formals(e);
+        let formals = self.formals(e).unwrap_or_default();
         // The formals by name, for named association.
-        let by_name: crate::ir::FastMap<&Name, usize> = formals
+        let by_name: FastMap<&Name, usize> = formals
             .iter()
             .enumerate()
             .filter_map(|(i, p)| Some((p.0.as_ref()?, i)))
@@ -744,41 +933,73 @@ impl<'a> Analyser<'a> {
         let mut out = Vec::new();
         for (i, a) in args.iter().enumerate() {
             let Actual::Expr(x) = a.actual else { continue };
-            let f = match a.formal {
-                None => formals.get(i),
-                Some(f) => {
-                    let mut f = f;
-                    // A formal part with a conversion names its formal
-                    // inside.
-                    while let Expr::Apply { args, .. } = self.expr(f) {
-                        match args.first().map(|a| &a.actual) {
-                            Some(Actual::Expr(x)) => f = *x,
-                            _ => break,
-                        }
-                    }
-                    match self.expr(f) {
-                        Expr::Name(n) => by_name.get(&n).and_then(|&i| formals.get(i)),
-                        _ => None,
-                    }
-                }
+            let i = match a.formal {
+                None => Some(i),
+                Some(f) => self.formal(f, &by_name),
             };
+            let f = i.and_then(|i| formals.get(i));
             out.push((x, f.map(|p| (p.1, p.2))));
         }
         out
     }
 
+    /// The formal in the formal part `f`: the formal itself, an element or a
+    /// slice of it, or any of them in a conversion (LRM 6.5.7.1).
+    fn formal(&self, f: ExprId, by_name: &FastMap<&Name, usize>) -> Option<usize> {
+        let mut converted = f;
+        loop {
+            let mut root = converted;
+            while let Expr::Apply { prefix, .. } | Expr::Selected { prefix, .. } = self.expr(root) {
+                root = *prefix;
+            }
+            if let Expr::Name(n) = self.expr(root)
+                && let Some(i) = by_name.get(n)
+            {
+                return Some(*i);
+            }
+            match self.expr(converted) {
+                Expr::Apply { args, .. } => match args.as_slice() {
+                    [
+                        hir::Assoc {
+                            actual: Actual::Expr(x),
+                            ..
+                        },
+                    ] => converted = *x,
+                    _ => return None,
+                },
+                _ => return None,
+            }
+        }
+    }
+
     /// The formals of the procedure a call names: name, mode, and whether
-    /// of class signal.
-    fn formals(&self, e: ExprId) -> Vec<(Option<Name>, Mode, bool)> {
-        let Some(Via::Overload(Overload::Decl(k))) = self.via(e) else {
-            return Vec::new();
+    /// of class signal. None where typing leaves open what is called and name
+    /// resolution finds more than one subprogram, or none.
+    fn formals(&self, e: ExprId) -> Option<Vec<(Option<Name>, Mode, bool)>> {
+        let signal = |class| class == hir::ObjectClass::Signal;
+        let named = |k: &DeclKey| super::reads::called_subprogram(self.db, self.project, k);
+        let called = match (self.via(e), self.expr(e)) {
+            (Some(Via::Overload(Overload::Decl(k))), _) => named(k)?,
+            (Some(Via::Overload(o)), _) => o.clone(),
+            (None, Expr::Apply { prefix, .. }) => match self.res.get(prefix)? {
+                Res::Def(Def::Decl(k)) => named(k)?,
+                _ => return None,
+            },
+            _ => return None,
         };
-        let base = k.uninstantiated();
+        let base = match called {
+            Overload::Decl(k) => k,
+            Overload::Implicit(t, i) => {
+                let ops = crate::ty::implicit_ops(self.db, self.project, &t);
+                let params = ops.get(i as usize)?.params.iter();
+                let one =
+                    |p: &crate::ty::OpParam| (Some(Name::new(p.name)), p.mode, signal(p.class));
+                return Some(params.map(one).collect());
+            }
+        };
         let (file, ast, key) = crate::infer::split(base.arena);
         let table = crate::resolve::table_query(self.db, file, ast, key);
-        let Some(d) = table.find(&base) else {
-            return Vec::new();
-        };
+        let d = table.find(&base)?;
         let owned;
         let arena_body;
         let tree: &hir::ItemTree = match base.arena {
@@ -791,18 +1012,16 @@ impl<'a> Analyser<'a> {
                 &arena_body.locals
             }
         };
-        tree.parameters(d)
-            .into_iter()
-            .map(|p| {
-                let decl = tree.decl(p);
-                match decl.kind {
-                    DeclKind::InterfaceObject { class, mode, .. } => {
-                        (decl.name.clone(), mode, class == hir::ObjectClass::Signal)
-                    }
-                    _ => (decl.name.clone(), Mode::In, false),
+        let one = |p| {
+            let decl = tree.decl(p);
+            match decl.kind {
+                DeclKind::InterfaceObject { class, mode, .. } => {
+                    (decl.name.clone(), mode, signal(class))
                 }
-            })
-            .collect()
+                _ => (decl.name.clone(), Mode::In, false),
+            }
+        };
+        Some(tree.parameters(d).into_iter().map(one).collect())
     }
 
     /// The longest static prefixes of the signals a target names: of the
@@ -841,8 +1060,14 @@ impl<'a> Analyser<'a> {
 
     fn call_drivers(&mut self, e: ExprId, out: &mut Vec<Lsp>) {
         for (x, formal) in self.actuals_of(e) {
-            if matches!(formal, Some((Mode::Out | Mode::Inout, true))) {
-                self.target(x, out);
+            match formal {
+                Some((Mode::Out | Mode::Inout, true)) => self.target(x, out),
+                Some(_) => {}
+                None => {
+                    let mut found = Vec::new();
+                    self.target(x, &mut found);
+                    self.unknown_driver = self.unknown_driver.take().or(found.into_iter().next());
+                }
             }
         }
     }
@@ -852,6 +1077,7 @@ impl<'a> Analyser<'a> {
         let mut drivers = Vec::new();
         let mut names = Vec::new();
         let mut guard = false;
+        let mut unknown = None;
         let word = match kind {
             StmtKind::SignalAssign {
                 target,
@@ -878,15 +1104,22 @@ impl<'a> Analyser<'a> {
                 // (11.4).
                 let actuals = self.actuals(*e);
                 let mut any = Vec::new();
+                let mut open = Vec::new();
                 for (x, mode) in &actuals {
-                    if matches!(mode, Some(Mode::In | Mode::Inout) | None) {
-                        self.rule(*x, &mut any);
+                    match mode {
+                        Some(Mode::In | Mode::Inout) => self.rule(*x, &mut any),
+                        Some(Mode::Out | Mode::Buffer | Mode::Linkage) => {}
+                        None => self.rule(*x, &mut open),
                     }
                 }
                 if !any.is_empty() {
                     for (x, _) in &actuals {
                         self.rule(*x, &mut names);
                     }
+                } else {
+                    // One whose mode is not known leaves open whether there
+                    // is a clause.
+                    unknown = open.into_iter().next().map(|n| n.1);
                 }
                 "call"
             }
@@ -899,8 +1132,10 @@ impl<'a> Analyser<'a> {
             sensitivity: Sens::Implicit {
                 names: dedup(names.into_iter().map(|n| n.1).collect()),
                 guard,
+                unknown,
             },
             drivers: dedup(drivers),
+            unknown_driver: self.unknown_driver.take(),
             body: None,
         }
     }

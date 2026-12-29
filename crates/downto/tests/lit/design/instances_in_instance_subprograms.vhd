@@ -18,6 +18,8 @@
 -- CHECK-NEXT: type 15: std.standard.integer range 0 to 6
 -- CHECK-NEXT: type 16: vec = work.top(rtl).g.pj.vec array (type 15 range 0 to 6) of type 0
 -- CHECK-NEXT: type 17: pair = work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].l1.pair record (a : type 16; b : type 16)
+-- CHECK-NEXT: unknown 0: what else the process is sensitive to: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: what else the process is sensitive to is read in a subprogram whose signals are not known here (in work.top(rtl))
+-- CHECK-NEXT: unknown 1: what else the process is sensitive to: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: what else the process is sensitive to is read in a subprogram whose signals are not known here (in work.top(rtl))
 -- CHECK-NEXT: port i : in type 0, unresolved at
 -- CHECK-NEXT: port o : out type 3, unresolved at
 -- CHECK-NEXT: block 1 g in 0: for generate, m : type 4 = 1 at
@@ -30,9 +32,9 @@
 -- CHECK-NEXT: signal gs of work.top(rtl).g.pi : type 0, unresolved = 1 at
 -- CHECK-NEXT: constant w of work.top(rtl).g.pj : type 1 = 6 at
 -- CHECK-NEXT: signal gs of work.top(rtl).g.pj : type 0, unresolved = 1 at
--- CHECK-NEXT: process in block 1: process on i at
+-- CHECK-NEXT: process in block 1: process on i, unknown 0 at
 -- CHECK-NEXT: o(1) <= type 2'val(((subprogram 7(i) + subprogram 15(i)) mod 2)) : type 5
--- CHECK-NEXT: process in block 2: process on i at
+-- CHECK-NEXT: process in block 2: process on i, unknown 1 at
 -- CHECK-NEXT: o(2) <= type 2'val(((subprogram 23(i) + subprogram 31(i)) mod 2)) : type 5
 -- CHECK-NEXT: subprogram 0: impure function work.top(rtl).g.pi(body).outer[std.standard.integer return std.standard.integer].b1.get[std.standard.integer return std.standard.integer] return type 0 in subprogram 7 at
 -- CHECK-NEXT: parameter a : constant in type 0 at
@@ -170,6 +172,7 @@
 -- CHECK-NEXT: constant c of work.top(rtl).g.pj(body).outer[std.standard.integer return std.standard.integer].p2 : type 0 = 8 at
 -- CHECK-NEXT: variable v : type 16 at
 -- CHECK-NEXT: return value (((subprogram 24(n) + subprogram 26(v)) + subprogram 28(n)) + subprogram 30(n)) : type 4
+-- CHECK: warning[DT0600]: what else the process is sensitive to is read in a subprogram whose signals are not known here (in work.top(rtl))
 -- CHECK-NOT: warning
 
 -- FILE: t.vhd

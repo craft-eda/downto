@@ -466,7 +466,11 @@ impl<'a> Lower<'a> {
                 let d = self.decl(
                     region,
                     name,
-                    DeclKind::InterfaceSubprogram { function, default },
+                    DeclKind::InterfaceSubprogram {
+                        function,
+                        impure: has_token(&spec, Kind::Impure),
+                        default,
+                    },
                     src,
                     0,
                     DeclData::None,
