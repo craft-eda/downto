@@ -9,8 +9,8 @@ use crate::hir::{DeclKind, EntityClass, ObjectClass, Purity, SubprogramForm};
 use crate::index::{UnitSource, file_units};
 use crate::infer::{arenas, infer_arena, is_standard_foreign};
 use crate::resolve::{DeclKey, Def, describe};
-use crate::syntax::SyntaxKind;
 use crate::syntax::ast::{self, AstNode, LibraryUnit};
+use crate::syntax::{SyntaxKind, SyntaxNode};
 use crate::ty::{DeclTy, decl_kind, decl_type};
 
 /// What can observe signals without being in the design.
@@ -105,7 +105,23 @@ impl<'a> Drivers<'a> {
         // The bodies, each before those in it, and where a statement is that can
         // drive a signal.
         let (mut bodies, mut drives) = (Vec::new(), Vec::new());
-        for n in part.descendants() {
+        // These hold no subprogram.
+        let is_plain = |n: &SyntaxNode| {
+            use SyntaxKind as K;
+            matches!(
+                n.kind(),
+                K::VariableDeclaration
+                    | K::ConstantDeclaration
+                    | K::AliasDeclaration
+                    | K::SubtypeDeclaration
+                    | K::FileDeclaration
+            )
+        };
+        let mut todo = vec![part];
+        while let Some(n) = todo.pop() {
+            let first = todo.len();
+            todo.extend(n.children().filter(|n| !is_plain(n)));
+            todo[first..].reverse();
             match n.kind() {
                 SyntaxKind::SubprogramInstantiation => return true,
                 SyntaxKind::SubprogramBody => bodies.push(n.text_range()),
