@@ -6,7 +6,8 @@
 //! and GUARD has the value of its condition in every cycle (LRM 14.7.4). After
 //! each cycle, delta cycles included, an item has to drive what its process
 //! does. Where it keeps a value in place of a driver that is off, the signal has
-//! to have that value.
+//! to have that value. Some signals are forced and released, their driving or
+//! their effective value (LRM 14.7.3.2, 14.7.3.3).
 use super::common::{mutate::Rng, pool};
 use super::{AND, Eval, LOGIC, NOT, Reused, V, X01, check_report, logic, number, table};
 use downto::api::{ElabRequest, Severity, WordLimits};
@@ -310,6 +311,21 @@ struct Process {
     drivers: Drivers,
 }
 
+/// A process that forces and releases a signal, and has no items.
+struct Forcer {
+    target: usize,
+    /// Whether the driving value, not the effective one.
+    is_out: bool,
+    /// The value, none for a release.
+    arms: Vec<(C, Option<E>)>,
+    on: HashSet<usize>,
+    /// What the declarative part of the architecture has for it.
+    declared: String,
+    text: String,
+    /// Whether the process has a driver, by a parameter of mode `inout`.
+    drives: bool,
+}
+
 struct Maker<'a> {
     rng: &'a mut Rng,
     targets: Vec<Target>,
@@ -399,6 +415,62 @@ impl Maker<'_> {
         }
     }
 
+    /// A process that forces the signal: in a statement of its own or in a
+    /// procedure outside of it, by the name or by a parameter.
+    fn forcer(&mut self, t: usize, k: usize) -> Forcer {
+        self.has_variable = false;
+        let len = self.targets[t].len;
+        let ty = if len == 1 { "std_logic" } else { "std_logic_vector(3 downto 0)" };
+        let form = self.rng.below(5);
+        // A parameter of mode `in` has no driving value to force.
+        let is_out = form != 3 && self.rng.below(3) > 0;
+        let arms: Vec<(C, Option<E>)> = (0..2 + self.rng.below(2))
+            .map(|i| {
+                let value = (i != 1).then(|| E::Literal((0..len).map(|_| self.literal()).collect()));
+                (self.level(), value)
+            })
+            .collect();
+        let mode = if is_out { "out" } else { "in" };
+        let (mut declared, mut text, mut on) = (String::new(), String::new(), HashSet::new());
+        for (i, (c, v)) in arms.iter().enumerate() {
+            c.reads(&mut on, &mut false);
+            let set = |name: &str| match v {
+                Some(v) => format!("{name} <= force {mode} {};", v.text()),
+                None => format!("{name} <= release {mode};"),
+            };
+            let (own, f) = (set(&format!("t{t}")), format!("f{k}_{i}"));
+            let call = match form {
+                0 => own,
+                1 => {
+                    let _ = writeln!(declared, "procedure {f} is begin {own} end procedure;");
+                    format!("{f};")
+                }
+                2 => {
+                    let _ = writeln!(
+                        declared,
+                        "procedure {f} is\nprocedure g is begin {own} end procedure;\nbegin g; end procedure;"
+                    );
+                    format!("{f};")
+                }
+                _ => {
+                    let way = if form == 3 { "in" } else { "inout" };
+                    let _ = writeln!(
+                        declared,
+                        "procedure {f}(signal z : {way} {ty}) is begin {} end procedure;",
+                        set("z")
+                    );
+                    format!("{f}(t{t});")
+                }
+            };
+            let _ = writeln!(text, "{} {} then {call}", ["if", "elsif"][i.min(1)], c.text());
+        }
+        let mut names: Vec<usize> = on.iter().copied().collect();
+        names.sort_unstable();
+        let list: Vec<String> = names.into_iter().map(name).collect();
+        let text = format!("f{k} : process ({}) begin\n{text}end if;\nend process;\n", list.join(", "));
+        Forcer { target: t, is_out, arms, on, declared, text, drives: form == 4 }
+    }
+
     fn value_of(&mut self, at: &[usize], indexed: bool) -> E {
         let len = if indexed { 1 } else { at.len() };
         if len == 2 {
@@ -463,7 +535,11 @@ impl Maker<'_> {
     fn set(&mut self, t: usize) -> S {
         let (at, indexed) = self.part(t);
         let is_off = self.targets[t].kind != Kind::Plain && self.rng.below(5) < 2;
-        let value = (!is_off).then(|| self.value_of(&at, indexed));
+        let is_own = !indexed && at.len() == self.targets[t].len && self.rng.below(6) == 0;
+        let value = (!is_off).then(|| match is_own {
+            true => E::Signal(INPUTS.len() + t),
+            false => self.value_of(&at, indexed),
+        });
         S::Signal(t, at, indexed, value)
     }
 
@@ -598,6 +674,12 @@ fn guarded_drivers_change_when_their_source_does() {
                 });
             }
         }
+        let mut forcers = Vec::new();
+        for t in 0..TARGETS {
+            if m.rng.below(5) == 0 {
+                forcers.push(m.forcer(t, forcers.len()));
+            }
+        }
         let targets = m.targets;
 
         let mut text = String::from(
@@ -611,7 +693,9 @@ fn guarded_drivers_change_when_their_source_does() {
             let start = t.start.as_ref().map_or(String::new(), |v| format!(" := {}", show(v)));
             let _ = writeln!(text, "signal t{k} : {ty}{kind}{start};");
         }
+        forcers.iter().for_each(|f| text.push_str(&f.declared));
         text.push_str("begin\n");
+        forcers.iter().for_each(|f| text.push_str(&f.text));
         for (b, g) in guards.iter().enumerate() {
             let _ = writeln!(text, "b{b} : block ({}) is\nbegin", g.text());
             for (k, p) in list.iter().enumerate().filter(|p| p.1.block == b) {
@@ -637,7 +721,13 @@ fn guarded_drivers_change_when_their_source_does() {
         // The items by the number of their process.
         let mut items: Vec<(usize, &downto::word::Item)> = Vec::new();
         for (p, q) in d.unit.processes.iter().zip(&w.processes) {
-            let k: usize = p.label.as_ref().unwrap().as_str()[1..].parse().unwrap();
+            let label = p.label.as_ref().unwrap().as_str();
+            if label.starts_with('f') {
+                let Outcome::Refused(r) = &q.outcome else { panic!("{}", shown()) };
+                assert_eq!(w.refusals[r.index()].reason.word(), "force", "{}", shown());
+                continue;
+            }
+            let k: usize = label[1..].parse().unwrap();
             match &q.outcome {
                 Outcome::Items(of) => items.extend(of.iter().map(|i| (k, &w.items[i.index()]))),
                 Outcome::Refused(r) => {
@@ -656,6 +746,7 @@ fn guarded_drivers_change_when_their_source_does() {
             };
             *found.entry(kind.into()).or_default() += 1;
         }
+        *found.entry("forced".into()).or_default() += forcers.len();
         let initial = |i: &downto::word::Item| match &i.kind {
             ItemKind::Register { initial, .. } | ItemKind::Latch { initial, .. } => {
                 Some(super::from_value(&initial.value))
@@ -679,6 +770,11 @@ fn guarded_drivers_change_when_their_source_does() {
         };
         now.values.extend(targets.iter().map(|t| t.start.clone().unwrap_or(vec![0; t.len])));
         now.last.clone_from(&now.values);
+        // The driving values, and the elements whose driving and effective
+        // value is forced, with the latter.
+        let mut driving: Vec<Vec<i64>> = now.values[INPUTS.len()..].to_vec();
+        let mut is_driven: Vec<bool> = vec![false; TARGETS];
+        let mut effective: Vec<Option<Vec<i64>>> = vec![None; TARGETS];
         for cycle in 0..=cycles {
             for (b, g) in guards.iter().enumerate() {
                 let v = g.holds(&now);
@@ -693,15 +789,38 @@ fn guarded_drivers_change_when_their_source_does() {
             }
             // The values of the next cycle.
             let mut next = now.values.clone();
+            let mut set: Vec<Option<Vec<i64>>> = vec![None; TARGETS];
+            for f in &forcers {
+                if cycle > 0 && !now.events.iter().any(|e| f.on.contains(&e.0)) {
+                    continue;
+                }
+                let Some((_, v)) = f.arms.iter().find(|a| a.0.holds(&now)) else { continue };
+                let v = v.as_ref().map(|v| v.value(&now, 0));
+                match f.is_out {
+                    true => {
+                        is_driven[f.target] = v.is_some();
+                        set[f.target] = v;
+                    }
+                    false => effective[f.target] = v,
+                }
+            }
             for (t, of) in targets.iter().enumerate() {
-                for (i, v) in next[INPUTS.len() + t].iter_mut().enumerate() {
+                for (i, v) in driving[t].iter_mut().enumerate() {
+                    if is_driven[t] {
+                        *v = set[t].as_ref().map_or(*v, |s| s[i]);
+                        continue;
+                    }
+                    // A driver that no statement assigns to keeps its first value.
+                    let start = of.start.as_ref().map_or(0, |v| v[i]);
+                    let more = forcers.iter().filter(|f| f.drives && f.target == t).map(|_| start);
                     let on = list.iter().filter_map(|p| p.drivers.get(&(t, i)).copied().flatten());
-                    *v = match on.reduce(|a, b| table(&RESOLVED, a, b)) {
+                    *v = match on.chain(more).reduce(|a, b| table(&RESOLVED, a, b)) {
                         Some(x) => x,
                         None if of.kind == Kind::Register => *v,
                         None => 4,
                     };
                 }
+                next[INPUTS.len() + t] = effective[t].clone().unwrap_or_else(|| driving[t].clone());
             }
             let seen: HashMap<ObjectId, V> = (signals.iter())
                 .map(|(o, s)| {
@@ -779,7 +898,7 @@ fn guarded_drivers_change_when_their_source_does() {
                         // The signal keeps its value.
                         None if is_kept => {
                             assert_eq!(targets[t].kind, Kind::Register, "{}", shown());
-                            Some(next[INPUTS.len() + t][i])
+                            Some(driving[t][i])
                         }
                         v => v,
                     };
@@ -824,7 +943,7 @@ fn guarded_drivers_change_when_their_source_does() {
         *found.entry(k).or_default() += n;
     }
     println!("{found:?}");
-    for kind in ["null", "latch", "register", "assign"] {
+    for kind in ["null", "latch", "register", "assign", "forced"] {
         assert!(found.get(kind).is_some_and(|n| *n as u64 * 10 > count), "{kind}: {found:?}");
     }
 }

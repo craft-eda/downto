@@ -999,7 +999,7 @@ An item gives the value of one driver. The value of a signal with several source
 
 Where `null` becomes a hold, no delay is allowed, also not the same one on each path. The null transaction of the source can remove a value that is still pending in the driver (LRM 10.5.2.2), which the signal then never takes. The item would assign its stored value again and keep it. A `tristate` assigns `null` itself and has no such limit.
 
-A signal of kind `register` has one source if the design shows no other one. For a composite that is resolved as a whole the sources of all its elements count (LRM 6.4.2.3). Where an instance, an external name or a part that the design does not know can be another source, the driver is a `tristate`, which is right for any number of them.
+A signal of kind `register` has one source if the design shows no other one. For a composite that is resolved as a whole the sources of all its elements count (LRM 6.4.2.3). Where an instance, an external name or a part that the design does not know can be another source, the driver is a `tristate`, which is right for any number of them. So it is where a statement of the unit forces or releases the signal: after a release it keeps the value it was forced to, and not the one of its driver (LRM 14.7.3.2). Every such statement counts, also in a subprogram outside of the processes, which can name any signal it sees (LRM 10.5.2.2), and on a parameter of mode `in`. A driver that reads its own signal is a `latch` by the same rule (WS-6).
 
 A driver that is `null` on every path has the enable FALSE. Its data is the default value of the signal, which it never drives. With one source of kind `register` it is a `latch` with the enable FALSE.
 
