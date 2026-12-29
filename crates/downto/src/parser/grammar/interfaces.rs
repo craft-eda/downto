@@ -95,6 +95,28 @@ fn at_list_exit(p: &Parser<'_>, generic: bool) -> bool {
         || at_hard_boundary(p)
 }
 
+/// Whether a generic list goes on after the `generic map` ahead, as its own
+/// `)` follows. Without that `)`, the words start the generic map of the
+/// header, with which a package or subprogram is no longer uninstantiated
+/// (LRM 4.2.1, 4.7). A further generic clause ends the search, so clauses in a
+/// row are searched once each.
+fn closed_after_map(p: &Parser<'_>) -> bool {
+    let mut depth = 0usize;
+    let mut n = 0;
+    while let Some(k) = p.nth(n) {
+        match k {
+            Kind::LeftParen => depth += 1,
+            Kind::RightParen if depth == 0 => return true,
+            Kind::RightParen => depth -= 1,
+            Kind::Generic if !p.nth_at(n + 1, Kind::Map) => return false,
+            Kind::End | Kind::Begin => return false,
+            _ => {}
+        }
+        n += 1;
+    }
+    false
+}
+
 /// `( interface_element { ; interface_element } )`
 fn interface_list(p: &mut Parser<'_>, generic: bool) {
     let m = p.start();
@@ -106,8 +128,17 @@ fn interface_list(p: &mut Parser<'_>, generic: bool) {
         m.complete(p, SyntaxKind::InterfaceList);
         return;
     }
+    // Once its `)` is found, the list is not searched for it again.
+    let mut closed = false;
+    let mut at_misplaced_map = |p: &Parser<'_>| {
+        let map = generic && p.at(Kind::Generic) && p.nth_at(1, Kind::Map);
+        closed = closed || (map && closed_after_map(p));
+        map && closed
+    };
     loop {
-        if p.at(Kind::RightParen) || at_list_exit(p, generic) {
+        if at_misplaced_map(p) {
+            p.error(code::SYNTAX, "expected an interface declaration");
+        } else if p.at(Kind::RightParen) || at_list_exit(p, generic) {
             // After `;`, a reserved word that starts the next declaration
             // means the list itself was left open.
             if at_list_exit(p, generic) && !at_list_exit(p, true) {
@@ -116,9 +147,12 @@ fn interface_list(p: &mut Parser<'_>, generic: bool) {
                 p.error(code::SYNTAX, "expected an interface declaration");
             }
             break;
+        } else {
+            interface_element(p);
         }
-        interface_element(p);
-        if !p.at_any(&[Kind::Semicolon, Kind::RightParen]) && !at_list_exit(p, generic) {
+        if at_misplaced_map(p)
+            || (!p.at_any(&[Kind::Semicolon, Kind::RightParen]) && !at_list_exit(p, generic))
+        {
             p.error(code::SYNTAX, "expected ';' or ')'");
             let e = p.start();
             p.skip_balanced(&[Kind::Semicolon, Kind::RightParen]);

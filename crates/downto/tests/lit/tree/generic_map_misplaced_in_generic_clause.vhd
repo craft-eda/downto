@@ -1,0 +1,40 @@
+package p is
+  generic (n : integer generic map (<>); generic map (1); type t);
+end;
+-- RUN: not downto tree %s 2>&1 | FileCheck %s
+-- CHECK: GenericClause@15..79
+-- CHECK-NEXT: Generic@15..22 generic
+-- CHECK-NEXT: InterfaceList@23..78
+-- CHECK-NEXT: LeftParen@23..24 (
+-- CHECK-NEXT: InterfaceObjectDeclaration@24..35
+-- CHECK-NEXT: IdentifierList@24..25
+-- CHECK-NEXT: DefiningName@24..25
+-- CHECK-NEXT: Identifier@24..25 n
+-- CHECK-NEXT: Colon@26..27 :
+-- CHECK-NEXT: SubtypeIndication@28..35
+-- CHECK-NEXT: SimpleName@28..35
+-- CHECK-NEXT: Identifier@28..35 integer
+-- CHECK-NEXT: Error@36..52
+-- CHECK-NEXT: Generic@36..43 generic
+-- CHECK-NEXT: Map@44..47 map
+-- CHECK-NEXT: LeftParen@48..49 (
+-- CHECK-NEXT: Box@49..51 <>
+-- CHECK-NEXT: RightParen@51..52 )
+-- CHECK-NEXT: Semicolon@52..53 ;
+-- CHECK-NEXT: Error@54..69
+-- CHECK-NEXT: Generic@54..61 generic
+-- CHECK-NEXT: Map@62..65 map
+-- CHECK-NEXT: LeftParen@66..67 (
+-- CHECK-NEXT: DecimalLiteral@67..68 1
+-- CHECK-NEXT: RightParen@68..69 )
+-- CHECK-NEXT: Semicolon@69..70 ;
+-- CHECK-NEXT: InterfaceTypeDeclaration@71..77
+-- CHECK-NEXT: Type@71..75 type
+-- CHECK-NEXT: DefiningName@76..77
+-- CHECK-NEXT: Identifier@76..77 t
+-- CHECK-NEXT: RightParen@77..78 )
+-- CHECK-NEXT: Semicolon@78..79 ;
+-- CHECK-NEXT: DeclarativePart@80..80
+-- CHECK: input.vhd:35..35: error[DT0101]: expected ';' or ')'
+-- CHECK-NEXT: input.vhd:53..53: error[DT0101]: expected an interface declaration
+-- CHECK-NOT: error[
