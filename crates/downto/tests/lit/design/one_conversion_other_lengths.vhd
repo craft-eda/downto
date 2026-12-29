@@ -1,6 +1,6 @@
 -- A port of mode inout with a conversion in one direction alone, and an object
--- with another number of elements. The text does not say what the other
--- direction gives, so the actual is not known (LRM 6.5.7.1, 14.3.5).
+-- with more elements. The text does not say what the other direction gives, so
+-- the actual is not known (LRM 6.5.7.1, 14.3.5).
 -- RUN: downto design --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: unknown 0: the actual of port q of instance actual: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the actual of port q of instance actual is not lowered where a conversion of one direction alone is between objects of other lengths (in work.top(rtl))
 -- CHECK: unknown 1: the actual of port q of instance formal: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the actual of port q of instance formal is not lowered where a conversion of one direction alone is between objects of other lengths (in work.top(rtl))

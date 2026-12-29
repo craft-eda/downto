@@ -879,9 +879,10 @@ impl Build<'_> {
 
     /// Whether a port that reads and drives its actual, or a part of it, of
     /// the subtype `sub` has a conversion in one direction alone, and the
-    /// object in the actual part `x` has other lengths. The other direction
-    /// would give a value that is too long or too short, of which the text
-    /// says nothing (LRM 6.5.7.1, 14.3.5).
+    /// object in the actual part `x` has other lengths. Where the
+    /// object has more elements, the text does not say what the other direction
+    /// gives (LRM 6.5.7.1); where it has fewer, the association is an error
+    /// that elaboration does not report (LRM 14.3.5).
     fn other_lengths(
         &mut self,
         x: hir::ExprId,

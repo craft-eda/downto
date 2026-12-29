@@ -29,8 +29,9 @@ use super::strict::StaticNeed;
 use crate::base::strict;
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{
-    Actual, Assoc, BodyKey, Choice, Decl, DeclData, DeclId, DeclKind, Entities, EntityClass, Expr,
-    ExprId, ListKind, Mode, ObjectClass, StmtKind, TypeDef as HirTypeDef, Values, Waveforms,
+    Actual, Assoc, Binding, BodyKey, Choice, Decl, DeclData, DeclId, DeclKind, Entities,
+    EntityClass, Expr, ExprId, ListKind, Mode, ObjectClass, RegionData, StmtKind,
+    TypeDef as HirTypeDef, Values, Waveforms,
 };
 use crate::index::FileAstId;
 use crate::resolve::{Arena, Def, Res, Table};
@@ -126,6 +127,7 @@ impl Rules<'_> {
             self.stat_decl(d, decl, &mut needs);
         }
         self.stat_exprs(&mut needs);
+        self.stat_maps(&mut needs);
         if let Src::Body(body) = &self.stat.src {
             for s in &body.stmts {
                 stat_stmt(&s.kind, &mut needs);
@@ -373,14 +375,12 @@ impl Rules<'_> {
             let e = ExprId(i as u32);
             match self.stat.src.expr(e) {
                 Expr::Apply { prefix, args } => {
+                    self.stat_formals(args, needs);
                     let Expr::Attribute {
                         designator: Some(n),
                         ..
                     } = self.stat.src.expr(*prefix)
                     else {
-                        if self.stat_of_formal(*prefix) {
-                            stat_part(args, needs);
-                        }
                         continue;
                     };
                     if !matches!(self.stat.res(*prefix), Some(Res::PredefinedAttribute)) {
@@ -428,15 +428,120 @@ impl Rules<'_> {
         }
     }
 
-    /// Whether `e`, the prefix of an indexed name or slice, is a formal of an
-    /// association or a part of one.
-    fn stat_of_formal(&self, mut e: ExprId) -> bool {
-        while let Expr::Selected { prefix, .. } | Expr::Apply { prefix, .. } = self.stat.src.expr(e)
-        {
-            e = *prefix;
+    /// The maps of the statements and declarations of the arena.
+    fn stat_maps(&self, needs: &mut Vec<Need>) {
+        let decls = match &self.stat.src {
+            Src::Unit(u) => &u.decls,
+            Src::Body(b) => &b.decl_data,
+        };
+        for d in decls {
+            match d {
+                DeclData::Subprogram { generic_map, .. }
+                | DeclData::Package { generic_map, .. } => {
+                    self.stat_map(generic_map.as_ref(), needs);
+                }
+                DeclData::ConfigurationSpec { binding, .. } => self.stat_binding(binding, needs),
+                _ => {}
+            }
         }
-        matches!(self.stat.src.expr(e), Expr::Name(_))
-            && matches!(self.stat.res(e), Some(Res::Formal(_)))
+        match &self.stat.src {
+            Src::Unit(u) => {
+                for r in &u.regions {
+                    match r {
+                        RegionData::Instance { generic_map, .. } => {
+                            self.stat_map(generic_map.as_ref(), needs);
+                        }
+                        RegionData::GenericMap(map) => self.stat_map(Some(map), needs),
+                        RegionData::ComponentConfiguration {
+                            binding: Some(b), ..
+                        } => self.stat_binding(b, needs),
+                        _ => {}
+                    }
+                }
+            }
+            Src::Body(b) => {
+                for s in &b.stmts {
+                    if let StmtKind::Block {
+                        generic_map,
+                        port_map,
+                        ..
+                    }
+                    | StmtKind::Instance {
+                        generic_map,
+                        port_map,
+                        ..
+                    } = &s.kind
+                    {
+                        self.stat_map(generic_map.as_ref(), needs);
+                        self.stat_map(port_map.as_ref(), needs);
+                    }
+                }
+            }
+        }
+    }
+
+    fn stat_binding(&self, b: &Binding, needs: &mut Vec<Need>) {
+        self.stat_map(b.generic_map.as_ref(), needs);
+        self.stat_map(b.port_map.as_ref(), needs);
+    }
+
+    fn stat_map(&self, map: Option<&Vec<Assoc>>, needs: &mut Vec<Need>) {
+        self.stat_formals(map.map_or(&[], Vec::as_slice), needs);
+    }
+
+    /// The indexes and slices of the formals that the formal parts of `map`
+    /// name: the name of a slice or subelement of a formal is locally static
+    /// (LRM 6.5.7.1, 8.1). Each formal part is walked once, from its last link
+    /// to its root.
+    fn stat_formals(&self, map: &[Assoc], needs: &mut Vec<Need>) {
+        for f in map.iter().filter_map(|a| a.formal) {
+            let mut e = f;
+            let mut links: Vec<&[Assoc]> = Vec::new();
+            let mut steps = 0;
+            loop {
+                steps += 1;
+                match self.stat.src.expr(e) {
+                    Expr::Selected { prefix, .. } => e = *prefix,
+                    Expr::Apply { prefix, args } => {
+                        links.push(args);
+                        e = *prefix;
+                    }
+                    Expr::Name(_) if matches!(self.stat.res(e), Some(Res::Formal(_))) => break,
+                    // A conversion of the formal designator, its argument.
+                    Expr::Name(_)
+                        if let [
+                            [
+                                Assoc {
+                                    formal: None,
+                                    actual: Actual::Expr(x),
+                                },
+                            ],
+                        ] = links.as_slice() =>
+                    {
+                        e = *x;
+                        links.clear();
+                    }
+                    _ => {
+                        links.clear();
+                        break;
+                    }
+                }
+            }
+            if steps > 1 {
+                self.db.note_steps("formal part link", steps);
+            }
+            for a in links.into_iter().rev().flatten() {
+                if let Actual::Expr(e) = a.actual {
+                    needs.push(Need {
+                        e,
+                        want: Static::Local,
+                        range: false,
+                        what: "this index or range of a formal part",
+                        clause: "6.5.7.1, 8.1, 9.4.2",
+                    });
+                }
+            }
+        }
     }
 
     /// Whether choice `x` is a discrete range rather than an expression: a
@@ -501,22 +606,6 @@ fn choices(
                 range: false,
                 what,
                 clause,
-            });
-        }
-    }
-}
-
-/// The indexes or the range `args` of a formal part: the name of a slice or
-/// subelement of a formal is locally static (LRM 6.5.7.1, 8.1).
-fn stat_part(args: &[Assoc], needs: &mut Vec<Need>) {
-    for a in args {
-        if let Actual::Expr(e) = a.actual {
-            needs.push(Need {
-                e,
-                want: Static::Local,
-                range: false,
-                what: "this index or range of a formal part",
-                clause: "6.5.7.1, 8.1, 9.4.2",
             });
         }
     }

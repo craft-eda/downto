@@ -773,8 +773,9 @@ pub(super) fn elaborate(
                         let by =
                             by_generic.get_or_insert_with(|| parts::by_formal(exprs, res, map));
                         let list = by.get(k).map_or(&[][..], Vec::as_slice);
-                        let found = parts::pieces(pev, exprs, res, map, (i, list))
-                            .and_then(|p| generic_parts(pev, &show, &p, &sub, &k.name));
+                        let found = parts::pieces(pev, exprs, res, map, (i, list)).and_then(|p| {
+                            generic_parts(pev, &show, *arena, &p, (&sub, &k.name), issues)
+                        });
                         found.map_err(|f| faulted(f, *arena, issues))
                     }
                     (Slot::Parts | Slot::Inertial(_) | Slot::Local(_), ..) => {
@@ -912,8 +913,8 @@ pub(super) fn elaborate(
             // subtype (LRM 6.5.6.3, 14.3.5), so the association checks
             // nothing; the actual gives only the index ranges the port
             // leaves open (5.3.2.2 e 3).
-            (Ok(f), Slot::Inertial(x), Actuals::Map { ev: pev, .. }) => {
-                inertial_actual(pev, &f, *x)
+            (Ok(f), Slot::Inertial(x), Actuals::Map { ev: pev, arena, .. }) => {
+                inertial_actual(pev, &show, *arena, &f, *x, k.name.as_str(), issues)
             }
             // A local port is the signal actual of the formal (LRM 11.7.2):
             // the association is checked as one of a signal (14.3.5), and a
@@ -1059,13 +1060,14 @@ fn faulted(f: parts::Fault, arena: Arena, issues: &mut Vec<ElabIssue>) -> Stop {
 fn generic_parts(
     pev: &mut Ev<'_>,
     show: &Show<'_>,
+    arena: Arena,
     pieces: &[Piece],
-    sub: &Sub,
-    name: &crate::base::Name,
+    (sub, name): (&Sub, &crate::base::Name),
+    issues: &mut Vec<ElabIssue>,
 ) -> Result<Const, parts::Fault> {
     let mut values = vec![None; pieces.len()];
     pev.global = false;
-    let mut leaf = |pev: &mut Ev<'_>, i: usize, p: &Piece, part: &Sub, _: &str| {
+    let mut leaf = |pev: &mut Ev<'_>, i: usize, p: &Piece, part: &Sub, name: &str| {
         // Typing reports a conversion of a generic and `inertial` in a
         // generic map (LRM 6.5.7.1).
         if p.converted || p.inertial {
@@ -1076,7 +1078,10 @@ fn generic_parts(
         }
         let v = pev.expr_in(p.actual, Some(part))?;
         let (v, s) = pev.convert_to(p.actual, v, part)?;
-        let s = with_ranges_of(pev.db(), s, &v);
+        let s = parts::with_ranges_of(show, s, &v, name).map_err(|message| {
+            issues.push(part_issue(arena, p.actual, message));
+            Stop::Failed
+        })?;
         values[i] = Some(v);
         Ok(s)
     };
@@ -1107,7 +1112,7 @@ fn port_parts(
         if p.converted {
             converted_formal(pev, show, arena, part, mode, p, name, issues)
         } else if p.inertial {
-            inertial_actual(pev, part, p.actual)
+            inertial_actual(pev, show, arena, part, p.actual, name, issues)
         } else {
             port_actual(pev, show, arena, part, mode, p.actual, name, issues)
         }
@@ -1127,7 +1132,15 @@ fn port_parts(
 /// The subtype of a port, or a part of one, of the subtype `formal` that goes
 /// through an anonymous signal of that subtype (LRM 6.5.6.3): the actual `x`
 /// gives only the index ranges it leaves open (5.3.2.2 e 3).
-fn inertial_actual(pev: &mut Ev<'_>, formal: &Sub, x: ExprId) -> R<Sub> {
+fn inertial_actual(
+    pev: &mut Ev<'_>,
+    show: &Show<'_>,
+    arena: Arena,
+    formal: &Sub,
+    x: ExprId,
+    name: &str,
+    issues: &mut Vec<ElabIssue>,
+) -> R<Sub> {
     if !open(formal) {
         return Ok(formal.clone());
     }
@@ -1140,19 +1153,13 @@ fn inertial_actual(pev: &mut Ev<'_>, formal: &Sub, x: ExprId) -> R<Sub> {
             pev.global = false;
             let v = pev.expr_in(x, Some(formal))?;
             let (v, s) = pev.convert_to(x, v, formal)?;
-            with_ranges_of(pev.db(), s, &v)
+            parts::with_ranges_of(show, s, &v, name).map_err(|message| {
+                issues.push(part_issue(arena, x, message));
+                Stop::Failed
+            })?
         }
     };
     ranged(pev, formal, &actual)
-}
-
-/// The subtype `sub` of the value `v` with the index ranges of its elements
-/// too, where it leaves them open: those of the value (LRM 5.3.2.2 e 3).
-fn with_ranges_of(db: &dyn Db, sub: Sub, v: &crate::eval::Value) -> Sub {
-    match open(&sub) {
-        true => fill(db, &sub, &crate::eval::shape_of(&sub, v)),
-        false => sub,
-    }
 }
 
 /// The subtype `formal` with each index range it leaves open taken from
@@ -1401,7 +1408,10 @@ fn port_actual(
                 .expr_in(x, Some(formal))
                 .and_then(|v| pev.convert_to(x, v, formal))
             {
-                Ok((v, s)) => Ok(with_ranges_of(pev.db(), s, &v)),
+                Ok((v, s)) => parts::with_ranges_of(show, s, &v, name).map_err(|message| {
+                    report(message, code::PARTS, Severity::Error);
+                    Stop::Failed
+                }),
                 Err(e) => {
                     if open(formal) {
                         converted_actual(pev, formal, mode, x, e, &mut |from| {

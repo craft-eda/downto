@@ -2413,8 +2413,11 @@ fn constrained(s: &Sub, v: &eval::Value) -> Sub {
     match (s, v) {
         (Sub::Array(a), eval::Value::Array(v)) => {
             let element = match &v.data {
-                // Every element has the same subtype.
-                ArrayData::Boxed(list) => list.first().map(|x| constrained(&a.element, x)),
+                // Elements with different index ranges give none.
+                ArrayData::Boxed(list) if !closed(&a.element) => {
+                    let mut subs = list.iter().map(|x| constrained(&a.element, x));
+                    subs.next().filter(|first| subs.all(|s| s == *first))
+                }
                 _ => None,
             };
             Sub::Array(Arc::new(ArraySub {

@@ -74,6 +74,17 @@ fn labels(r: &mut Rng, len: usize, least: i64) -> Vec<i64> {
     out
 }
 
+/// Another index range for `l`, of the array type `n`. That of an aggregate
+/// ascends, so the direction alone is changed below it.
+fn other_range(way: usize, n: &str, l: &mut Vec<i64>) {
+    match way {
+        0 if l.len() > 1 && !loose(n) => l.reverse(),
+        1 if l.len() > 1 && l[0] > l[1] => l.insert(0, l[0] + 1),
+        1 => l.push(l[l.len() - 1] + 1),
+        _ => l.iter_mut().for_each(|x| *x += 1),
+    }
+}
+
 /// The range from the first of `l` to the last. One value has either
 /// direction, `up` says which.
 fn span(l: &[i64], up: bool) -> String {
@@ -152,6 +163,16 @@ impl Ty {
             ok &= n == "bit_vector" && (0..).zip(&*l).all(|(i, x)| i == *x);
         });
         ok
+    }
+
+    /// Whether a value of the type has an array of several elements whose
+    /// index ranges the declaration of the type leaves open.
+    fn varies(&self) -> bool {
+        match self {
+            Ty::Ranged(n, l, e) if loose(n) => l.len() > 1 || e.varies(),
+            Ty::Record(n, fields) if loose(n) => fields.iter().any(|f| f.1.varies()),
+            _ => false,
+        }
     }
 
     /// The same type with the index range `l`, if it is an array with one.
@@ -478,6 +499,48 @@ impl Source {
         }
     }
 
+    /// An aggregate of the type `ty`, in which what gives index ranges stands
+    /// at each element for itself. With `fault` one element of an array has
+    /// others than those beside it, at any level and place: another direction,
+    /// another length or other index values.
+    fn uneven(&mut self, ty: &Ty, fault: bool) -> String {
+        match ty {
+            Ty::Ranged(n, l, e) if loose(n) => {
+                let deeper = fault && e.varies() && (l.len() == 1 || self.r.below(2) == 0);
+                let first = usize::from(!deeper);
+                let at = if fault { first + self.r.below(l.len() - first) } else { 0 };
+                let list: Vec<String> = (l.iter().enumerate())
+                    .map(|(i, x)| {
+                        let text = match fault && i == at {
+                            true if deeper => self.uneven(e, true),
+                            true => {
+                                let way = self.r.below(3);
+                                let e = e.relabelled(true, &mut |n, l| other_range(way, n, l));
+                                self.uneven(&e, false)
+                            }
+                            false => self.uneven(e, false),
+                        };
+                        format!("{x} => {text}")
+                    })
+                    .collect();
+                format!("({})", list.join(", "))
+            }
+            Ty::Record(n, fields) if loose(n) => {
+                let list: Vec<String> = (fields.iter())
+                    .map(|(f, t)| format!("{f} => {}", self.uneven(t, fault && t.varies())))
+                    .collect();
+                format!("({})", list.join(", "))
+            }
+            Ty::Bit => "'0'".to_owned(),
+            ty => {
+                let text = self.literal(ty, &mut Vec::new());
+                let x = self.fresh("x");
+                let _ = writeln!(self.types, "  subtype {x} is {};", ty.mark());
+                format!("{x}'({text})")
+            }
+        }
+    }
+
     /// A conversion from `from` to a type like `to`: its name, the text before
     /// the argument, and the type that it has.
     fn conversion(&mut self, from: &Ty, given: From, r: usize) -> (String, Ty) {
@@ -641,6 +704,8 @@ enum Fault {
     Open,
     /// One element has other index ranges (LRM 5.3.2.2).
     Jagged,
+    /// One element of a value has other index ranges than the rest of it.
+    Uneven,
 }
 
 struct Case {
@@ -785,6 +850,17 @@ fn random(seed: u64) -> Case {
                 fault = Some((i, Fault::Jagged));
             }
         }
+        // In a value for a part, or for the whole of a port.
+        if fault.is_none()
+            && f.open
+            && f.mode == Mode::In
+            && (f.parts || !f.generic)
+            && s.r.below(3) == 0
+            && let Some(j) = pieces.iter().position(|p| p.from != From::Nothing && p.ty.varies())
+        {
+            at = j;
+            fault = Some((i, Fault::Uneven));
+        }
         match fault {
             Some((of, Fault::Gap)) if of == i => {
                 pieces.remove(at);
@@ -802,6 +878,11 @@ fn random(seed: u64) -> Case {
         for (j, p) in pieces.iter().enumerate() {
             if matches!(fault, Some((of, Fault::Open)) if of == i) && j == at {
                 list.push(format!("{} => open", p.name));
+                continue;
+            }
+            if matches!(fault, Some((of, Fault::Uneven)) if of == i) && j == at {
+                let word = if !f.generic && s.r.below(4) == 0 { "inertial " } else { "" };
+                list.push(format!("{} => {word}{}", p.name, s.uneven(&p.ty, true)));
                 continue;
             }
             if !f.parts && f.open {
@@ -1221,10 +1302,23 @@ fn check_fault(case: &Case, i: usize, report: &DesignReport) {
     let error = |d: &&downto::api::Diagnostic| d.severity == Severity::Error;
     let errors = report.diagnostics.iter().map(|(_, d)| d).filter(error).count();
     assert!(errors > 0, "no error");
+    if matches!(case.fault, Some((_, Fault::Jagged | Fault::Uneven))) {
+        let ranges = report.diagnostics.iter().any(|(_, d)| d.code == "DT0472");
+        assert!(ranges, "no error of the index ranges");
+    }
     let f = &case.formals[i];
     let at = case.formals[..i].iter().filter(|g| g.generic == f.generic).count();
     let units = report.design.units.iter().map(|u| &*u.unit);
     for u in units {
+        // The whole of a port keeps its actual, and has no known type.
+        if !f.parts {
+            for x in &u.instances {
+                if let Binding::BlackBox { ports, .. } = &x.binding {
+                    assert!(ports[at].ty.known().is_none(), "{:?}", ports[at]);
+                }
+            }
+            continue;
+        }
         let instances = u.instances.iter().map(|x| &x.connections);
         let blocks = u.regions.iter().filter_map(|r| match &r.kind {
             RegionKind::Block { connections, .. } => Some(connections),

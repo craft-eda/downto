@@ -757,22 +757,9 @@ impl Covering<'_> {
                         return Ok(());
                     }
                 }
-                // The first record element that differs.
-                let (mut one, mut two, mut at_field) = (&*s, &found, String::new());
-                while let (Sub::Record(a), Sub::Record(b)) = (one, two)
-                    && let Some(((n, a), (_, b))) =
-                        (a.fields.iter().zip(&b.fields)).find(|((_, a), (_, b))| !same_ranges(a, b))
-                {
-                    at_field = format!("{at_field}.{n}");
-                    (one, two) = (a, b);
-                }
-                let (one, two) = (self.show.sub(one), self.show.sub(two));
-                let (first, part) = (format!("{first}{at_field}"), format!("{part}{at_field}"));
                 return error(
                     at,
-                    format!(
-                        "the actuals give {first} the subtype {one} and {part} the subtype {two}, but the elements of an array have the same index ranges (LRM 5.3.2.2)"
-                    ),
+                    unlike(self.show, "actuals give", (first, s), (&part, &found)),
                 );
             }
         }
@@ -841,6 +828,155 @@ pub(super) fn same_ranges(a: &Sub, b: &Sub) -> bool {
         }
     }
     same(a, b, &mut Pairs::default())
+}
+
+/// What to say of two elements of an array with different index ranges, each
+/// with its name and subtype, that `who` gives: of record elements, the first
+/// that differs.
+fn unlike(show: &Show<'_>, who: &str, first: (&str, &Sub), second: (&str, &Sub)) -> String {
+    let (mut one, mut two, mut at) = (first.1, second.1, String::new());
+    while let (Sub::Record(a), Sub::Record(b)) = (one, two)
+        && let Some(((n, a), (_, b))) =
+            (a.fields.iter().zip(&b.fields)).find(|((_, a), (_, b))| !same_ranges(a, b))
+    {
+        at = format!("{at}.{n}");
+        (one, two) = (a, b);
+    }
+    format!(
+        "the {who} {}{at} the subtype {} and {}{at} the subtype {}, but the elements of an array have the same index ranges (LRM 5.3.2.2)",
+        first.0,
+        show.sub(one),
+        second.0,
+        show.sub(two)
+    )
+}
+
+/// The subtype `sub` of the value `v`, which is for the formal or part of one
+/// `name`, with the index ranges it leaves open at any level: those of the
+/// value (LRM 5.3.2.2 e 3). Every element of an array has them, so two that
+/// differ are an error, and what to say of it is returned. An array without
+/// elements leaves open those of its elements.
+pub(super) fn with_ranges_of(
+    show: &Show<'_>,
+    sub: Sub,
+    v: &Value,
+    name: &str,
+) -> Result<Sub, String> {
+    if !open(&sub) {
+        return Ok(sub);
+    }
+    let mut known = FastMap::default();
+    let out = valued(show, &sub, v, &mut known);
+    show.db().note_steps("ranges of a value", 1 + known.len());
+    out.map_err(|d| {
+        let [first, second] = d.at.map(|at| format!("{name}{at}"));
+        let [one, two] = &d.subs;
+        unlike(show, "actual gives", (&first, one), (&second, two))
+    })
+}
+
+/// Two elements of an array value with different index ranges: where each is
+/// in the value, and its subtype.
+struct Differ {
+    at: [String; 2],
+    subs: [Sub; 2],
+}
+
+impl Differ {
+    /// The same in a value of which this one is the part `of`.
+    fn within(self, of: &str) -> Box<Self> {
+        Box::new(Self {
+            at: self.at.map(|at| format!("{of}{at}")),
+            ..self
+        })
+    }
+}
+
+/// [`with_ranges_of`] for a subtype that leaves some open, with the result of
+/// each value met: elements can share one.
+fn valued(
+    show: &Show<'_>,
+    sub: &Sub,
+    v: &Value,
+    known: &mut FastMap<(usize, usize), Sub>,
+) -> Result<Sub, Box<Differ>> {
+    let address = match v {
+        Value::Array(x) => Arc::as_ptr(x) as usize,
+        Value::Record(x) => Arc::as_ptr(x) as usize,
+        _ => return Ok(sub.clone()),
+    };
+    let key = (sub.address(), address);
+    if let Some(s) = known.get(&key) {
+        return Ok(s.clone());
+    }
+    let out = match (sub, v) {
+        (Sub::Array(a), Value::Array(x)) => {
+            let dims = a.bounds.as_ref().unwrap_or(&x.dims);
+            let mut element: Option<Sub> = None;
+            if open(&a.element) {
+                for i in 0..x.data.len() {
+                    let found = valued(show, &a.element, &x.data.get(i), known)
+                        .map_err(|d| d.within(&at_offset(show, a, dims, i)))?;
+                    match &element {
+                        None => element = Some(found),
+                        Some(first) if same_ranges(first, &found) => {}
+                        Some(first) => {
+                            return Err(Box::new(Differ {
+                                at: [0, i].map(|i| at_offset(show, a, dims, i)),
+                                subs: [first.clone(), found],
+                            }));
+                        }
+                    }
+                }
+            }
+            Sub::Array(Arc::new(ArraySub {
+                name: None,
+                ty: a.ty.clone(),
+                index: a.index.clone(),
+                bounds: Some(dims.clone()),
+                element: element.unwrap_or_else(|| a.element.clone()),
+                levels: a.levels,
+            }))
+        }
+        (Sub::Record(r), Value::Record(x)) => {
+            let mut fields = Vec::with_capacity(r.fields.len());
+            for ((n, s), v) in r.fields.iter().zip(x.iter()) {
+                let s = match open(s) {
+                    true => valued(show, s, v, known).map_err(|d| d.within(&format!(".{n}")))?,
+                    false => s.clone(),
+                };
+                fields.push((n.clone(), s));
+            }
+            Sub::Record(Arc::new(RecordSub {
+                name: None,
+                ty: r.ty.clone(),
+                fields,
+                levels: r.levels,
+            }))
+        }
+        _ => sub.clone(),
+    };
+    known.insert(key, out.clone());
+    Ok(out)
+}
+
+/// The index of the element at the offset `i` of an array value with the
+/// index ranges `dims`, as a name has it.
+fn at_offset(show: &Show<'_>, a: &ArraySub, dims: &[Bounds], i: usize) -> String {
+    let mut rest = i as u128;
+    let mut list: Vec<String> = Vec::with_capacity(dims.len());
+    for (b, index) in dims.iter().zip(&a.index).rev() {
+        let n = b.len().max(1);
+        let o = (rest % n) as i64;
+        rest /= n;
+        let v = match b.dir {
+            Dir::To => b.left + o,
+            Dir::Downto => b.left - o,
+        };
+        list.push(show.bound(v, Some(index)));
+    }
+    list.reverse();
+    format!("({})", list.join(", "))
 }
 
 /// Whether an object of the subtype `s` has no scalar subelement.
