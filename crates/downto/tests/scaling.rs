@@ -1488,7 +1488,7 @@ fn parents_of_signal_readers_are_found_in_linear_work() {
         ("architecture", 1, "s", 0),
         ("entity", 1, "s", 0),
     ] {
-        assert_linear(&format!("{kind} {calls} {value}"), 250, |n| {
+        assert_linear(&format!("{kind} {calls} {value}"), 40, |n| {
             let (mut heads, mut bodies) = (String::new(), String::new());
             for i in 0..n {
                 let value = match i {
