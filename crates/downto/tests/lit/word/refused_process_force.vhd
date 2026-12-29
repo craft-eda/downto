@@ -1,28 +1,29 @@
 -- A force or release counts as a signal assignment, so a process that declares
 -- a procedure with one is refused, as for any signal assignment there, although
--- it never calls the procedure (WS-5, LRM 10.5.2.1, 14.7.2). The signal is among
--- those left without an item where the design has the procedure.
+-- it never calls the procedure (WS-5, LRM 10.5.2.1, 14.7.2). Where the design has
+-- the procedure the reason is `force`, and the signal is among those left without an
+-- item, although no run reaches the call.
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
--- CHECK: process p_force in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process that declares a subprogram with an assignment to a signal or a call of a procedure is not lowered by this version of the stage
+-- CHECK: process p_force in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage
 -- CHECK-NEXT: without item: x
--- CHECK-NEXT: process p_conditional in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process that declares a subprogram with an assignment to a signal or a call of a procedure is not lowered by this version of the stage
+-- CHECK-NEXT: process p_conditional in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage
 -- CHECK-NEXT: without item: w
--- CHECK-NEXT: process p_selected in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process that declares a subprogram with an assignment to a signal or a call of a procedure is not lowered by this version of the stage
+-- CHECK-NEXT: process p_selected in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage
 -- CHECK-NEXT: without item: v
--- CHECK-NEXT: process p_release in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process that declares a subprogram with an assignment to a signal or a call of a procedure is not lowered by this version of the stage
+-- CHECK-NEXT: process p_release in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage
 -- CHECK-NEXT: without item: y
--- CHECK-NEXT: process p_called in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process that declares a subprogram with an assignment to a signal or a call of a procedure is not lowered by this version of the stage
+-- CHECK-NEXT: process p_called in block 0 at t.vhd:{{[0-9.]+}}: refused (force) at t.vhd:{{[0-9.]+}}: a signal is forced or released (LRM 10.5.2.1)
 -- CHECK-NEXT: without item: z, s
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_force has no items: a process that declares a subprogram with an assignment to a signal or a call of a procedure is not lowered by this version of the stage (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_conditional has no items: a process that declares a subprogram with an assignment to a signal or a call of a procedure is not lowered by this version of the stage (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_selected has no items: a process that declares a subprogram with an assignment to a signal or a call of a procedure is not lowered by this version of the stage (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_release has no items: a process that declares a subprogram with an assignment to a signal or a call of a procedure is not lowered by this version of the stage (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_called has no items: a process that declares a subprogram with an assignment to a signal or a call of a procedure is not lowered by this version of the stage (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_force has no items: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_conditional has no items: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_selected has no items: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_release has no items: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0704]: process p_called has no items: a signal is forced or released (LRM 10.5.2.1) (in work.top(rtl))
 -- FILE: t.vhd
 entity top is
   generic (g : boolean := false);

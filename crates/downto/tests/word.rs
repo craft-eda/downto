@@ -1594,7 +1594,7 @@ const SHAPES: &[(&str, Gives)] = {
         ("process begin wait until rising_edge(c); y <= a; wait until rising_edge(c); end process;",
             Refused(Wait)),
         ("process (all) variable x : std_logic; begin y <= x; x := a; end process;", Refused(Unsettled)),
-        ("process (all) begin y <= f(a); end process;", Refused(Unknown)),
+        ("process (all) begin y <= f(a); end process;", Items(1)),
         ("process (all) begin for j in 0 to 1 loop o.g(j) <= a; end loop; end process;", Items(2)),
         ("process (all) begin y <= '0'; for j in v'range loop next when v(j) = '0'; y <= a; \
              exit when c = '1'; end loop; end process;", Items(1)),
@@ -1622,7 +1622,7 @@ const SHAPES: &[(&str, Gives)] = {
             Refused(Type)),
         ("process (all) begin y <= force a; end process;", Refused(Force)),
         ("y <= guarded a;", Refused(Unknown)),
-        ("y <= f(a);", Refused(Unknown)),
+        ("y <= f(a);", Items(1)),
         ("y <= a'last_value;", Refused(Attribute)),
         ("y <= a, c after 1 ns;", Refused(Delay)),
         ("y <= a after i * 1 ns;", Refused(Delay)),
@@ -1859,7 +1859,10 @@ fn a_process_statement_has_a_budget_of_steps() {
     let steps = |body: &str| {
         let text = format!(
             "entity top is port (a, b, c : in bit; v : in bit_vector(0 to 3)); end entity;\n\
-             architecture rtl of top is signal x, y : bit; signal w, z : bit_vector(0 to 3); begin\n\
+             architecture rtl of top is signal x, y : bit; signal w, z : bit_vector(0 to 3);\n\
+             function f(p : bit) return bit is begin return p; end function;\n\
+             procedure g(p : bit; variable q : out bit_vector) is variable r : bit; begin\n\
+             r := p; q := (r, r, r, r); end procedure; begin\n\
              process (all) variable n : bit_vector(0 to 3); begin {body} end process;\n\
              end architecture;\n"
         );
@@ -1906,6 +1909,12 @@ fn a_process_statement_has_a_budget_of_steps() {
         steps("x <= a; case v is when \"0101\" | \"0111\" => x <= b; when others => null; end case;"),
         1 + (1 + 3) + 2 + 2
     );
+    // The statement; the call, its parameter and its result; the statement in
+    // it; and the result put back.
+    assert_eq!(steps("x <= f(a);"), 1 + 3 + 1 + 1);
+    assert_eq!(steps("x <= f(f(a));"), 1 + 2 * (3 + 1 + 1));
+    // Two parameters, a local object and one part of each.
+    assert_eq!(steps("g(a, n); x <= n(0);"), 1 + (1 + 2 + 1 + 2) + 2 + 2 + 1);
 }
 
 /// A process with more edges than a set of them can have is refused, and so is
@@ -2476,6 +2485,62 @@ fn loops_and_cases_are_linear_and_need_no_stack() {
     };
     let thread = std::thread::Builder::new().stack_size(2 << 20);
     thread.spawn(run).unwrap().join().unwrap();
+}
+
+/// Calls behind each other, in each other and of a function by itself give
+/// entries that grow with the source and not faster, on a stack of 2 MiB
+/// (WS-9, WS-15).
+#[test]
+fn calls_are_linear_and_need_no_stack() {
+    let n = if cfg!(debug_assertions) { 150 } else { 2_000 };
+    let run = move || {
+        let count = |n: usize| {
+            let mut list = String::new();
+            for k in 1..=n {
+                let _ = writeln!(list, "g(t({k}), x, u({k}));");
+                let _ = writeln!(list, "x := f(f(x, a), t({k}));");
+            }
+            let (open, close) = ("f(".repeat(30), ", b)".repeat(30));
+            let text = format!(
+                "entity top is port (a, b : in bit; t : in bit_vector(1 to {n})); end entity;\n\
+                 architecture rtl of top is\nsignal y, z, q : bit; signal u : bit_vector(1 to {n});\n\
+                 function f(p, r : bit) return bit is begin\n\
+                 if p = '1' then return r; end if;\nreturn p xor r;\nend function;\n\
+                 function s(v : bit_vector; k : natural) return bit is begin\n\
+                 if k = 0 then return '0'; end if;\nreturn s(v, k - 1) xor v(k);\nend function;\n\
+                 procedure g(p : bit; variable r : inout bit; signal o : out bit) is begin\n\
+                 r := r xor p; o <= r;\nend procedure;\nbegin\n\
+                 y <= {open}a{close};\n\
+                 z <= s(t, {n});\n\
+                 process (all) variable x : bit; begin\nx := a;\n{list}q <= x;\nend process;\n\
+                 end architecture;\n"
+            );
+            let report = words(&text);
+            let counts = check_report(&report);
+            assert_eq!(counts, Counts::from([("items", 3)]), "{:?}", report.diagnostics.last());
+            let w = &report.units[0];
+            assert_eq!(w.items.len(), n + 3);
+            w.exprs.len() + w.items.len() + dump::word(&report).len() / 40
+        };
+        let (a, b) = (count(n), count(4 * n));
+        assert!(a > 6 * n && b < 5 * a, "{a} entries and {b}");
+    };
+    let thread = std::thread::Builder::new().stack_size(2 << 20);
+    thread.spawn(run).unwrap().join().unwrap();
+}
+
+/// An assertion in a procedure is one of the process, however often that calls
+/// it (WS-5, WS-9).
+#[test]
+fn an_assertion_in_a_procedure_is_listed_once() {
+    let report = words(
+        "entity top is port (a, b : in bit; y : out bit); end entity;\n\
+         architecture rtl of top is\n\
+         procedure check(x : bit) is begin assert x = '1'; end procedure;\nbegin\n\
+         process (all) begin check(a); check(b); y <= a; end process;\nend architecture;\n",
+    );
+    assert_eq!(check_report(&report), Counts::from([("items", 1)]));
+    assert_eq!(report.units[0].processes[0].assertions.len(), 1);
 }
 
 /// The JSON form of every table and variant, those of later versions of the
