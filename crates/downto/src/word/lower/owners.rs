@@ -8,7 +8,7 @@ use super::{Lower, Why};
 use crate::base::FastMap;
 use crate::design::{
     self, Binding, Connection, ExprId, Mode, ObjectKind, ProcessId, ProcessOrigin, RegionKind,
-    Resolution, Segment,
+    Resolution, Segment, Selector, SignalKind,
 };
 use crate::word::expr::operands;
 use crate::word::model::Driven;
@@ -114,6 +114,45 @@ impl Lower<'_> {
             && !self.external
             && unit.unknowns.is_empty()
             && (self.owners.get_or_init(|| self.find_owners())).is_only(id, of, part)
+    }
+
+    /// Whether the signal keeps its value while the driver of the process `id`
+    /// for the part is off: it is of kind `register` and has no other source
+    /// (LRM 14.7.3.2).
+    pub(super) fn keeps_when_off(&self, id: ProcessId, of: Driven, part: &Part) -> bool {
+        let unit = self.unit;
+        let Driven::Object(o) = of else { return false };
+        let ObjectKind::Signal {
+            resolution,
+            guarded: Some(SignalKind::Register),
+        } = &unit.objects[o.index()].kind
+        else {
+            return false;
+        };
+        // A composite that is resolved as a whole has the sources of all its
+        // elements.
+        let mut way = part.clone();
+        let (mut r, mut depth) = (resolution, 0);
+        while let Some(s) = part.part.get(depth) {
+            r = match (r, s) {
+                (Resolution::Elements(r), Selector::Index(_)) => r,
+                (Resolution::Fields(list), Selector::Field(f)) => match list.get(*f as usize) {
+                    Some(r) => r,
+                    None => return false,
+                },
+                (Resolution::Function(_), _) => {
+                    way.leave(depth);
+                    break;
+                }
+                // The elements of a slice are resolved apart.
+                (Resolution::Elements(_), Selector::Slice(_)) => break,
+                _ => return false,
+            };
+            depth += 1;
+        }
+        !self.external
+            && unit.unknowns.is_empty()
+            && (self.owners.get_or_init(|| self.find_owners())).is_only(id, of, &way)
     }
 
     fn find_owners(&self) -> Owners {

@@ -555,7 +555,7 @@ impl<'a> Lower<'a> {
             }
         }
         for i in items {
-            if let ItemKind::Latch { enable, .. } = &i.kind {
+            if let ItemKind::Latch { enable, .. } | ItemKind::Tristate { enable, .. } = &i.kind {
                 later(faults, self.out.exprs[enable.index()].span, what);
             }
         }

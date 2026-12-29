@@ -223,7 +223,7 @@ impl<'a> Lower<'a> {
 
     /// The value `x` with `hold` in place of each value that it chooses or
     /// updates and that `is` says.
-    fn holding(
+    pub(super) fn holding(
         &mut self,
         run: &mut Run<'a>,
         x: ExprId,

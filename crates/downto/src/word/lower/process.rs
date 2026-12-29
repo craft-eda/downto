@@ -9,7 +9,12 @@
 //! assignment to it counts. An if statement executes each of its branches from
 //! the same slots and joins what they leave there, and so does a case statement
 //! ([`super::cases`]). A loop is executed iteration by iteration
-//! ([`super::flow`]). A variable is replaced by its value where it is read.
+//! ([`super::flow`]). A variable is replaced by its value where it is read, and
+//! the signal GUARD of a block by its condition.
+//!
+//! An assignment of `null` gives a driver a value that stands for its being off.
+//! Before the items are made it becomes the value from before the run where the
+//! signal keeps that, and the item is a three-state driver where not.
 //!
 //! What a process reads and does is looked at as it is executed. Its
 //! expressions stand behind those of the unit until the end. Then only those
@@ -22,13 +27,13 @@ use super::parts::{Assigned, Atoms, Part, joined};
 use super::register::Kept;
 use super::stored::{HOLD, STATE};
 use super::{
-    Assigns, Data, Entries, Fault, Faults, Lost, Lower, Off, Piece, Waits, When, Why, insert,
+    Assigns, Data, Entries, Fault, Faults, Lost, Lower, OFF, Off, Piece, Waits, When, Why, insert,
     later, place, twice,
 };
 use crate::base::{FastMap, FastSet};
 use crate::design::{
     self, Association, Callee, Choice, ExprId, GlobalOrigin, Init, Known, ObjectId, ObjectKind,
-    ProcessId, Selector, SpanId, StmtId, StmtKind, TypeId, Value,
+    ProcessId, ProcessOrigin, Selector, SpanId, StmtId, StmtKind, TypeId, Value,
 };
 use crate::word::activity::is_edge;
 use crate::word::expr::operands;
@@ -152,6 +157,8 @@ enum Eval {
     Short(ExprId),
     /// The name of a part of a variable, whose indexes have theirs.
     Read(ExprId),
+    /// The signal GUARD, whose condition has its value.
+    Guard(ExprId, ExprId),
 }
 
 /// The state of an execution.
@@ -185,6 +192,16 @@ pub(super) struct Run<'a> {
     pub has_loop: bool,
     /// Whether it can call a subprogram.
     pub has_call: bool,
+    /// Whether it is a concurrent signal assignment.
+    pub is_assignment: bool,
+    /// The values of conditions of a guard, with the signal GUARD that has an
+    /// event where they change.
+    pub guards: FastMap<ExprId, ObjectId>,
+    /// Whether an assignment turns a driver off.
+    has_off: bool,
+    /// The atoms that a run leaves off and whose signal does not keep its value
+    /// then.
+    pub off: FastSet<usize>,
     /// The expressions of such a process that have been looked at.
     checked: FastSet<ExprId>,
     /// The names that are assigned, where these are asked for.
@@ -355,6 +372,10 @@ impl<'a> Lower<'a> {
             changes: 0,
             has_loop,
             has_call: !reached.is_empty(),
+            is_assignment: self.unit.processes[id.index()].origin == ProcessOrigin::Assignment,
+            guards: FastMap::default(),
+            has_off: false,
+            off: FastSet::default(),
             checked: FastSet::default(),
             written: is_open.then(Written::default),
             cases: Cases::default(),
@@ -378,7 +399,11 @@ impl<'a> Lower<'a> {
             Some(names) => self.outcomes_apart(&mut run, names, types, waits, faults),
         };
         let (mut items, states) = match outcomes {
-            Some((start, outcomes)) => {
+            Some((mut start, mut outcomes)) => {
+                if run.has_off {
+                    let all = start.iter_mut().chain(&mut outcomes).collect();
+                    self.kept_when_off(&mut run, id, all, faults);
+                }
                 self.results(&mut run, id, waits, &start, &outcomes, first, faults)
             }
             None => Default::default(),
@@ -460,6 +485,8 @@ impl<'a> Lower<'a> {
             .collect();
         run.reads.clear();
         run.own.clear();
+        run.guards.clear();
+        run.has_off = false;
         run.edges = Edges::default();
         run.facts.clear();
         run.frames.clear();
@@ -813,9 +840,13 @@ impl<'a> Lower<'a> {
                 // `unaffected` is a null statement (LRM 10.5.2.1).
                 StmtKind::SignalAssign { waveform, .. } if waveform.is_empty() => {}
                 StmtKind::SignalAssign { target, .. } => {
-                    let leaf = self.leaf(s, faults);
-                    let delay = leaf.as_ref().and_then(|l| l.delay);
-                    let value = leaf.map(|l| l.value);
+                    let (value, delay) = self.waveform(s, faults).unwrap_or_default();
+                    if value.is_none() {
+                        if !self.turn_off(run, *target, delay, s.span, faults) {
+                            return false;
+                        }
+                        continue;
+                    }
                     if !self.assign(run, *target, value, delay, true, s.span, faults) {
                         return false;
                     }
@@ -1217,6 +1248,10 @@ impl<'a> Lower<'a> {
                     }
                     let kind = &self.unit.exprs[e.index()].kind;
                     below.clear();
+                    if let Some(c) = self.guard(e) {
+                        todo.extend([Eval::Guard(e, c), Eval::Enter(c, true)]);
+                        continue;
+                    }
                     let is_read = outermost
                         && match kind {
                             design::ExprKind::Object(o) => self.is_variable(*o),
@@ -1272,6 +1307,15 @@ impl<'a> Lower<'a> {
                     self.build_value::<CALLS>(run, e, &below);
                 }
                 Eval::Short(e) => self.after_left(run, e, &mut todo),
+                Eval::Guard(e, c) => {
+                    let value = run.value(c);
+                    if let (Some(x), design::ExprKind::Object(o)) =
+                        (value, &self.unit.exprs[e.index()].kind)
+                    {
+                        run.guards.insert(x, *o);
+                    }
+                    run.put(e, value);
+                }
                 Eval::Read(e) => {
                     let value = self.read(run, e, faults);
                     run.put(e, value);
@@ -1610,6 +1654,34 @@ impl<'a> Lower<'a> {
         self.store(run, target, data, delay, is_signal, span, faults)
     }
 
+    /// Execute an assignment of `null` (LRM 10.5.2.2). False if that takes too
+    /// many steps.
+    fn turn_off(
+        &mut self,
+        run: &mut Run<'a>,
+        target: ExprId,
+        mut delay: Option<Option<Delay>>,
+        span: SpanId,
+        faults: &mut Faults<'_>,
+    ) -> bool {
+        if let (true, Some(Some(d))) = (run.is_assignment, delay) {
+            let message = format!(
+                "the driver is disconnected {} fs after the guard becomes false (LRM 7.4, 11.6)",
+                d.after
+            );
+            faults.add(Reason::Disconnection, span, message);
+            delay = None;
+        }
+        self.evaluate_indexes(run, target, faults);
+        let x = &self.unit.exprs[target.index()];
+        let off = match x.ty {
+            Known::Known(t) => Some(self.entry(&mut run.entries, t, ExprKind::Design(OFF), x.span)),
+            Known::Unknown(_) => None,
+        };
+        run.has_off = true;
+        self.store(run, target, off, delay, true, span, faults)
+    }
+
     /// Give the index expressions of the name `target` their values.
     #[inline]
     pub(super) fn evaluate_indexes(
@@ -1710,13 +1782,18 @@ impl<'a> Lower<'a> {
             );
             faults.add(Reason::Unknown, x.span, message);
         }
+        let is_off = data.is_some_and(|x| self.is_off(x));
         let data = data.zip(ty).map(|(x, t)| {
+            if is_off {
+                return x;
+            }
             let at = self.out.exprs[x.index()].span;
             self.fitted(&mut run.entries, x, t, at)
         });
         let origin = run.origin(Origin::At(span));
         let new = New {
             data,
+            is_off,
             delay,
             origin,
             span: x.span,
@@ -1838,6 +1915,18 @@ impl<'a> Lower<'a> {
             };
             let atom = &run.atoms.list[i];
             let held = match (new.data, &rest) {
+                (Some(_), Some(_)) if new.is_off => match all {
+                    true => {
+                        let ty = self.types.of(atom.shape);
+                        let kind = ExprKind::Design(OFF);
+                        Held::Value(self.entry(&mut run.entries, ty, kind, new.span))
+                    }
+                    false => {
+                        let what = "a driver that is turned off in part, next to or by an index that is not static,";
+                        later(faults, new.span, what);
+                        Held::Fault
+                    }
+                },
                 (Some(x), Some(rest)) => {
                     // The elements that the atom and the target have in common.
                     let common = match all {
@@ -2056,7 +2145,7 @@ impl<'a> Lower<'a> {
         let parts = self.values(run, first);
         self.off_in_part(run, &items, &of, &parts, first, faults);
         self.keeps(run, id, &items, &of, &parts, first, faults);
-        let reads = self.reads(&items, first);
+        let reads = self.reads(run, &items, first);
         self.waits_for(waits.on, reads, faults);
         if waits.when == When::First {
             let late = of.iter().map(|i| late.contains(i)).collect();
@@ -2135,13 +2224,25 @@ impl<'a> Lower<'a> {
         for o in outcomes {
             values.push(self.left(run, o, i));
         }
+        if run.off.contains(&i) {
+            return self.tristate(run, i, outcomes, &values, faults);
+        }
         let mut initial = None;
         if run.signals[i] {
+            let read = values[0];
             if delay.flatten().is_none() {
                 self.own_reads(run, id, i, &mut values, hold, faults)?;
             }
             if self.reads_of(run, values[0]) & STATE != 0 {
+                let kept = values.clone();
                 initial = self.mirrored(run, i, all, &mut values, hold, faults)?;
+                // Where it keeps what the signal had, that is its own value at
+                // the start and not the one of the variable.
+                if let (Some(x), true) = (&initial, kept[0] != read)
+                    && x.value != self.initial(run, i, faults)?.value
+                {
+                    (initial, values) = (None, kept);
+                }
             }
         }
         let is_one = values.iter().all(|x| *x == values[0]);
@@ -2227,7 +2328,10 @@ impl<'a> Lower<'a> {
         }
         let mut names = Vec::with_capacity(on.len());
         for e in on {
-            if name(self.unit, &self.types, *e).is_some() {
+            if self.guard(*e).is_some() {
+                let what = "a process that waits for the signal GUARD before its first run";
+                later(faults, self.unit.exprs[e.index()].span, what);
+            } else if name(self.unit, &self.types, *e).is_some() {
                 let x = self.copy(&mut run.entries, *e);
                 names.extend(self.or_fault(x, faults));
             }
@@ -2503,8 +2607,10 @@ impl<'a> Lower<'a> {
     }
 
     /// The signals that the items have to run for, in the order of the source:
-    /// all they read, but not for the data of a clock branch.
-    fn reads(&self, items: &[Item], first: usize) -> Vec<(Name, SpanId)> {
+    /// all they read, but not for the data of a clock branch. For the condition of
+    /// a guard that is the signal GUARD. An edge in it can end while GUARD stays
+    /// TRUE, so the data of its clock branch counts too.
+    fn reads(&self, run: &Run<'_>, items: &[Item], first: usize) -> Vec<(Name, SpanId)> {
         let exprs = &*self.out.exprs;
         let mut seen = vec![[false; 2]; exprs.len() - first];
         let mut out = Vec::new();
@@ -2517,7 +2623,18 @@ impl<'a> Lower<'a> {
                     ..
                 } => {
                     below.extend(asynchronous.iter().flat_map(|a| [a.condition, a.value]));
-                    below.extend(clocks.iter().map(|c| c.edge.clock));
+                    for c in clocks {
+                        let edges = run.edges.list.iter().filter(|e| e.name == c.edge.clock);
+                        for e in edges {
+                            match e.guard {
+                                Some(g) => {
+                                    below.push(c.data);
+                                    out.push((self.guard_name(g), e.span));
+                                }
+                                None => below.push(e.name),
+                            }
+                        }
+                    }
                 }
                 _ => i.operands(&mut below),
             }
@@ -2529,6 +2646,10 @@ impl<'a> Lower<'a> {
                 continue;
             }
             let e = &exprs[x.index()];
+            if let Some(g) = run.guards.get(&x) {
+                out.push((self.guard_name(*g), e.span));
+                continue;
+            }
             if outermost && let Some(n) = name_in(self.unit, &self.types, exprs, x) {
                 todo.extend(n.dynamic.iter().map(|d| (*d, true)));
                 if self.is_signal(n.of) {
@@ -2552,6 +2673,22 @@ impl<'a> Lower<'a> {
         }
         out.sort_by_key(|(n, s)| (self.of.span(*s), n.of));
         out
+    }
+
+    /// The name of a signal GUARD.
+    fn guard_name(&self, o: ObjectId) -> Name {
+        let of = Driven::Object(o);
+        let shape = self.shape(of, &[]);
+        Name {
+            of,
+            part: Vec::new(),
+            order: Vec::new(),
+            end: None,
+            dynamic: Vec::new(),
+            shape,
+            view: shape.unwrap_or(Shape::from(TypeId(0))),
+            rest: Vec::new(),
+        }
     }
 
     /// Leave only those of the expressions from `first` on, and of the
@@ -2647,6 +2784,8 @@ const FORCED: &str = "a signal is forced or released (LRM 10.5.2.1)";
 pub(super) struct New {
     /// The value as one of the subtype of the target; none with a fault.
     pub data: Option<ExprId>,
+    /// Whether that stands for a driver that is off.
+    pub is_off: bool,
     pub delay: Option<Option<Delay>>,
     pub origin: Option<u32>,
     pub span: SpanId,
