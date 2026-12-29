@@ -581,12 +581,7 @@ impl<'a> Lower<'a> {
         let on = match &p.sensitivity {
             Sensitivity::List(on) | Sensitivity::Inferred(on) => Some(on.as_slice()),
             // An assignment without a signal to read runs once (LRM 11.6, note 1).
-            // So does a call (LRM 11.4).
-            Sensitivity::None
-                if matches!(p.origin, ProcessOrigin::Assignment | ProcessOrigin::Call) =>
-            {
-                Some(&[][..])
-            }
+            Sensitivity::None if p.origin == ProcessOrigin::Assignment => Some(&[][..]),
             Sensitivity::None => None,
         };
         if let Some(on) = on {
