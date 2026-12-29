@@ -463,7 +463,11 @@ impl<'a> Analyser<'a> {
                             } else {
                                 self.classes.expr(x)
                             };
-                            c != StaticClass::None
+                            match c {
+                                StaticClass::None => false,
+                                StaticClass::Local => true,
+                                _ => !self.is_of_a_call(x),
+                            }
                         }
                         _ => false,
                     })
@@ -479,6 +483,25 @@ impl<'a> Analyser<'a> {
             arena: self.arena,
             expr: best,
         }
+    }
+
+    /// Whether the static expression `e` has an attribute of an object that a
+    /// call elaborates: a parameter or an object that a subprogram declares
+    /// (LRM 14.6). Its value differs between calls, as the length of a
+    /// parameter does, so no name that holds in all of them has it.
+    fn is_of_a_call(&self, e: ExprId) -> bool {
+        let mut todo = vec![e];
+        while let Some(e) = todo.pop() {
+            let e = self.expr(e);
+            if let Expr::Attribute { prefix, .. } = e
+                && let Some(Res::Def(Def::Decl(k))) = self.res.get(&self.chain(*prefix).end())
+                && crate::infer::is_object_of_a_call(self.db, k)
+            {
+                return true;
+            }
+            hir::expr_children(e, &mut todo);
+        }
+        false
     }
 
     /// The object that `name` names as a whole.
