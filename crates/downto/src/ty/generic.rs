@@ -25,7 +25,7 @@
 //! denotes, and every check of a generic map, is expression typing's.
 use super::arena::Typer;
 use super::model::*;
-use crate::base::FastSet;
+use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project};
 use crate::hir::{self, Actual as HirActual, DeclData, DeclId, DeclKind, ExprId, ItemTree};
 use crate::hir::{EntryKind, ListKind, Owner, RegionData, RegionId};
@@ -233,7 +233,7 @@ pub(super) fn actuals_of(t: &mut Typer<'_>, site: &Container) -> Option<Instance
             signature,
             subprogram: true,
         } => {
-            let (k, fits) = uninstantiated_subprogram(t, name, signature.as_ref())?;
+            let (k, fits) = uninstantiated_subprogram(t, site, name, signature.as_ref())?;
             (k.map(Uninstantiated::Subprogram), fits)
         }
         Target::Named { name, .. } => {
@@ -382,6 +382,7 @@ fn precedes(db: &dyn Db, p: &Container, k: &DeclKey) -> bool {
 /// are left, and for what name resolution reported.
 fn uninstantiated_subprogram(
     t: &mut Typer<'_>,
+    site: &Container,
     name: ExprId,
     signature: Option<&hir::Signature>,
 ) -> Option<(Option<DeclKey>, bool)> {
@@ -417,7 +418,7 @@ fn uninstantiated_subprogram(
         .collect();
     let mut found: Vec<DeclKey> = subprograms
         .iter()
-        .filter(|k| is_uninstantiated_subprogram(t.db(), k))
+        .filter(|k| crate::resolve::is_uninstantiated_subprogram(t.db(), k))
         .cloned()
         .collect();
     // The same one named by several aliases is one subprogram.
@@ -429,11 +430,11 @@ fn uninstantiated_subprogram(
     if let Some(sig) = signature
         && subprograms.len() > 1
     {
-        let wanted = t.signature_of(sig);
+        let wanted = InstanceSignature::new(t, site, sig, &found);
         let mut fits = |k: &DeclKey| {
-            let wanted = wanted.as_ref()?;
             let p = t.type_of(k);
-            matches!(p, DeclTy::Subprogram(p) if p.signature() == *wanted).then(|| k.clone())
+            matches!(p, DeclTy::Subprogram(p) if wanted.as_ref()?.matches(&p.signature()))
+                .then(|| k.clone())
         };
         let matched: Vec<DeclKey> = found.iter().filter_map(&mut fits).collect();
         if matched.is_empty()
@@ -449,6 +450,92 @@ fn uninstantiated_subprogram(
         [one] => Some((Some(one.clone()), true)),
         _ => None,
     }
+}
+
+/// What a type mark of the signature in a subprogram instantiation denotes.
+enum InstanceMark {
+    /// The formal generic types of its name: one of each uninstantiated
+    /// subprogram that has one.
+    Generic(Vec<DeclKey>),
+    /// A base type.
+    Type(Ty),
+}
+
+/// The signature in a subprogram instantiation. The formal generic types of
+/// the uninstantiated subprograms that the name before it denotes are visible
+/// by selection in it, and hide every other declaration of their names, for
+/// the other subprograms of the name too (LRM 4.4, 12.3 r).
+struct InstanceSignature {
+    params: Vec<InstanceMark>,
+    result: Option<InstanceMark>,
+}
+
+impl InstanceSignature {
+    /// The signature `sig` of the instantiation `site`, whose name denotes the
+    /// uninstantiated subprograms `named`. None where a mark is not known.
+    fn new(
+        t: &mut Typer<'_>,
+        site: &Container,
+        sig: &hir::Signature,
+        named: &[DeclKey],
+    ) -> Option<Self> {
+        let mut types: FastMap<Name, Vec<DeclKey>> = FastMap::default();
+        for k in named {
+            for f in generics(t.db(), &Uninstantiated::Subprogram(k.clone())) {
+                if matches!(f.kind, DeclKind::InterfaceType) {
+                    types.entry(f.key.name.clone()).or_default().push(f.key);
+                }
+            }
+        }
+        let place = match site {
+            Container::Decl(k) => t.table().find(k),
+            Container::Unit(_) => None,
+        };
+        let mut mark = |e: ExprId| {
+            if let hir::Expr::Name(n) = t.expr(e) {
+                if let Some(list) = types.get(&n) {
+                    return Some(InstanceMark::Generic(list.clone()));
+                }
+                // Name resolution takes the generic types of subprograms that
+                // typing finds to be hidden or not named too.
+                if let Some(Res::Def(Def::Decl(k))) = t.res_of(e)
+                    && is_generic_type(t.db(), k)
+                {
+                    return t.directly_visible_type(place?, e).map(InstanceMark::Type);
+                }
+            }
+            t.signature_mark(e).ok().map(InstanceMark::Type)
+        };
+        Some(Self {
+            params: sig.params.iter().map(|&e| mark(e)).collect::<Option<_>>()?,
+            result: match sig.result {
+                Some(e) => Some(mark(e)?),
+                None => None,
+            },
+        })
+    }
+
+    /// Whether it matches the profile `p` (LRM 4.5.3).
+    fn matches(&self, p: &Signature) -> bool {
+        let same = |m: &InstanceMark, t: &Ty| match m {
+            InstanceMark::Generic(list) => {
+                matches!(t, Ty::Decl(k) if list.contains(&k.uninstantiated()))
+            }
+            InstanceMark::Type(m) => m == t,
+        };
+        self.params.len() == p.params.len()
+            && self.params.iter().zip(&p.params).all(|(m, t)| same(m, t))
+            && match (&self.result, &p.result) {
+                (Some(m), Some(t)) => same(m, t),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+fn is_generic_type(db: &dyn Db, k: &DeclKey) -> bool {
+    let kind = crate::resolve::decl_kind_query(db, k.arena.unit().file, k.uninstantiated());
+    matches!(kind, Some(DeclKind::InterfaceType))
 }
 
 /// The declared subprogram that the alias `k` denotes, if it is one of a
@@ -473,33 +560,6 @@ fn aliased_subprogram(t: &mut Typer<'_>, k: &DeclKey) -> Option<DeclKey> {
         }
     }
     Some(at)
-}
-
-/// Whether a declaration is an uninstantiated subprogram: one with a
-/// generic list and no generic map (LRM 4.2.1).
-pub fn is_uninstantiated_subprogram(db: &dyn Db, k: &DeclKey) -> bool {
-    let base = k.uninstantiated();
-    let Some(DeclKind::Subprogram {
-        generic: true,
-        form,
-        ..
-    }) = crate::resolve::decl_kind_query(db, base.arena.unit().file, base.clone())
-    else {
-        return false;
-    };
-    if form == hir::SubprogramForm::Instance {
-        return false;
-    }
-    let (file, ast, key) = super::arena::split(base.arena);
-    let table = crate::resolve::table_query(db, file, ast, key);
-    let Some(d) = table.find(&base) else {
-        return false;
-    };
-    let mapped = |tree: &ItemTree| tree.decl(d).region.is_some_and(|r| tree.has_generic_map(r));
-    !match base.arena {
-        Arena::Unit(u) => mapped(&hir::item_tree(db, u)),
-        Arena::Body(b) => mapped(&hir::body(db, b).locals),
-    }
 }
 
 /// The actual subtype of the generic type `k` when it is declared by a

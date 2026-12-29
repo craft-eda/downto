@@ -1054,7 +1054,9 @@ impl Engine<'_> {
         list: Vec<Rc<super::engine::Callee>>,
     ) -> Option<Vec<Rc<super::engine::Callee>>> {
         let generic = |s: &mut Self, ov: &Overload| match ov {
-            Overload::Decl(k) => ty::is_uninstantiated_subprogram(s.db, k) && !s.within_body_of(k),
+            Overload::Decl(k) => {
+                crate::resolve::is_uninstantiated_subprogram(s.db, k) && !s.within_body_of(k)
+            }
             Overload::Implicit(..) => false,
         };
         if !list.iter().any(|c| generic(self, &c.ov)) {

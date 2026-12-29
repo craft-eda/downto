@@ -9,7 +9,7 @@ use super::visible::{
 use super::{Arena, Def, Issue, NameUse, Pos, Res, ScopeId, Site, code};
 use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project};
-use crate::hir::{DeclKind, EntryKind, ItemTree, RegionId, Seg};
+use crate::hir::{DeclKind, EntryKind, ItemTree, RegionId, Seg, SubprogramForm};
 use crate::index::{Expect, UnitKind, UnitLookup, UnitSource, lookup_unit};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -306,6 +306,21 @@ pub(crate) fn uninstantiated_package(db: &dyn Db, c: &Container) -> bool {
         Container::Unit(u) => uninstantiated_unit(db, *u),
         Container::Decl(k) => uninstantiated_decl(db, k),
     }
+}
+
+/// Whether a declaration is an uninstantiated subprogram: one with a
+/// generic list and no generic map (LRM 4.2.1).
+pub(crate) fn is_uninstantiated_subprogram(db: &dyn Db, k: &super::DeclKey) -> bool {
+    let k = k.uninstantiated();
+    let Some(d) = table(db, k.arena).find(&k) else {
+        return false;
+    };
+    let it = items(db, k.arena);
+    let tree = it.tree();
+    let decl = tree.decl(d);
+    matches!(decl.kind, DeclKind::Subprogram { generic: true, form, .. }
+            if form != SubprogramForm::Instance)
+        && !decl.region.is_some_and(|r| tree.has_generic_map(r))
 }
 
 /// Whether a package unit has a generic list. Kept per unit: an expanded
