@@ -7,6 +7,7 @@
 //! [`Lower::plan`] executes its statement and finds the reasons against items
 //! for it. Only where there is none are its expressions copied and its items
 //! made, so nothing is left of a process that is refused.
+mod calls;
 mod cases;
 mod edges;
 mod flow;
@@ -253,6 +254,9 @@ pub(super) struct Lower<'a> {
     guards: FastSet<ObjectId>,
     /// The constants looked at for `'Z'`.
     off: FastMap<Driven, Off>,
+    calls: calls::Calls,
+    /// What the objects of the calls that are executed stand for.
+    bound: calls::Bound,
     /// The subprograms that each process declares, at any depth.
     declared: FastMap<ProcessId, Vec<u32>>,
     spare: process::Spare,
@@ -290,6 +294,8 @@ struct Entries {
     known: FastMap<u64, ExprId>,
     /// By expression of the design.
     copied: FastMap<ExprId, ExprId>,
+    /// The innermost call that is executed.
+    call: Option<SpanId>,
 }
 
 impl Entries {
@@ -304,6 +310,7 @@ impl Entries {
         }
         self.known.clear();
         self.copied.clear();
+        self.call = None;
     }
 }
 
@@ -348,6 +355,8 @@ pub(super) fn unit(
         modes,
         guards,
         off: FastMap::default(),
+        calls: calls::Calls::new(unit),
+        bound: calls::Bound::default(),
         declared: declared(unit),
         spare: process::Spare::default(),
         out: WordUnit {
@@ -433,9 +442,9 @@ impl<'a> Lower<'a> {
                 None
             }
             None if self.is_run(p) => {
-                if p.origin == ProcessOrigin::Process && self.hidden.has(self.of.span(p.span)) {
+                if p.origin == ProcessOrigin::Process && self.is_hidden(id) {
                     let what = "a process that declares a subprogram with an assignment to a \
-                                signal or a call of a procedure";
+                                signal or a call of a procedure and does not call it";
                     later(&mut faults, p.span, what);
                 }
                 if let Some(waits) = self.waits(p, &mut faults) {
@@ -491,13 +500,40 @@ impl<'a> Lower<'a> {
         });
     }
 
+    /// Whether the name `e` leads through an access value.
+    fn is_designated(&self, mut e: ExprId) -> bool {
+        loop {
+            e = match &self.unit.exprs[e.index()].kind {
+                design::ExprKind::Dereference(_) => return true,
+                design::ExprKind::Index { prefix, .. }
+                | design::ExprKind::Slice { prefix, .. }
+                | design::ExprKind::Field { prefix, .. }
+                | design::ExprKind::Convert(prefix) => *prefix,
+                _ => return false,
+            };
+        }
+    }
+
+    /// Whether the process declares a subprogram that can drive a signal and
+    /// that the design has not.
+    fn is_hidden(&self, id: ProcessId) -> bool {
+        let own = || {
+            let own = self.declared.get(&id).into_iter().flatten();
+            let own = own.map(|s| self.unit.subprograms[*s as usize].span);
+            own.map(|s| self.of.span(s)).collect()
+        };
+        let span = self.unit.processes[id.index()].span;
+        self.hidden.has(self.of.span(span), own)
+    }
+
     /// Whether [`Lower::run`] looks at the process: it has statements of its
     /// own, is an assertion, or is a conditional or selected assignment with an
     /// edge or with a path that assigns nothing.
     fn is_run(&self, p: &design::Process) -> bool {
         let kind = |s: &StmtId| &self.unit.stmts[s.index()].kind;
         let origin = match p.origin {
-            ProcessOrigin::Process => true,
+            ProcessOrigin::Process | ProcessOrigin::Call => true,
+            ProcessOrigin::Assignment if self.has_call(&p.body) => true,
             ProcessOrigin::Assertion => {
                 p.sensitivity != Sensitivity::None
                     && !p
@@ -543,7 +579,7 @@ impl<'a> Lower<'a> {
 
     /// How the process waits, if it does in one place that is the first or
     /// last of its statements (LRM 10.2, 11.3, RTL 6.1.3.2).
-    fn waits(&self, p: &'a design::Process, faults: &mut Faults<'_>) -> Option<Waits<'a>> {
+    fn waits(&mut self, p: &'a design::Process, faults: &mut Faults<'_>) -> Option<Waits<'a>> {
         let on = match &p.sensitivity {
             Sensitivity::List(on) | Sensitivity::Inferred(on) => Some(on.as_slice()),
             // An assignment without a signal to read runs once (LRM 11.6, note 1).
@@ -583,6 +619,13 @@ impl<'a> Lower<'a> {
                 _ => {}
             }
         }
+        let within = match calls && waits.is_empty() {
+            true => {
+                let reached = self.reached(&p.body);
+                self.waits_in(&reached)
+            }
+            false => None,
+        };
         let mut refuse = |span: SpanId, message: &str| {
             faults.add(Reason::Wait, span, message);
             None
@@ -593,14 +636,7 @@ impl<'a> Lower<'a> {
                     let span = self.unit.stmts[second.index()].span;
                     refuse(span, "the process waits in more than one place")
                 }
-                None if calls => {
-                    later(
-                        faults,
-                        p.span,
-                        "a process that can wait in a procedure alone",
-                    );
-                    None
-                }
+                None if let Some(span) = within => refuse(span, process::WAITS),
                 None => refuse(p.span, "the process does not wait"),
             };
         };
@@ -1039,6 +1075,10 @@ impl<'a> Lower<'a> {
                     design::ExprKind::Unknown(u) => faults.unknown(*u, x.span),
                     _ => match name_in(self.unit, &self.types, exprs, e) {
                         Some(name) => out.push(Piece { name, path }),
+                        None if self.is_designated(e) => {
+                            let message = "what an access value designates is assigned";
+                            faults.add(Reason::SideEffect, x.span, message);
+                        }
                         None => later(faults, x.span, "a target that is no name of an object"),
                     },
                 }
@@ -1145,7 +1185,7 @@ impl<'a> Lower<'a> {
         while let Some((e, outermost)) = next.take().or_else(|| todo.pop()) {
             let x = &self.unit.exprs[e.index()];
             self.check_type(x, faults);
-            if outermost && let Some(n) = name(self.unit, &self.types, e) {
+            if outermost && let Some(n) = self.name(e) {
                 self.check_object(n.of, x.span, faults);
                 todo.extend(n.dynamic.iter().map(|d| (*d, true)));
                 if let Some(End::Unknown(u)) = n.end {
@@ -1187,7 +1227,16 @@ impl<'a> Lower<'a> {
                     // The prefix is not read.
                     continue;
                 }
-                design::ExprKind::Call(c) => self.check_call(c, x.span, edges, faults),
+                design::ExprKind::Call(c) => {
+                    self.check_call(c, x.span, edges, faults);
+                    // The arguments of a call that is executed are looked at
+                    // there.
+                    if let Callee::Subprogram(_) = c.callee
+                        && self.calls.has(e)
+                    {
+                        continue;
+                    }
+                }
                 _ => {}
             }
             // The last operand is looked at first, so that the first one is
@@ -1344,7 +1393,7 @@ impl<'a> Lower<'a> {
                     faults.add(Reason::Foreign, span, format!("{name} has no body in VHDL"));
                 }
                 Body::Unknown(u) => faults.unknown(*u, span),
-                Body::Statements(_) => later(faults, span, "a call of a function with a body"),
+                Body::Statements(_) => {}
             },
         }
     }
@@ -1369,6 +1418,8 @@ impl<'a> Lower<'a> {
             Driven::State(_) => return,
         };
         match kind {
+            _ if !self.bound.is_empty()
+                && matches!(of, Driven::Object(o) if self.bound.contains_key(&o)) => {}
             ObjectKind::Port { .. } | ObjectKind::Signal { .. } => {}
             ObjectKind::Constant => match init {
                 Some(Init::Value(Known::Known(_))) => {}
@@ -1382,12 +1433,10 @@ impl<'a> Lower<'a> {
                 faults.add(Reason::SideEffect, span, "a file is read");
             }
             // Only the process that declares it names it, and has its value.
-            ObjectKind::Variable { shared: false } => {}
+            ObjectKind::Variable { shared: false } | ObjectKind::Parameter => {}
             // It has a value in each iteration.
             ObjectKind::LoopParameter => {}
-            ObjectKind::Parameter | ObjectKind::Bound => {
-                later(faults, span, "an object of a process or subprogram")
-            }
+            ObjectKind::Bound => later(faults, span, "an object of a process or subprogram"),
         }
     }
 
@@ -2105,12 +2154,27 @@ impl<'a> Lower<'a> {
     /// target of an assignment, or what a call can assign. What can assign to a
     /// signal that no expression tells is added to `lost`, and each force and
     /// release.
-    fn targets(&self, id: ProcessId, lost: &mut Vec<Lost>) -> Vec<(ExprId, Assigns)> {
+    /// The subprograms `reached` are those that it can call.
+    fn targets(
+        &self,
+        id: ProcessId,
+        reached: &[usize],
+        lost: &mut Vec<Lost>,
+    ) -> Vec<(ExprId, Assigns)> {
         let mut names = Vec::new();
         let mut todo: Vec<StmtId> = Vec::new();
-        for s in self.declared.get(&id).into_iter().flatten().rev() {
-            if let Body::Statements(list) = &self.unit.subprograms[*s as usize].body {
-                todo.extend(list.iter().rev());
+        let own = self.declared.get(&id).into_iter().flatten();
+        let own = own.map(|s| *s as usize);
+        let more = reached.iter().copied();
+        let more = more.filter(|s| !own.clone().any(|o| o == *s));
+        let mut list: Vec<usize> = own.clone().chain(more).collect();
+        list.reverse();
+        for s in list {
+            let s = &self.unit.subprograms[s];
+            match &s.body {
+                Body::Statements(list) => todo.extend(list.iter().rev()),
+                Body::Unknown(u) => lost.push((s.span, Why::Unknown(*u))),
+                Body::Foreign(_) => {}
             }
         }
         todo.extend(self.unit.processes[id.index()].body.iter().rev());
@@ -2136,14 +2200,18 @@ impl<'a> Lower<'a> {
                     Callee::Subprogram(s) => {
                         let parameters = &self.unit.subprograms[s.index()].parameters;
                         for (p, x) in parameters.iter().zip(&c.arguments) {
-                            let written = p.mode != Some(Mode::In);
-                            if p.class == ParameterClass::Signal && written {
-                                match x {
-                                    Some(x) => names.push((*x, Assigns::Signal)),
-                                    None => {
-                                        lose(Why::Form("a call without an actual for a signal"))
-                                    }
+                            let what = match p.class {
+                                _ if p.mode == Some(Mode::In) => continue,
+                                ParameterClass::Signal => Assigns::Actual,
+                                ParameterClass::Variable => Assigns::Variable,
+                                ParameterClass::Constant | ParameterClass::File => continue,
+                            };
+                            match x {
+                                Some(x) => names.push((*x, what)),
+                                None if what == Assigns::Actual => {
+                                    lose(Why::Form("a call without an actual for a signal"));
                                 }
+                                None => {}
                             }
                         }
                     }
@@ -2196,7 +2264,7 @@ impl<'a> Lower<'a> {
         let mut out = Vec::new();
         let mut targets: FastSet<ExprId> = FastSet::default();
         let mut names = Vec::new();
-        for (target, _) in self.targets(id, &mut Vec::new()) {
+        for (target, _) in self.targets(id, &[], &mut Vec::new()) {
             names.push(target);
             while let Some(e) = names.pop() {
                 // The assignments of a conditional assignment share theirs.
@@ -2226,6 +2294,8 @@ impl<'a> Lower<'a> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Assigns {
     Signal,
+    /// A signal or a part of it, by a call.
+    Actual,
     /// A signal, by a force or release.
     Force,
     Variable,
@@ -2316,7 +2386,7 @@ fn insert(
         ty,
         kind,
         span,
-        call: None,
+        call: entries.call,
     });
     next
 }

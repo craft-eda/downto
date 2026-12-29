@@ -2,7 +2,7 @@
 //! of [`super`], with their model (WS-9): a loop is executed iteration by
 //! iteration (LRM 10.10 to 10.12), and a case statement compares its selector
 //! with each choice (LRM 10.9).
-use super::{Ex, Maker, Now, NUMBER, PARTS, SIGNALS, STORES, St, all, compare};
+use super::{Ex, Kind, Maker, Now, NUMBER, PARTS, SIGNALS, STORES, St, all, compare};
 use crate::word::{LOGIC, MATCH, logic, number, table};
 use std::rc::Rc;
 use std::fmt::Write as _;
@@ -50,7 +50,7 @@ type Number = Rc<dyn Fn(&Now) -> i64>;
 
 /// The choices of an alternative, with what they are chosen for.
 pub struct Choices {
-    text: String,
+    pub text: String,
     is: Matches,
 }
 
@@ -447,9 +447,11 @@ impl Maker<'_> {
     }
 }
 
-pub fn show(s: &St, out: &mut String) {
-    match s {
-        St::Loop { depth, label, pace, body } => {
+/// The loop `s` with the text of its body.
+pub fn show_loop(s: &St, body: &str, out: &mut String) {
+    let St::Loop { depth, label, pace, .. } = s else {
+        unreachable!("it is a loop");
+    };
             let (head, start) = match pace {
                 Pace::For { text, .. } => (format!("l{label} : for j{depth} in {text} loop\n"), String::new()),
                 Pace::While(k, more) => {
@@ -464,8 +466,16 @@ pub fn show(s: &St, out: &mut String) {
             };
             out.push_str(&head);
             out.push_str(&start);
-            super::show(body, out);
+            out.push_str(body);
             let _ = writeln!(out, "end loop l{label};");
+}
+
+pub fn show(s: &St, out: &mut String) {
+    match s {
+        St::Loop { body, .. } => {
+            let mut text = String::new();
+            super::show(body, &mut text);
+            show_loop(s, &text, out);
         }
         St::Jump { is_next, label, condition, .. } => {
             out.push_str(if *is_next { "next" } else { "exit" });
@@ -661,7 +671,7 @@ pub fn unrolled(body: &[St], now: &mut Now, out: &mut String) -> bool {
 #[test]
 fn loops_and_cases_change_what_their_source_does() {
     let count = number("WORD_LOOPS", if cfg!(debug_assertions) { 150 } else { 1500 });
-    let (forms, latches, stores, edges) = compare(count, true);
+    let (forms, latches, stores, edges) = compare(count, Kind::Flow);
     let items: usize = forms.values().map(|f| f.0).sum();
     assert!(forms.values().all(|f| f.0 > 0), "{forms:?}");
     assert!(latches as u64 * 20 > count && stores as u64 * 50 > count);

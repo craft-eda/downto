@@ -70,8 +70,8 @@ fn is_inert(db: &dyn Db, project: Project, k: &DeclKey) -> bool {
 }
 
 /// The processes that declare a subprogram with a statement that can drive a
-/// signal. Each has a driver for that signal, whether or not it calls the
-/// subprogram (LRM 14.7.2), and the design has only those that are called.
+/// signal and that is not called. Each has a driver for that signal too (LRM
+/// 14.7.2), and the design has only the subprograms that are called.
 pub(super) struct Drivers<'a> {
     db: &'a dyn Db,
     files: FastMap<FileId, SourceFile>,
@@ -89,7 +89,8 @@ impl<'a> Drivers<'a> {
     }
 
     /// Whether the process statement at `at`, or with its label there, is one.
-    pub fn has(&self, at: SourceSpan) -> bool {
+    /// The design has the subprograms with their names at `called`.
+    pub fn has(&self, at: SourceSpan, called: impl FnOnce() -> Vec<SourceSpan>) -> bool {
         let file = self.files.get(&self.design.files[at.file as usize].id);
         let Some(file) = file else { return false };
         let range = at.start..at.end;
@@ -100,34 +101,69 @@ impl<'a> Drivers<'a> {
             next = n.child_containing(&range);
         }
         let part = next.and_then(|p| p.first_child_of(SyntaxKind::DeclarativePart));
-        part.is_some_and(|p| {
-            let mut declared = p.descendants().filter(|n| {
-                use SyntaxKind::{SubprogramBody, SubprogramInstantiation};
-                matches!(n.kind(), SubprogramBody | SubprogramInstantiation)
-            });
-            declared.any(|s| s.kind() != SyntaxKind::SubprogramBody || can_drive(&s))
+        let Some(part) = part else { return false };
+        // The bodies, each before those in it, and where a statement is that can
+        // drive a signal.
+        let (mut bodies, mut drives) = (Vec::new(), Vec::new());
+        // These hold no subprogram.
+        let is_plain = |n: &SyntaxNode| {
+            use SyntaxKind as K;
+            matches!(
+                n.kind(),
+                K::VariableDeclaration
+                    | K::ConstantDeclaration
+                    | K::AliasDeclaration
+                    | K::SubtypeDeclaration
+                    | K::FileDeclaration
+            )
+        };
+        let mut todo = vec![part];
+        while let Some(n) = todo.pop() {
+            let first = todo.len();
+            todo.extend(n.children().filter(|n| !is_plain(n)));
+            todo[first..].reverse();
+            match n.kind() {
+                SyntaxKind::SubprogramInstantiation => return true,
+                SyntaxKind::SubprogramBody => bodies.push(n.text_range()),
+                k if can_drive(k) => drives.push(n.text_range().start),
+                _ => {}
+            }
+        }
+        if bodies.is_empty() || drives.is_empty() {
+            return false;
+        }
+        // A name stands at the head of its own body, before those in it.
+        let mut is_called = vec![false; bodies.len()];
+        for s in called().iter().filter(|s| s.file == at.file) {
+            let before = bodies.partition_point(|b| b.start <= s.start);
+            if let Some(b) = before.checked_sub(1)
+                && s.start < bodies[b].end
+            {
+                is_called[b] = true;
+            }
+        }
+        bodies.iter().zip(is_called).any(|(b, is_called)| {
+            let first = drives.partition_point(|d| *d < b.start);
+            !is_called && drives.get(first).is_some_and(|d| *d < b.end)
         })
     }
 }
 
-/// Whether a statement in the subprogram assigns to a signal, by a force or
-/// release too, or calls a procedure, which can have one as a parameter.
-fn can_drive(body: &SyntaxNode) -> bool {
+/// Whether a statement of this kind assigns to a signal, by a force or release
+/// too, or calls a procedure, which can have one as a parameter.
+fn can_drive(kind: SyntaxKind) -> bool {
     use SyntaxKind as K;
-    let is = |n: SyntaxNode| {
-        matches!(
-            n.kind(),
-            K::SimpleSignalAssignment
-                | K::ConditionalSignalAssignment
-                | K::SelectedSignalAssignment
-                | K::SimpleForceAssignment
-                | K::ConditionalForceAssignment
-                | K::SelectedForceAssignment
-                | K::SimpleReleaseAssignment
-                | K::ProcedureCallStatement
-        )
-    };
-    body.descendants().any(is)
+    matches!(
+        kind,
+        K::SimpleSignalAssignment
+            | K::ConditionalSignalAssignment
+            | K::SelectedSignalAssignment
+            | K::SimpleForceAssignment
+            | K::ConditionalForceAssignment
+            | K::SelectedForceAssignment
+            | K::SimpleReleaseAssignment
+            | K::ProcedureCallStatement
+    )
 }
 
 /// Whether a text can have an external name, which begins with `<<`.
