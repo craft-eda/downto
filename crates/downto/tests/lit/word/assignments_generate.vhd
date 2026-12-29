@@ -11,7 +11,7 @@
 -- CHECK-NEXT: process in block 4 at t.vhd:{{[0-9.]+}}: items 1
 -- CHECK-NEXT: item 1: assign y(0) : type 2, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: a(0)
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of y: item 0, item 1; elements resolved
 -- CHECK: unit 1: work.top(rtl)
 -- FILE: t.vhd
 library ieee;

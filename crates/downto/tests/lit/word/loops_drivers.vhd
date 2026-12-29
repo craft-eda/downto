@@ -41,7 +41,10 @@
 -- CHECK-NEXT: enable: false
 -- CHECK-NEXT: data: hold
 -- CHECK-NEXT: initial: (0, 0) (0 to 1), default
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0, item 1, item 2, item 3; elements resolved
+-- CHECK-NEXT: sources of r: item 4, item 5; elements resolved
+-- CHECK-NEXT: sources of m: item 8; elements resolved
+-- CHECK-NEXT: sources of s: item 6, item 7; elements elements resolved
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

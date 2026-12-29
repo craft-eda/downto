@@ -13,9 +13,9 @@ use super::{AND, Eval, LOGIC, NOT, Reused, V, X01, check_report, logic, number, 
 use downto::api::{ElabRequest, Severity, WordLimits};
 use downto::design::{self, ExprId, ObjectId};
 use downto::dump;
-use downto::word::{Driven, ExprKind, ItemKind, Off, Outcome, Start};
+use downto::word::{Driven, ExprKind, Forced, ItemKind, Off, Outcome, Rule, Source, Start};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 /// The inputs, with the index values from the left and how many values an
@@ -36,7 +36,7 @@ const TARGETS: usize = 4;
 const BLOCKS: usize = 3;
 
 /// The function `resolved` of two values (LRM 16.7).
-const RESOLVED: [&str; 9] = [
+pub const RESOLVED: [&str; 9] = [
     "UUUUUUUUU",
     "UXXXXXXXX",
     "UX0X0000X",
@@ -324,6 +324,9 @@ struct Forcer {
     text: String,
     /// Whether the process has a driver, by a parameter of mode `inout`.
     drives: bool,
+    /// Whether the table lists the process for the signal, which it does for a
+    /// force in the process itself too.
+    is_listed: bool,
 }
 
 struct Maker<'a> {
@@ -468,7 +471,7 @@ impl Maker<'_> {
         names.sort_unstable();
         let list: Vec<String> = names.into_iter().map(name).collect();
         let text = format!("f{k} : process ({}) begin\n{text}end if;\nend process;\n", list.join(", "));
-        Forcer { target: t, is_out, arms, on, declared, text, drives: form == 4 }
+        Forcer { target: t, is_out, arms, on, declared, text, drives: form == 4, is_listed: form == 0 || form == 4 }
     }
 
     fn value_of(&mut self, at: &[usize], indexed: bool) -> E {
@@ -747,6 +750,38 @@ fn guarded_drivers_change_when_their_source_does() {
             *found.entry(kind.into()).or_default() += 1;
         }
         *found.entry("forced".into()).or_default() += forcers.len();
+        // The table has each driver once more, and tells what is forced.
+        for (t, target) in targets.iter().enumerate() {
+            let (object, _) = signals.iter().find(|(_, s)| **s == INPUTS.len() + t).unwrap();
+            let entry = w.signals.iter().find(|s| s.signal == Driven::Object(*object));
+            let label = |p: design::ProcessId| {
+                d.unit.processes[p.index()].label.as_ref().unwrap().as_str().to_string()
+            };
+            let of = entry.iter().flat_map(|s| &s.sources).map(|x| match x {
+                Source::Item(i) => label(w.items[i.index()].process),
+                Source::Process(p) => label(*p),
+                x => panic!("{x:?}: {}", shown()),
+            });
+            let of: BTreeSet<String> = of.collect();
+            let drivers = list.iter().enumerate();
+            let drivers = drivers.filter(|(_, p)| p.drivers.keys().any(|k| k.0 == t));
+            let mut expected: BTreeSet<String> = drivers.map(|(k, _)| format!("p{k}")).collect();
+            for (k, _) in forcers.iter().enumerate().filter(|(_, f)| f.is_listed && f.target == t) {
+                expected.insert(format!("f{k}"));
+            }
+            assert_eq!(of, expected, "t{t}: {}", shown());
+            let is_forced = |is_out| forcers.iter().any(|f| f.target == t && f.is_out == is_out);
+            let forced = Forced { driving: is_forced(true), effective: is_forced(false) };
+            assert_eq!(entry.map(|s| s.forced).unwrap_or_default(), forced, "t{t}: {}", shown());
+            if let Some(s) = entry {
+                let is_array = target.len > 1;
+                let is_right = match &s.resolution {
+                    Rule::Elements(r) => is_array && **r == Rule::Resolved,
+                    r => !is_array && *r == Rule::Resolved,
+                };
+                assert!(is_right, "t{t}: {}", shown());
+            }
+        }
         let initial = |i: &downto::word::Item| match &i.kind {
             ItemKind::Register { initial, .. } | ItemKind::Latch { initial, .. } => {
                 Some(super::from_value(&initial.value))

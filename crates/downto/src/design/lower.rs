@@ -14,6 +14,7 @@ mod process;
 mod shaping;
 mod stmt;
 mod subprogram;
+pub(crate) use subprogram::evaluated;
 
 use super::model::{self, *};
 use crate::base::{FastMap, FastSet, Name};
@@ -2523,7 +2524,7 @@ fn value_of_constant(v: &eval::Value) -> Option<Value> {
 /// A value of evaluation; none for one that holds a file, a protected object
 /// or an access value other than null, which belongs to the evaluation that
 /// made it.
-fn value(v: &eval::Value) -> Option<Value> {
+pub(crate) fn value(v: &eval::Value) -> Option<Value> {
     Some(match v {
         eval::Value::Int(i) => Value::Integer(*i),
         eval::Value::Real(r) => Value::Real(Real::new(r.get())),

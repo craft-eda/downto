@@ -10,7 +10,8 @@
 -- CHECK-NEXT: data: select (a = '1'): (a and b), else b
 -- CHECK-NEXT: process in block 0 at t.vhd:141..173: refused (delay) at t.vhd:160..161: the waveform has 2 elements
 -- CHECK-NEXT: without item: y
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of x: item 0; unresolved
+-- CHECK-NEXT: sources of y: process 1; unresolved
 -- CHECK-NEXT: t.vhd:160..161: warning[DT0710]: the driver of y has no item: the waveform has 2 elements (in work.top(rtl))
 -- FILE: t.vhd
 entity top is

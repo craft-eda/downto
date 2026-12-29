@@ -24,7 +24,12 @@
 -- CHECK-NEXT: data: '1'
 -- CHECK-NEXT: item 5: assign work.names.shared_net : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: a
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of x: item 0; unresolved
+-- CHECK-NEXT: sources of y: item 1; unresolved
+-- CHECK-NEXT: sources of z: item 2; unresolved
+-- CHECK-NEXT: sources of u: item 3; unresolved
+-- CHECK-NEXT: sources of w: item 4; unresolved
+-- CHECK-NEXT: sources of work.names.shared_net: item 5; unresolved
 -- FILE: t.vhd
 package names is
   signal shared_net : bit;

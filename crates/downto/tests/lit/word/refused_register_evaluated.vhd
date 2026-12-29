@@ -18,7 +18,7 @@
 -- CHECK-NEXT: async (a(2) = '1'): '0'
 -- CHECK-NEXT: rising c from '0' 'L' to '1' 'H': '0'
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0, process 0, process 1, process 2; elements resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0712]: the driver of q(0) has no item: an edge gives q(0) another value than the asynchronous branch does whose condition holds (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0710]: the driver of q(1) has no item: q(1) is assigned with different delays (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0710]: the driver of q(2) has no item: q(2) is assigned with different delays (in work.top(rtl))

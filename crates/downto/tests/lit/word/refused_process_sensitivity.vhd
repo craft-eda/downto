@@ -16,7 +16,11 @@
 -- CHECK-NEXT: without item: t
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (sensitivity) at t.vhd:{{[0-9.]+}}: the process does not wait for i
 -- CHECK-NEXT: without item: u
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: process 0; resolved
+-- CHECK-NEXT: sources of r: process 1; resolved
+-- CHECK-NEXT: sources of s: process 2; resolved
+-- CHECK-NEXT: sources of t: process 3; resolved
+-- CHECK-NEXT: sources of u: process 4; resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0713]: the driver of q has no item: the process does not wait for b (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0713]: the driver of r has no item: the process does not wait for c, b (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0713]: the driver of s has no item: the process does not wait for b (in work.top(rtl))

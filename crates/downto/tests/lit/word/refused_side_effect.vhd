@@ -7,7 +7,7 @@
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (side_effect) at t.vhd:{{[0-9.]+}}: an access value, a file or a protected object is read
 -- CHECK-NEXT: without item: b
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of b: process 0; unresolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0703]: the driver of b has no item: an access value, a file or a protected object is read (in work.top(rtl))
 -- FILE: t.vhd
 use std.textio.all;

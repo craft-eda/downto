@@ -10,7 +10,9 @@
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: work.p.probe, which has the attribute FOREIGN, can read the activity of t (LRM 20.4.2, 21.3.2.5)
 -- CHECK-NEXT: without item: t
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the design does not know the subtype of variable v
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of a: unknown; unresolved
+-- CHECK-NEXT: sources of s: process 0, unknown; unresolved
+-- CHECK-NEXT: sources of t: process 1, unknown; unresolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of s has no item: work.p.probe, which has the attribute FOREIGN, can read the activity of s (LRM 20.4.2, 21.3.2.5) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: the driver of t has no item: work.p.probe, which has the attribute FOREIGN, can read the activity of t (LRM 20.4.2, 21.3.2.5) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the subtype of variable v is not evaluated (call) (in work.top(rtl))

@@ -35,7 +35,13 @@
 -- CHECK-NEXT: item 6: register qo : type 0, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: rising c from '0' 'L' to '1' 'H': select (en = '1'): d, else qo
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0; resolved
+-- CHECK-NEXT: sources of qe: item 1; resolved
+-- CHECK-NEXT: sources of qi: item 2; resolved
+-- CHECK-NEXT: sources of qv: item 3; resolved
+-- CHECK-NEXT: sources of qs: item 4; resolved
+-- CHECK-NEXT: sources of qt: item 5; resolved
+-- CHECK-NEXT: sources of qo: item 6; resolved
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

@@ -1,6 +1,7 @@
 # cargo xtask word: the processes of each corpus top by what the word stage makes of them (WS-12).
-# DESIGN N lowered L [REASON COUNT]...
+# DESIGN N lowered L [REASON COUNT]... [signals REASON COUNT...], where the last part counts signals
 # total tops T complete C lowered L [REASON COUNT]..., where a complete top has no refusal
+# total signals S several M [REASON COUNT]..., where M have more than one source
 lfsr 1 lowered 5 wait 1
 lfsr 2 lowered 5 wait 1
 lfsr 3 lowered 4
@@ -97,12 +98,12 @@ generate_zoo 1 lowered 93 wait 1
 generate_zoo 2 lowered 56 wait 1
 generate_zoo 3 lowered 11
 generate_zoo 4 lowered 7
-guarded_blocks 1 lowered 12 wait 1 disconnection 3
-guarded_blocks 2 lowered 18 wait 1 disconnection 6
-guarded_blocks 3 lowered 7 disconnection 1
-resolved_bus 1 lowered 1 unknown 4 wait 5
-resolved_bus 2 lowered 1 unknown 7 wait 8
-resolved_bus 3 lowered 1 unknown 1 wait 2
+guarded_blocks 1 lowered 12 wait 1 disconnection 3 signals limit 2
+guarded_blocks 2 lowered 18 wait 1 disconnection 6 signals limit 2
+guarded_blocks 3 lowered 7 disconnection 1 signals limit 2
+resolved_bus 1 lowered 1 unknown 4 wait 5 signals limit 4 resolution 1
+resolved_bus 2 lowered 1 unknown 7 wait 8 signals limit 7 resolution 1
+resolved_bus 3 lowered 1 unknown 1 wait 2 signals limit 1 resolution 1
 external_names_tb 1 lowered 0 unknown 2 activity 5
 external_names_tb 2 lowered 0 unknown 2 activity 5
 external_names_tb 3 lowered 4
@@ -128,8 +129,8 @@ protected_mem_model 3 lowered 3
 textio_report 1 lowered 7 wait 1
 textio_report 2 lowered 7 wait 1
 textio_report 3 lowered 6
-type_zoo 1 lowered 21 wait 1
-type_zoo 2 lowered 21 wait 1
+type_zoo 1 lowered 21 wait 1 signals unknown 1
+type_zoo 2 lowered 21 wait 1 signals unknown 1
 type_zoo 3 lowered 15
 aggregates_slices 1 lowered 2 unknown 2 wait 1
 aggregates_slices 2 lowered 2 unknown 2 wait 1
@@ -186,11 +187,11 @@ framer_default 2 lowered 1 unknown 2 activity 6
 power_meter 1 lowered 3 unknown 3 postponed 2 attribute 3 type 2 wait 1 activity 3
 power_meter 2 lowered 3 unknown 3 postponed 2 attribute 3 type 2 wait 1 activity 3
 power_meter 3 lowered 0 unknown 2 postponed 2 attribute 2 type 2 activity 2
-bus_matrix_guarded 1 lowered 31 unknown 6 wait 1 disconnection 1 clock 1
-bus_matrix_guarded 2 lowered 29 unknown 6 disconnection 1 clock 1
-bus_matrix_guarded 3 lowered 25 unknown 6 disconnection 1 clock 1
-bus_matrix_guarded 4 lowered 21 unknown 5 disconnection 1 clock 1
-bus_matrix_guarded 5 lowered 21 unknown 4 disconnection 1 clock 1
+bus_matrix_guarded 1 lowered 31 unknown 6 wait 1 disconnection 1 clock 1 signals unknown 3
+bus_matrix_guarded 2 lowered 29 unknown 6 disconnection 1 clock 1 signals unknown 3
+bus_matrix_guarded 3 lowered 25 unknown 6 disconnection 1 clock 1 signals unknown 3
+bus_matrix_guarded 4 lowered 21 unknown 5 disconnection 1 clock 1 signals unknown 3
+bus_matrix_guarded 5 lowered 21 unknown 4 disconnection 1 clock 1 signals unknown 3
 probe_harness 1 lowered 2 unknown 2 activity 4
 probe_harness 2 lowered 2 unknown 2 activity 4
 probe_harness 3 lowered 2 unknown 1 activity 3
@@ -207,12 +208,12 @@ perf_counters 2 lowered 0 unknown 1 wait 1 activity 4
 perf_counters 3 lowered 0 unknown 3 wait 1 activity 5
 perf_counters 4 lowered 0 unknown 3 activity 4
 perf_counters 5 lowered 0 unknown 8 activity 10
-sensor_frontend 1 lowered 3 type 5 wait 1 activity 14
-sensor_frontend 2 lowered 3 type 3 activity 7
-sensor_frontend 3 lowered 3 type 5 activity 13
-backplane_arb 1 lowered 0 unknown 1 postponed 1 attribute 2 disconnection 24 clock 1 activity 21
-backplane_arb 2 lowered 0 unknown 1 postponed 1 attribute 2 disconnection 8 clock 1 activity 17
-backplane_arb 3 lowered 0 postponed 1 attribute 2 disconnection 48 clock 1 activity 20
+sensor_frontend 1 lowered 3 type 5 wait 1 activity 14 signals unknown 2
+sensor_frontend 2 lowered 3 type 3 activity 7 signals unknown 1
+sensor_frontend 3 lowered 3 type 5 activity 13 signals unknown 1
+backplane_arb 1 lowered 0 unknown 1 postponed 1 attribute 2 disconnection 24 clock 1 activity 21 signals unknown 1
+backplane_arb 2 lowered 0 unknown 1 postponed 1 attribute 2 disconnection 8 clock 1 activity 17 signals unknown 1
+backplane_arb 3 lowered 0 postponed 1 attribute 2 disconnection 48 clock 1 activity 20 signals unknown 1
 xbar_cfgs 1 lowered 1 unknown 1 wait 5 activity 17
 xbar_cfgs 2 lowered 5 unknown 1 wait 5 activity 17
 xbar_cfgs 3 lowered 1 unknown 1 activity 16
@@ -236,9 +237,9 @@ cdc_constraints 3 lowered 3
 barrel_ctx 1 lowered 10 wait 1
 barrel_ctx 2 lowered 9 wait 1
 barrel_ctx 3 lowered 11
-irq_wired 1 lowered 7 postponed 1 attribute 4 wait 1 disconnection 12
-irq_wired 2 lowered 7 postponed 1 attribute 4 wait 1 disconnection 18
-irq_wired 3 lowered 6 postponed 1 attribute 2 disconnection 4
+irq_wired 1 lowered 7 postponed 1 attribute 4 wait 1 disconnection 12 signals limit 1
+irq_wired 2 lowered 7 postponed 1 attribute 4 wait 1 disconnection 18 signals limit 1
+irq_wired 3 lowered 6 postponed 1 attribute 2 disconnection 4 signals limit 1
 trace_recorder 1 lowered 0 unknown 2 wait 1 activity 1
 trace_recorder 2 lowered 0 unknown 2 wait 1 activity 1
 trace_recorder 3 lowered 0 unknown 2
@@ -305,9 +306,9 @@ textio_vectors 3 lowered 1
 list_sorter 1 lowered 1 wait 1 activity 6
 list_sorter 2 lowered 1 wait 1 activity 6
 list_sorter 3 lowered 6
-resolved_records 1 lowered 20 wait 1
-resolved_records 2 lowered 23 wait 1
-resolved_records 3 lowered 37
+resolved_records 1 lowered 20 wait 1 signals limit 10 resolution 2
+resolved_records 2 lowered 23 wait 1 signals limit 14 resolution 2
+resolved_records 3 lowered 37 signals limit 24 resolution 2
 phys_units 1 lowered 5 type 1 wait 2
 phys_units 2 lowered 5 type 1 wait 2
 phys_units 3 lowered 3
@@ -439,4 +440,5 @@ seq_forms_2008 1 lowered 7 wait 2
 seq_forms_2008 2 lowered 7 wait 2
 seq_forms_2008 3 lowered 7 wait 2
 seq_forms_2008 4 lowered 3
-total tops 438 complete 97 lowered 7507 unknown 220 postponed 36 foreign 1 attribute 69 type 24 wait 404 loop 3 delay 22 disconnection 129 clock 13 stored_off 7 activity 573
+total tops 438 complete 96 lowered 7507 unknown 220 postponed 36 foreign 1 attribute 69 type 24 wait 404 loop 3 delay 22 disconnection 129 clock 13 stored_off 7 activity 573
+total signals 8878 several 1615 unknown 24 limit 69 resolution 9

@@ -25,7 +25,16 @@
 -- CHECK-NEXT: without item: n
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (delay) at t.vhd:{{[0-9.]+}}: the delay is not static
 -- CHECK-NEXT: without item: o
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of g: process 0; resolved
+-- CHECK-NEXT: sources of h: process 1; resolved
+-- CHECK-NEXT: sources of j: process 2; resolved
+-- CHECK-NEXT: sources of k: process 3; resolved
+-- CHECK-NEXT: sources of l: process 4; resolved
+-- CHECK-NEXT: sources of m: process 6, driving value forced; resolved
+-- CHECK-NEXT: sources of n: process 8; resolved
+-- CHECK-NEXT: sources of o: process 9; resolved
+-- CHECK-NEXT: sources of z: process 5; unresolved
+-- CHECK-NEXT: sources of watched: process 7; resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0701]: the driver of g has no item: the process is postponed, and runs in the last delta cycle of a time alone (LRM 11.3, 14.7.5.3) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0705]: the driver of h has no item: the attribute delayed reads the time, the activity or a driver (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0705]: the driver of j has no item: the function now reads the time (in work.top(rtl))

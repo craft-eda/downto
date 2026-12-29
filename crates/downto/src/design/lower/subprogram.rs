@@ -1923,7 +1923,7 @@ fn dims(r: &Range) -> Dims {
 
 /// The value `v` as evaluation has one of the subtype `s`, which a parameter
 /// takes it as (LRM 4.2.2.2). None for one that does not belong to `s`.
-fn evaluated(v: &Value, s: &Sub) -> Option<eval::Value> {
+pub(crate) fn evaluated(v: &Value, s: &Sub) -> Option<eval::Value> {
     Some(match (v, s) {
         (Value::Integer(i), Sub::Scalar(s)) => {
             Some(eval::Value::Int(*i)).filter(|v| s.range.contains(v))?

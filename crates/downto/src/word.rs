@@ -12,12 +12,14 @@
 //! design does not have could hold. This version lowers concurrent signal
 //! assignments, and processes with one place to wait with the subprograms that
 //! they call: combinational ones, registers and latches, with the variables
-//! that they store, and drivers that a guard or `null` turns off.
+//! that they store, and drivers that a guard or `null` turns off. It lists the
+//! sources of each signal and how they resolve.
 mod activity;
 mod expr;
 mod lower;
 mod model;
 mod names;
+mod resolution;
 mod sources;
 
 pub use model::*;
@@ -28,6 +30,7 @@ use crate::db::{Db, Project};
 use crate::design::{Design, DesignReport, DesignUnit, SourceSpan};
 use crate::elab::ElabRequest;
 use activity::Observed;
+use resolution::Functions;
 use sources::{Drivers, Sources};
 use std::sync::Arc;
 
@@ -46,7 +49,7 @@ pub struct WordLimits {
     /// value joined, once for each choice where a case statement chooses it, a
     /// part that an assignment or a read takes beyond the first, an expression
     /// followed to a value that a driver keeps, or one looked at to compare
-    /// what two runs leave.
+    /// what two runs leave. How a signal is resolved has the same limit.
     pub max_steps: u64,
 }
 
@@ -72,14 +75,29 @@ pub(crate) fn report(
     } = crate::design::report(db, project, req)?;
     let failed = (diagnostics.iter()).any(|(_, d)| d.severity == Severity::Error);
     let hidden = Drivers::new(db, project, &design);
+    let functions = Functions::new(db, project, &design, limits.max_steps);
     let units = if failed {
         let why = "the run has an error, and only a design without one has items";
         let without = vec![Some((Reason::Unknown, why)); design.units.len()];
-        units(&design, &Observed::default(), &hidden, without, limits)
+        units(
+            &design,
+            &Observed::default(),
+            &hidden,
+            &functions,
+            without,
+            limits,
+        )
     } else {
         let sources = Sources::new(db, project, &design);
         let observed = Observed::new(&design, sources);
-        units(&design, &observed, &hidden, outside(&design), limits)
+        units(
+            &design,
+            &observed,
+            &hidden,
+            &functions,
+            outside(&design),
+            limits,
+        )
     };
     diagnostics.extend(warnings(&design, &units));
     crate::design::sort(&mut diagnostics);
@@ -98,12 +116,23 @@ fn units(
     design: &Design,
     observed: &Observed,
     hidden: &Drivers<'_>,
+    functions: &Functions<'_>,
     without: Vec<Without>,
     limits: WordLimits,
 ) -> Vec<WordUnit> {
     let units = without.into_iter().enumerate();
     let mut units: Vec<WordUnit> = units
-        .map(|(i, without)| lower::unit(design, i, observed, hidden, without, limits.max_steps))
+        .map(|(i, without)| {
+            lower::unit(
+                design,
+                i,
+                observed,
+                hidden,
+                functions,
+                without,
+                limits.max_steps,
+            )
+        })
         .collect();
     activity::mark_driven(design, &mut units);
     units

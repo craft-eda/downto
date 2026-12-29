@@ -37,7 +37,10 @@
 -- CHECK-NEXT: item 5: register q(2) : type 3, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: rising c from '0' 'L' to '1' 'H': case d, '1': '0', others: hold
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 3, item 5, process 2; elements resolved
+-- CHECK-NEXT: sources of n: item 0, item 1; elements resolved
+-- CHECK-NEXT: sources of m: process 1; elements resolved
+-- CHECK-NEXT: sources of s: item 4; resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0713]: the driver of m has no item: the process does not wait for i (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0713]: the driver of q(0) has no item: the process does not wait for d (in work.top(rtl))
 -- FILE: t.vhd

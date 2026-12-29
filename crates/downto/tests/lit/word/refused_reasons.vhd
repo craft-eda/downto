@@ -21,7 +21,9 @@
 -- CHECK-NEXT: without item: r
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (postponed) at t.vhd:{{[0-9.]+}}: the process is postponed, and runs in the last delta cycle of a time alone (LRM 11.3, 14.7.5.3)
 -- CHECK-NEXT: without item: t
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of y: process 0, process 1, process 2, process 3, process 4, process 5; elements resolved
+-- CHECK-NEXT: sources of r: process 6; unresolved
+-- CHECK-NEXT: sources of t: process 7; unresolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0701]: the driver of y(0) has no item: the process is postponed, and runs in the last delta cycle of a time alone (LRM 11.3, 14.7.5.3) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0702]: the driver of y(1) has no item: work.top(rtl).f[ieee.std_logic_1164.std_ulogic return ieee.std_logic_1164.std_ulogic] has no body in VHDL (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0705]: the driver of y(2) has no item: the attribute stable reads the time, the activity or a driver (in work.top(rtl))

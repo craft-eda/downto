@@ -11,7 +11,9 @@
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 0
 -- CHECK-NEXT: item 0: assign z : type 0, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: select (c = '1'): b, else a
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of x: process 0; resolved
+-- CHECK-NEXT: sources of y: process 0; resolved
+-- CHECK-NEXT: sources of z: item 0; resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0709]: the drivers of x and other signals have no items: the process takes more than 8 steps to execute (in work.top(rtl))
 -- FILE: t.vhd
 library ieee;

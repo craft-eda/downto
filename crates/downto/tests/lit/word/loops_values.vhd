@@ -60,7 +60,12 @@
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 20
 -- CHECK-NEXT: item 20: assign z : type 3, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: select (type 0'(-1) = 0): a(0), else a(1)
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: item 0, item 1, item 2, item 3; elements resolved
+-- CHECK-NEXT: sources of r: item 4, item 5, item 6, item 7; elements resolved
+-- CHECK-NEXT: sources of s: item 8, item 9, item 10, item 11; elements resolved
+-- CHECK-NEXT: sources of t: item 12, item 13, item 14, item 15; elements resolved
+-- CHECK-NEXT: sources of o: item 16, item 17, item 18, item 19; elements resolved
+-- CHECK-NEXT: sources of z: item 20; resolved
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

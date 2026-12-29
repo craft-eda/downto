@@ -19,7 +19,9 @@
 -- CHECK-NEXT: without item: q(3)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unsettled) at t.vhd:{{[0-9.]+}}: p can change in a second run for the same signals, as it depends on v from the run before (LRM 6.4.2.4)
 -- CHECK-NEXT: without item: p
--- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: sources of q: process 0, process 1, process 3, process 4; elements resolved
+-- CHECK-NEXT: sources of k: process 2; unresolved
+-- CHECK-NEXT: sources of p: process 5; elements resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0714]: the driver of q(0) has no item: q(0) can change in a second run for the same signals, as it depends on v from the run before (LRM 6.4.2.4) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0714]: the driver of q(1) has no item: q(1) can change in a second run for the same signals, as it depends on v from the run before (LRM 6.4.2.4) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0714]: the driver of k has no item: k can change in a second run for the same signals, as it depends on v from the run before (LRM 6.4.2.4) (in work.top(rtl))

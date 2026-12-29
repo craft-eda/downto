@@ -188,6 +188,19 @@ fn lower_body(db: &dyn Db, project: Project, id: BodyId) -> IrBody {
     }
 }
 
+/// What remains to emit of an expression.
+enum Task {
+    Hoist(ExprId),
+    Emit(Op),
+    /// The jump of a short-circuit operator, patched by the next
+    /// `Patch` that is not one of an operand's.
+    Short {
+        lhs: ExprId,
+        on: i64,
+    },
+    Patch,
+}
+
 struct Loop {
     label: Option<Name>,
     nexts: Vec<usize>,
@@ -385,18 +398,6 @@ impl<'a> Lower<'a> {
     /// its result. The tree is walked with a stack of what remains to
     /// emit, in the order a walk of each operand in turn emits it.
     fn hoist(&mut self, e: ExprId) {
-        /// What remains to emit.
-        enum Task {
-            Hoist(ExprId),
-            Emit(Op),
-            /// The jump of a short-circuit operator, patched by the next
-            /// `Patch` that is not one of an operand's.
-            Short {
-                lhs: ExprId,
-                on: i64,
-            },
-            Patch,
-        }
         let mut tasks = vec![Task::Hoist(e)];
         let mut jumps: Vec<usize> = Vec::new();
         while let Some(task) = tasks.pop() {
@@ -427,14 +428,11 @@ impl<'a> Lower<'a> {
                 && let Some(on) = self.short_circuit(e, op, lhs)
                 && (self.granular || self.calls(rhs))
             {
-                tasks.extend([
-                    Task::Patch,
-                    Task::Emit(Op::Hole(rhs)),
-                    Task::Hoist(rhs),
-                    Task::Short { lhs, on },
-                    Task::Emit(Op::Hole(lhs)),
-                    Task::Hoist(lhs),
-                ]);
+                tasks.push(Task::Patch);
+                tasks.extend(self.hole(rhs));
+                tasks.extend([Task::Hoist(rhs), Task::Short { lhs, on }]);
+                tasks.extend(self.hole(lhs));
+                tasks.push(Task::Hoist(lhs));
                 continue;
             }
             if let Some(callee) = self.callee(e) {
@@ -465,11 +463,16 @@ impl<'a> Lower<'a> {
             }
             for c in self.children(e).into_iter().rev() {
                 if self.granular && self.operand(&x, c) {
-                    tasks.push(Task::Emit(Op::Hole(c)));
+                    tasks.extend(self.hole(c));
                 }
                 tasks.push(Task::Hoist(c));
             }
         }
+    }
+
+    /// What evaluates `e` into its hole. A call leaves its result there itself.
+    fn hole(&self, e: ExprId) -> Option<Task> {
+        self.callee(e).is_none().then_some(Task::Emit(Op::Hole(e)))
     }
 
     /// The position a short-circuit operator stops at, for the predefined
