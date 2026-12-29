@@ -751,7 +751,7 @@ fn guarded_drivers_change_when_their_source_does() {
         }
         *found.entry("forced".into()).or_default() += forcers.len();
         // The table has each driver once more, and tells what is forced.
-        for t in 0..TARGETS {
+        for (t, target) in targets.iter().enumerate() {
             let (object, _) = signals.iter().find(|(_, s)| **s == INPUTS.len() + t).unwrap();
             let entry = w.signals.iter().find(|s| s.signal == Driven::Object(*object));
             let label = |p: design::ProcessId| {
@@ -773,7 +773,7 @@ fn guarded_drivers_change_when_their_source_does() {
             let is_forced = forcers.iter().any(|f| f.target == t);
             assert_eq!(entry.is_some_and(|s| s.forced), is_forced, "t{t}: {}", shown());
             if let Some(s) = entry {
-                let is_array = targets[t].len > 1;
+                let is_array = target.len > 1;
                 let is_right = match &s.resolution {
                     Rule::Elements(r) => is_array && **r == Rule::Resolved,
                     r => !is_array && *r == Rule::Resolved,
