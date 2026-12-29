@@ -228,6 +228,88 @@ impl Engine<'_> {
         false
     }
 
+    /// Check that the interface package `d` names an uninstantiated package
+    /// (LRM 6.5.5).
+    pub(super) fn interface_package(&mut self, d: DeclId, name: ExprId) {
+        let Some(k) = self.table.key(d) else { return };
+        let types = ty::instance_types(self.db, self.project, Container::Decl(k.clone()));
+        if types.ordinary {
+            self.not_uninstantiated(name, "package (LRM 4.7, 6.5.5)");
+        }
+    }
+
+    /// Whether the instantiation `k` is one of a subprogram.
+    fn is_subprogram(&self, k: &DeclKey) -> bool {
+        let kind = crate::resolve::decl_kind_query(self.db, k.arena.unit().file, k.clone());
+        matches!(kind, Some(DeclKind::Subprogram { .. }))
+    }
+
+    /// Report that `name` denotes no uninstantiated package or subprogram,
+    /// unless name resolution reported that it leads back to the package it
+    /// is in.
+    fn not_uninstantiated(&mut self, name: ExprId, what: &str) {
+        let site = crate::resolve::Site::Expr(self.arena, name);
+        let resolved = crate::resolve::resolved(self.db, self.project, self.arena);
+        let mut issues = resolved.issues.iter().filter(|i| i.site == site);
+        let inside = [
+            crate::resolve::code::WRONG_KIND,
+            crate::index::code::DEPENDENCY_CYCLE,
+        ];
+        if issues.any(|i| inside.contains(&i.code)) {
+            return;
+        }
+        let n = self.name_words(name);
+        self.issue(
+            code::NOT_UNINSTANTIATED,
+            name,
+            format!("{n} is not an uninstantiated {what}"),
+        );
+    }
+
+    /// Report the type marks of the signature `sig` of the instantiation that
+    /// names `name` which only a subprogram hidden there has as a generic type,
+    /// and which denote no type without it: name resolution, which does not
+    /// compare profiles, takes these for visible (LRM 12.3, 12.4).
+    pub(super) fn instance_signature(&mut self, name: ExprId, sig: &crate::hir::Signature) {
+        for &e in sig.params.iter().chain(&sig.result) {
+            let (Expr::Name(n), Some(res)) = (self.expr(e).clone(), self.res.get(&e).cloned())
+            else {
+                continue;
+            };
+            let resolved = crate::resolve::resolved(self.db, self.project, self.arena);
+            let use_of = |e: ExprId| {
+                let site = crate::resolve::Site::Expr(self.arena, e);
+                resolved.uses.iter().find(|u| u.site == site)
+            };
+            // Name resolution reported a mark for which it had no type.
+            let taken = |u: &crate::resolve::NameUse| {
+                u.res != Res::Unresolved
+                    && u.res != res
+                    && crate::resolve::no_type_mark(self.db, &n, &u.res).is_none()
+            };
+            if !use_of(e).is_some_and(taken) {
+                continue;
+            }
+            let issue = if res == Res::Unresolved {
+                use_of(name).and_then(|u| u.at).and_then(|at| {
+                    let v = crate::resolve::resolve_name_query(
+                        self.db,
+                        self.project,
+                        at.scope,
+                        at.pos,
+                        n.clone(),
+                    );
+                    crate::resolve::undenoted(self.db, &n, &v)
+                })
+            } else {
+                crate::resolve::no_type_mark(self.db, &n, &res)
+            };
+            if let Some((code, message)) = issue {
+                self.issue(code, e, message);
+            }
+        }
+    }
+
     /// Check the generic map of the instantiation `site` whose
     /// uninstantiated unit is named by `name`.
     pub(super) fn instantiation(&mut self, site: Site, name: ExprId, map: &[Assoc]) {
@@ -242,6 +324,14 @@ impl Engine<'_> {
             },
         };
         let types = ty::instance_types(self.db, self.project, container.clone());
+        if types.ordinary {
+            let what = match &container {
+                Container::Decl(k) if self.is_subprogram(k) => "subprogram (LRM 4.2.1, 4.4)",
+                _ => "package (LRM 4.7, 4.9)",
+            };
+            self.not_uninstantiated(name, what);
+            return defer_map(self, map);
+        }
         let Some(of) = types.of.clone() else {
             // The name did not resolve to a package or to one uninstantiated
             // subprogram: name resolution reported it.
@@ -262,19 +352,6 @@ impl Engine<'_> {
             return defer_map(self, map);
         }
         let formals = &types.formals;
-        if formals.is_empty() {
-            let what = match of {
-                Uninstantiated::Package(_) => "package (LRM 4.7, 4.9)",
-                Uninstantiated::Subprogram(_) => "subprogram (LRM 4.2.1, 4.4)",
-            };
-            let n = self.name_words(name);
-            self.issue(
-                code::NOT_UNINSTANTIATED,
-                name,
-                format!("{n} is not an uninstantiated {what}"),
-            );
-            return defer_map(self, map);
-        }
         // The instantiation repeats the subprogram kind (LRM 4.4).
         if let (Container::Decl(k), Uninstantiated::Subprogram(u)) = (&container, &of) {
             let function = |s: &Self, k: &DeclKey| match crate::resolve::decl_kind_query(
@@ -1021,7 +1098,9 @@ impl Engine<'_> {
         list: Vec<Rc<super::engine::Callee>>,
     ) -> Option<Vec<Rc<super::engine::Callee>>> {
         let generic = |s: &mut Self, ov: &Overload| match ov {
-            Overload::Decl(k) => ty::is_uninstantiated_subprogram(s.db, k) && !s.within_body_of(k),
+            Overload::Decl(k) => {
+                crate::resolve::is_uninstantiated_subprogram(s.db, k) && !s.within_body_of(k)
+            }
             Overload::Implicit(..) => false,
         };
         if !list.iter().any(|c| generic(self, &c.ov)) {

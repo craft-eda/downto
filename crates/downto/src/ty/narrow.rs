@@ -18,6 +18,11 @@
 //!   (LRM 12.3, 12.4 a), as explicit declarations already do in name
 //!   resolution.
 //!
+//! The signature of a subprogram instantiation has the generic types of the
+//! uninstantiated subprograms that its name denotes (LRM 12.3 r). Where some
+//! of these are hidden, their generic types are not visible there, and a mark
+//! denotes what it does without them.
+//!
 //! A set that would keep no candidate stays as name resolution gave it.
 //! Uses of one candidate, diagnostics and the other facts of resolution are
 //! unchanged. Two imported declarations of which one is predefined and the
@@ -136,7 +141,82 @@ pub fn narrowed_query(
             u.res = res;
         }
     }
+    instance_signatures(db, project, arena, &raw, &mut out);
     Arc::new(out)
+}
+
+/// Resolve the type marks of the signatures in the subprogram instantiations
+/// of `arena` again whose name denotes fewer subprograms in `out` than in
+/// `raw`.
+fn instance_signatures(
+    db: &dyn Db,
+    project: Project,
+    arena: Arena,
+    raw: &Resolved,
+    out: &mut Resolved,
+) {
+    let (exprs, body);
+    let (decls, exprs) = match arena {
+        Arena::Unit(u) => {
+            exprs = hir::decl_exprs(db, u);
+            (&exprs.decls[..], &exprs.exprs[..])
+        }
+        Arena::Body(b) => {
+            body = hir::body(db, b);
+            (&body.decl_data[..], &body.exprs[..])
+        }
+    };
+    let mut places: FastMap<hir::ExprId, usize> = FastMap::default();
+    for data in decls {
+        let hir::DeclData::Subprogram {
+            uninstantiated: Some(name),
+            signature: Some(sig),
+            ..
+        } = data
+        else {
+            continue;
+        };
+        if !matches!(exprs[name.0 as usize], Expr::Name(_)) {
+            continue;
+        }
+        if places.is_empty() {
+            for (i, u) in raw.uses.iter().enumerate() {
+                if let Site::Expr(a, e) = &u.site
+                    && *a == arena
+                {
+                    places.entry(*e).or_insert(i);
+                }
+            }
+        }
+        let Some(&i) = places.get(name) else { continue };
+        let (Some(at), true) = (raw.uses[i].at, raw.uses[i].res != out.uses[i].res) else {
+            continue;
+        };
+        let named = match &out.uses[i].res {
+            Res::Def(d) => vec![d.clone()],
+            Res::Overloaded(ds) => ds.to_vec(),
+            _ => continue,
+        };
+        let types = super::generic::generic_types(db, project, &named);
+        for e in sig.params.iter().chain(&sig.result) {
+            let (Expr::Name(n), Some(&i)) = (&exprs[e.0 as usize], places.get(e)) else {
+                continue;
+            };
+            let mut found: Vec<Def> = (types.iter())
+                .filter(|k| k.name == *n)
+                .map(|k| Def::Decl(k.clone()))
+                .collect();
+            if found.is_empty() {
+                let v = resolve_name_query(db, project, at.scope, at.pos, n.clone());
+                found = v.candidates();
+            }
+            out.uses[i].res = match found.as_slice() {
+                [] => Res::Unresolved,
+                [one] => Res::Def(one.clone()),
+                _ => Res::Overloaded(found.into()),
+            };
+        }
+    }
 }
 
 /// The candidates `defs` of an overloaded use of `name` with their
