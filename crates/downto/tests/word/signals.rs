@@ -3,6 +3,17 @@ use super::*;
 use super::guards::RESOLVED;
 use downto::word::{Rule, Source};
 
+/// How many signals of `report` are refused by reason.
+pub fn refused(report: &WordReport) -> Counts<'static> {
+    let mut counts = Counts::new();
+    for r in report.units.iter().flat_map(|w| &w.refusals) {
+        if matches!(r.of, Refused::Signal(_)) {
+            *counts.entry(r.reason.word()).or_default() += 1;
+        }
+    }
+    counts
+}
+
 /// Check the table of a unit against its items and refusals, and give the
 /// number of signals that are refused, which stand after `refused` others.
 pub fn check(

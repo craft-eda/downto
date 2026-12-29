@@ -30,7 +30,7 @@ mod registers;
 #[path = "word/guards.rs"]
 mod guards;
 #[path = "word/signals.rs"]
-mod signals;
+pub mod signals;
 
 use common::mutate::Rng;
 use common::pool;
@@ -53,16 +53,25 @@ fn words(text: &str) -> WordReport {
 /// How many processes have items, and how many are refused by reason.
 pub type Counts<'a> = BTreeMap<&'a str, usize>;
 
-/// The counts of each corpus top that `cargo xtask word` records, by the
-/// design and the number of the top.
-pub fn recorded(text: &str) -> HashMap<&str, Counts<'_>> {
+/// The counts of each corpus top that `cargo xtask word` records, of its
+/// processes and of its refused signals, by the design and the number of the
+/// top.
+pub fn recorded(text: &str) -> HashMap<&str, (Counts<'_>, Counts<'_>)> {
+    fn pairs<'a>(words: impl Iterator<Item = &'a str>) -> Counts<'a> {
+        let words: Vec<&str> = words.collect();
+        let pairs = words.chunks(2).map(|p| (p[0], p[1].parse().unwrap()));
+        pairs.filter(|p| p.1 > 0).collect()
+    }
     let rows = text.lines().filter(|l| !l.starts_with(['#', ' ']));
     rows.filter(|l| !l.starts_with("total "))
         .map(|l| {
             let (name, counts) = l.split_once(" lowered ").unwrap();
-            let words: Vec<&str> = std::iter::once("items").chain(counts.split(' ')).collect();
-            let pairs = words.chunks(2).map(|p| (p[0], p[1].parse().unwrap()));
-            (name, pairs.filter(|p| p.1 > 0).collect())
+            let (processes, signals) = match counts.split_once(" signals ") {
+                Some((processes, signals)) => (processes, pairs(signals.split(' '))),
+                None => (counts, Counts::new()),
+            };
+            let processes = std::iter::once("items").chain(processes.split(' '));
+            (name, (pairs(processes), signals))
         })
         .collect()
 }
