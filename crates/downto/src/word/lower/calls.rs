@@ -1151,7 +1151,6 @@ impl<'a> Lower<'a> {
         &self,
         run: &Run<'_>,
         n: &Name,
-        is_signal: bool,
         span: SpanId,
         faults: &mut Faults<'_>,
     ) {
@@ -1163,7 +1162,7 @@ impl<'a> Lower<'a> {
             _ => None,
         };
         if let Some(f) = run.calls.function
-            && (is_signal || of_call.is_none_or(|c| c < f))
+            && of_call.is_none_or(|c| c < f)
         {
             let message = format!(
                 "a function assigns to {}, which is not its own",

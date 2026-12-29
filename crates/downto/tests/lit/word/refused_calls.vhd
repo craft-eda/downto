@@ -20,6 +20,10 @@
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (wait) at t.vhd:{{[0-9.]+}}: the process waits in a procedure
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (side_effect) at t.vhd:{{[0-9.]+}}: a function assigns to k, which is not its own
 -- CHECK-NEXT: without item: y(2)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (side_effect) at t.vhd:{{[0-9.]+}}: a function assigns to k, which is not its own
+-- CHECK-NEXT: without item: y(24)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (side_effect) at t.vhd:{{[0-9.]+}}: a function assigns to y(25), which is not its own
+-- CHECK-NEXT: without item: y(26), y(25)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (side_effect) at t.vhd:{{[0-9.]+}}: a predefined procedure has an effect outside the process
 -- CHECK-NEXT: without item: y(3)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (side_effect) at t.vhd:{{[0-9.]+}}: an access value, a file or a protected object is used
@@ -32,6 +36,12 @@
 -- CHECK-NEXT: without item: y(6 to 9)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: x(0) is also a parameter of the call, so that the result depends on how that is passed (LRM 4.2.2.2)
 -- CHECK-NEXT: without item: y(10 to 13)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: x(1) is also a parameter of the call, so that the result depends on how that is passed (LRM 4.2.2.2)
+-- CHECK-NEXT: without item: y(17 to 20)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: x(1) is also a parameter of the call, so that the result depends on how that is passed (LRM 4.2.2.2)
+-- CHECK-NEXT: without item: y(21)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: two parameters are associated with the same variable, so that the result depends on how they are passed (LRM 4.2.2.2)
+-- CHECK-NEXT: without item: y(22)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the function can end without a return statement, which is an error (LRM 10.13)
 -- CHECK-NEXT: without item: y(14)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a function that returns values with different index ranges is not lowered by this version of the stage
@@ -39,7 +49,7 @@
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a call in this place is not lowered by this version of the stage
 -- CHECK-NEXT: without item: y(16)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (attribute) at t.vhd:{{[0-9.]+}}: the attribute last_value reads an earlier value outside an edge
--- CHECK-NEXT: without item: y(17)
+-- CHECK-NEXT: without item: y(23)
 -- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
 -- FILE: t.vhd
 entity top is
@@ -48,7 +58,7 @@ end entity;
 architecture rtl of top is
   type numbers is file of integer;
   file log : numbers;
-  signal y : bit_vector(0 to 17);
+  signal y : bit_vector(0 to 26);
   signal n : integer;
   procedure waits(signal c : in bit) is
   begin
@@ -105,6 +115,23 @@ begin
     k := a;
     y(2) <= next_one;
   end process;
+  -- The variable is one of the procedure around the function.
+  process (all)
+    procedure steps(signal q : out bit) is
+      variable k : bit := a;
+      impure function next_one return bit is begin k := not k; return k; end function;
+    begin
+      q <= next_one;
+    end procedure;
+  begin
+    y(24) <= a;
+    steps(y(24));
+  end process;
+  process (all)
+    impure function driven return bit is begin y(25) <= a; return b; end function;
+  begin
+    y(26) <= driven;
+  end process;
   process (all) begin y(3) <= a; logs(i); end process;
   reads(log, y(4));
   process (a)
@@ -132,8 +159,48 @@ begin
     flip(x);
     y(10 to 13) <= x;
   end process;
+  -- A read of the variable, whose parameter is assigned.
+  process (all)
+    variable x : bit_vector(3 downto 0);
+    procedure flip(variable z : inout bit_vector) is
+    begin
+      z(1) := '1';
+      z(0) := x(1);
+    end procedure;
+  begin
+    x := v;
+    flip(x);
+    y(17 to 20) <= x;
+  end process;
+  -- An assignment to it, whose parameter is read.
+  process (all)
+    variable x : bit_vector(3 downto 0);
+    procedure see(z : bit_vector; variable r : out bit) is
+    begin
+      x(1) := '1';
+      r := z(1);
+    end procedure;
+    variable r : bit;
+  begin
+    x := v;
+    see(x, r);
+    y(21) <= r;
+  end process;
+  -- Two copies of a scalar go back in no order.
+  process (all)
+    variable k : bit;
+    procedure both(variable r, s : inout bit) is
+    begin
+      r := '0';
+      s := '1';
+    end procedure;
+  begin
+    k := a;
+    both(k, k);
+    y(22) <= k;
+  end process;
   process (all) begin y(14) <= sometimes(a); end process;
   process (all) begin y(15) <= either(a, v)(0); end process;
   process begin wait until sometimes(c) = '1'; y(16) <= a; end process;
-  last(c, y(17));
+  last(c, y(23));
 end architecture;

@@ -1657,7 +1657,7 @@ impl<'a> Lower<'a> {
             *t = self.types.of(p.name.view);
         }
         for p in &pieces {
-            self.check_effect(run, &p.name, is_signal, x.span, faults);
+            self.check_effect(run, &p.name, x.span, faults);
             if is_signal {
                 self.driven(&p.name, x.span, true, faults);
             } else {

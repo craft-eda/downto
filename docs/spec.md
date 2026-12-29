@@ -973,7 +973,7 @@ How a call is executed:
 - A composite variable can be passed in two ways, with a result that the source may not depend on. A call is refused with `unknown` if the variable has more than one name in it, as two parameters or as a parameter and the variable itself, and an assignment goes through one of them.
 - The calls in a statement come before it, those in the arguments of another first. A call in the right operand of a short-circuit operator, or in a later condition of an `if`, is left out where what stands before it is static and decides (LRM 9.2.2). A pure function in an assertion or a report is not executed.
 - What the ends of a function return is joined in a `select` or `case`, like what the jumps of a loop leave.
-- The signals that a process with `all` waits for include those that the statements of the subprograms declared in it read (LRM 10.2, 11.3). Those that only a declaration in a subprogram reads are not among them.
+- A signal that a body reads is one that the process has to wait for (WS-5). The set for `all` is that of the design.
 
 **In this version.** These calls have the reason `unknown`: one in the condition, the sensitivity or the timeout of a wait statement; one of a function that can end without a `return` statement, which is an error (LRM 10.13); one of a function that returns values with different index ranges, or with ranges that are not known; one with a variable of mode `out` or `inout` whose actual is no name or has a conversion between types of numbers; and one of a subprogram with a parameter or local object whose index range the stage does not know. A function that assigns to an object that is not its own, and a parameter or local object that is a file or an access value, have `side_effect`. A wait statement in a procedure has `wait`, in the process and in the equivalent process of a concurrent call.
 
@@ -1096,7 +1096,7 @@ unit 0: work.counter(rtl)
 
 DS-13 holds for this stage: the same sources and request give the same bytes. Items are in the order of the processes of the unit, within a process states before signals, both in the order of their objects and parts. Equal expressions of a process are one entry. The structure of an expression follows the order of the statements, and no simplification depends on a limit or a hash.
 
-Every item, expression and refusal has a place. An item names the process, each assignment to its target that contributes to it and, for a register, each clock condition. An expression has the place of the source expression, or of the `if`, `case` or loop that made it; an `update` has that of the name assigned to. One that was inlined has its place in the subprogram and that of the outermost call it comes from; an actual has its own place alone. Units name places by index as in DS-13, so an edit that only moves text leaves the words of a unit equal.
+Every item, expression and refusal has a place. An item names the process, each assignment to its target that contributes to it and, for a register, each clock condition. An expression has the place of the source expression, or of the `if`, `case` or loop that made it; an `update` has that of the name assigned to. One that was inlined has its place in the subprogram and that of the innermost call it comes from; an actual has its own place alone. Units name places by index as in DS-13, so an edit that only moves text leaves the words of a unit equal.
 
 ## WS-15 • Limits
 
