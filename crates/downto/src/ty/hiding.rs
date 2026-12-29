@@ -73,21 +73,8 @@ pub fn hide_by_profile_query(
 ) -> Arc<Overloads> {
     db.note_execution("hide_by_profile");
     let mut out = Overloads::default();
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut seen: FastMap<Overload, usize> = FastMap::default();
+    let mut entries = Entries::default();
     let mut others: FastSet<Def> = FastSet::default();
-    let mut push = |e: Entry, entries: &mut Vec<Entry>| {
-        // The same declaration seen twice keeps its strongest visibility.
-        if let Some(&i) = seen.get(&e.overload) {
-            let x = &mut entries[i];
-            if stronger(e.visibility, x.visibility) {
-                x.visibility = e.visibility;
-            }
-        } else {
-            seen.insert(e.overload.clone(), entries.len());
-            entries.push(e);
-        }
-    };
     for c in candidates.iter() {
         match &c.def {
             Def::Decl(k) => {
@@ -106,29 +93,23 @@ pub fn hide_by_profile_query(
                         continue;
                     }
                 };
-                push(
-                    Entry {
-                        overload: Overload::Decl(k.clone()),
-                        signature,
-                        visibility: c.visibility,
-                        explicit: true,
-                    },
-                    &mut entries,
-                );
+                entries.push(Entry {
+                    overload: Overload::Decl(k.clone()),
+                    signature,
+                    visibility: c.visibility,
+                    explicit: true,
+                });
             }
             Def::Implicit(k) => {
                 let ty = super::implicit::implicit_type(db, project, k);
                 for (i, op) in implicit_ops(db, project, &ty).iter().enumerate() {
                     if op.name == name {
-                        push(
-                            Entry {
-                                overload: Overload::Implicit(ty.clone(), i as u32),
-                                signature: Some(op.signature()),
-                                visibility: c.visibility,
-                                explicit: false,
-                            },
-                            &mut entries,
-                        );
+                        entries.push(Entry {
+                            overload: Overload::Implicit(ty.clone(), i as u32),
+                            signature: Some(op.signature()),
+                            visibility: c.visibility,
+                            explicit: false,
+                        });
                     }
                 }
             }
@@ -139,6 +120,43 @@ pub fn hide_by_profile_query(
             }
         }
     }
+    let entries = entries.list;
+    for (e, hider) in entries.iter().zip(hiders(&entries)) {
+        db.note_execution("homograph_lookup");
+        match hider {
+            Some(j) => out
+                .hidden
+                .push((e.clone(), Hidden::By(entries[j].overload.clone()))),
+            None => out.visible.push(e.clone()),
+        }
+    }
+    Arc::new(out)
+}
+
+/// Entries, one of each overload: a declaration that is visible in several ways
+/// is no homograph of itself (LRM 12.3), and keeps its strongest visibility.
+#[derive(Default)]
+pub(super) struct Entries {
+    pub list: Vec<Entry>,
+    at: FastMap<Overload, usize>,
+}
+
+impl Entries {
+    pub fn push(&mut self, e: Entry) {
+        if let Some(&i) = self.at.get(&e.overload) {
+            let x = &mut self.list[i];
+            if stronger(e.visibility, x.visibility) {
+                x.visibility = e.visibility;
+            }
+        } else {
+            self.at.insert(e.overload.clone(), self.list.len());
+            self.list.push(e);
+        }
+    }
+}
+
+/// Per entry, the index of the homograph that hides it, if one does.
+pub(super) fn hiders(entries: &[Entry]) -> Vec<Option<usize>> {
     // Only homographs can hide each other, so candidates are grouped by
     // signature, and each group is summarised once: its deepest direct
     // declaration, the first explicit declaration at each depth, the first
@@ -151,21 +169,8 @@ pub fn hide_by_profile_query(
             groups.entry(sig).or_default().add(i, e);
         }
     }
-    for e in &entries {
-        let hider = e
-            .signature
-            .as_ref()
-            .and_then(|s| groups.get(s))
-            .and_then(|g| g.hider(e));
-        db.note_execution("homograph_lookup");
-        match hider {
-            Some(j) => out
-                .hidden
-                .push((e.clone(), Hidden::By(entries[j].overload.clone()))),
-            None => out.visible.push(e.clone()),
-        }
-    }
-    Arc::new(out)
+    let hider = |e: &Entry| groups.get(e.signature.as_ref()?)?.hider(e);
+    entries.iter().map(hider).collect()
 }
 
 fn stronger(a: Visibility, b: Visibility) -> bool {

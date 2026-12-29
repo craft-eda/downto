@@ -481,12 +481,17 @@ impl<'a> Typer<'a> {
         self.of_key(k)
     }
     /// The base types a signature's type marks denote.
-    pub(super) fn signature_of(&mut self, sig: &hir::Signature) -> Option<Signature> {
-        self.signature_bases(sig).ok()
+    fn signature_bases(&mut self, sig: &hir::Signature) -> Result<Signature, Untyped> {
+        let params = sig.params.iter().map(|&p| self.signature_mark(p));
+        Ok(Signature {
+            params: params.collect::<Result<_, _>>()?,
+            result: sig.result.map(|r| self.signature_mark(r)).transpose()?,
+        })
     }
 
-    fn signature_bases(&mut self, sig: &hir::Signature) -> Result<Signature, Untyped> {
-        let mut mark = |e| match self.expr(e) {
+    /// The base type that the type mark `e` of a signature denotes.
+    pub(super) fn signature_mark(&mut self, e: ExprId) -> Result<Ty, Untyped> {
+        match self.expr(e) {
             // A prefix of another attribute only (LRM 16.2.2), which typing
             // reports.
             Expr::Attribute {
@@ -494,12 +499,29 @@ impl<'a> Typer<'a> {
                 ..
             } if n.as_str() == "base" => Err(Untyped::Expression),
             _ => self.mark(e).map(|s| s.base),
+        }
+    }
+
+    /// The base type that the simple name `e` denotes where the declaration
+    /// `d` is, whatever name resolution has for it as visible by selection.
+    pub(super) fn directly_visible_type(&mut self, d: DeclId, e: ExprId) -> Option<Ty> {
+        let Expr::Name(n) = self.expr(e) else {
+            return None;
         };
-        let params = sig.params.iter().map(|&p| mark(p));
-        Ok(Signature {
-            params: params.collect::<Result<_, _>>()?,
-            result: sig.result.map(mark).transpose()?,
-        })
+        let &(region, pos) = self.table.at.get(d.0 as usize)?;
+        let scope = resolve::ScopeId {
+            arena: self.arena,
+            region,
+        };
+        let found = resolve::candidates_at(self.db, self.project, scope, pos, &n);
+        match found.as_slice() {
+            [
+                resolve::Candidate {
+                    def: Def::Decl(k), ..
+                },
+            ] => self.named(k, e).ok().map(|s| s.base),
+            _ => None,
+        }
     }
 
     fn tree(&self) -> &ItemTree {

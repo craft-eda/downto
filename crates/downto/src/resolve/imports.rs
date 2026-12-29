@@ -4,12 +4,13 @@ use super::data::{decl_target, instance_target, items, unit_kind};
 use super::scope::{Frame, chain};
 use super::table::{ItemDef, Table, table};
 use super::visible::{
-    Selected, alias_members, container_of, item_def_in, lookup, resolve_path, select, what,
+    Selected, alias_members, container_of, decl_kind, item_def_in, lookup, resolve_path, select,
+    what,
 };
 use super::{Arena, Def, Issue, NameUse, Pos, Res, ScopeId, Site, code};
 use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project};
-use crate::hir::{DeclKind, EntryKind, ItemTree, RegionId, Seg};
+use crate::hir::{DeclKind, EntryKind, ItemTree, RegionId, Seg, SubprogramForm};
 use crate::index::{Expect, UnitKind, UnitLookup, UnitSource, lookup_unit};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -245,9 +246,10 @@ fn on_cycle(db: &dyn Db, project: Project, unit: UnitSource, inner: &Container) 
 /// The exports of the uninstantiated package `inner` as seen through the
 /// instance or interface package `c`.
 fn instantiate(db: &dyn Db, c: &Container, inner: Container) -> ExportSource {
-    // A package that is not generic cannot be instantiated (LRM 4.9); the
-    // type stage reports it, and nothing is selected from the instance.
-    if !generic_package(db, &inner) {
+    // Only an uninstantiated package can be instantiated (LRM 4.9). The type
+    // stage reports another, and nothing is selected from the instance of a
+    // package that a package declaration declares.
+    if is_package(db, &inner) && !uninstantiated_package(db, &inner) {
         return ExportSource::Broken;
     }
     let depth = match &inner {
@@ -262,7 +264,7 @@ fn instantiate(db: &dyn Db, c: &Container, inner: Container) -> ExportSource {
 /// generic map (LRM 4.7).
 pub(crate) fn uninstantiated_unit(db: &dyn Db, u: crate::index::UnitSource) -> bool {
     unit_kind(db, u) == Some(UnitKind::Package)
-        && generic_package(db, &Container::Unit(u))
+        && generic_unit_query(db, u.file, u.ast)
         && !items(db, Arena::Unit(u))
             .tree()
             .has_generic_map(ItemTree::ROOT)
@@ -283,19 +285,52 @@ pub(super) fn uninstantiated_decl(db: &dyn Db, k: &super::DeclKey) -> bool {
         && decl.region.is_some_and(|r| !tree.has_generic_map(r))
 }
 
-/// Whether a package has a generic list.
-fn generic_package(db: &dyn Db, c: &Container) -> bool {
+/// Whether a package is declared by a package declaration, so that it is no
+/// instance, interface package or alias.
+fn is_package(db: &dyn Db, c: &Container) -> bool {
     match c {
-        Container::Unit(u) => generic_unit_query(db, u.file, u.ast),
+        Container::Unit(u) => unit_kind(db, *u) == Some(UnitKind::Package),
         Container::Decl(k) => {
             let base = k.uninstantiated();
             let t = table(db, base.arena);
             let it = items(db, base.arena);
-            t.find(&base).is_none_or(|d| {
-                !matches!(it.tree().decl(d).kind, DeclKind::Package { generic: false })
-            })
+            t.find(&base)
+                .is_some_and(|d| matches!(it.tree().decl(d).kind, DeclKind::Package { .. }))
         }
     }
+}
+
+/// Whether a package is uninstantiated (LRM 4.7): neither an ordinary one, nor
+/// one with a generic map, nor an instance.
+pub(crate) fn uninstantiated_package(db: &dyn Db, c: &Container) -> bool {
+    match c {
+        Container::Unit(u) => uninstantiated_unit(db, *u),
+        Container::Decl(k) => uninstantiated_decl(db, k),
+    }
+}
+
+/// Whether a declaration is an uninstantiated subprogram: one with a
+/// generic list and no generic map (LRM 4.2.1).
+pub(crate) fn is_uninstantiated_subprogram(db: &dyn Db, k: &super::DeclKey) -> bool {
+    let k = k.uninstantiated();
+    // Asked for each candidate of a call, most of which are not generic.
+    let Some(DeclKind::Subprogram {
+        generic: true,
+        form,
+        ..
+    }) = super::decl_kind_query(db, k.arena.unit().file, k.clone())
+    else {
+        return false;
+    };
+    if form == SubprogramForm::Instance {
+        return false;
+    }
+    let Some(d) = table(db, k.arena).find(&k) else {
+        return false;
+    };
+    let it = items(db, k.arena);
+    let tree = it.tree();
+    !(tree.decl(d).region).is_some_and(|r| tree.has_generic_map(r))
 }
 
 /// Whether a package unit has a generic list. Kept per unit: an expanded
@@ -1340,6 +1375,52 @@ pub(crate) fn undenoted(
         ));
     }
     (!v.unknown).then(|| (code::UNDECLARED, format!("{name} is not declared")))
+}
+
+/// What a type mark has to denote.
+pub(super) const TYPE_MARK: &str = "a type or subtype";
+
+/// Whether a declaration of the kind `kind` can be what a type mark denotes.
+/// Typing judges what an alias is of.
+pub(super) fn is_type_mark(kind: Option<&DeclKind>) -> bool {
+    matches!(
+        kind,
+        Some(
+            DeclKind::Type(_)
+                | DeclKind::Subtype
+                | DeclKind::InterfaceType
+                | DeclKind::Alias { .. }
+        )
+    )
+}
+
+/// The code and message for the name `name` of `def` where the place needs
+/// `expected`.
+pub(super) fn wrong_kind(
+    db: &dyn Db,
+    name: &Name,
+    def: &Def,
+    expected: &str,
+) -> (&'static str, String) {
+    let denoted = what(db, def);
+    (
+        code::WRONG_KIND,
+        format!("{name} denotes {denoted}, not {expected}"),
+    )
+}
+
+/// Why the type mark `name`, for which name resolution has `res`, is an error:
+/// the code and message to report. `None` when it denotes nothing, or when a
+/// declaration it denotes can be a type.
+pub(crate) fn no_type_mark(db: &dyn Db, name: &Name, res: &Res) -> Option<(&'static str, String)> {
+    let defs = match res {
+        Res::Def(d) => std::slice::from_ref(d),
+        Res::Overloaded(ds) => ds,
+        _ => return None,
+    };
+    let fits = |d: &Def| is_type_mark(decl_kind(db, d).as_ref());
+    let first = defs.first()?;
+    (!defs.iter().any(fits)).then(|| wrong_kind(db, name, first, TYPE_MARK))
 }
 
 /// The message of a conflict between declarations that use clauses make

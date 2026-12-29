@@ -1,6 +1,9 @@
 //! Resolution of every name use of a unit's declarations and of each body.
 use super::data::{Exprs, Held, Items, exprs, items, name_path, stub, unit_kind};
-use super::imports::{region_imports, undenoted, uninstantiated_decl, uninstantiated_unit};
+use super::imports::{
+    TYPE_MARK, is_type_mark, region_imports, undenoted, uninstantiated_decl, uninstantiated_unit,
+    wrong_kind,
+};
 use super::scope::{
     Frame, alternatives_of, chain, configured, extended_unit, label_decl, label_region,
 };
@@ -1078,7 +1081,13 @@ impl<'a> Walker<'a> {
     fn profile(&self, d: DeclId) -> Option<Profile> {
         let tree = self.items.tree();
         let decl = tree.decl(d);
-        let DeclKind::Subprogram { function, form, .. } = decl.kind else {
+        let DeclKind::Subprogram {
+            function,
+            form,
+            generic,
+            ..
+        } = decl.kind
+        else {
             return None;
         };
         let DeclData::Subprogram {
@@ -1118,6 +1127,8 @@ impl<'a> Walker<'a> {
             }
         }
         let result = match result {
+            // Its own generic types are visible there.
+            Some(r) if generic => Some(mark(*r, Frame::new(self.arena, decl.region?, Pos::END))?),
             Some(r) => Some(mark(*r, self.frame_of(d))?),
             None => None,
         };
@@ -1469,7 +1480,10 @@ impl<'a> Walker<'a> {
                 }
                 let target = uninstantiated.map(|u| self.name(u, f, Want::Value));
                 if let Some(sig) = signature {
-                    self.signature(sig, f);
+                    match &target {
+                        Some(Den::Defs(defs)) => self.instance_signature(sig, defs, f),
+                        _ => self.signature(sig, f),
+                    }
                 }
                 if let Some(map) = generic_map {
                     match &target {
@@ -1581,6 +1595,85 @@ impl<'a> Walker<'a> {
         if let Some(r) = sig.result {
             self.type_mark(r, f);
         }
+    }
+
+    /// The signature in a subprogram instantiation whose name denotes `defs`.
+    /// The formal generic types of the uninstantiated subprograms among these
+    /// are visible by selection in it, and hide every other declaration of
+    /// their names (LRM 12.3 r). Several subprograms can have one of a name:
+    /// typing tells which the signature is of.
+    fn instance_signature(&mut self, sig: &Signature, defs: &[Def], f: Frame) {
+        let mut types: Vec<(Name, Def)> = Vec::new();
+        for k in self.subprograms_of(defs) {
+            if !super::is_uninstantiated_subprogram(self.db, &k) {
+                continue;
+            }
+            let Some((it, d)) = decl_of(self.db, &k) else {
+                continue;
+            };
+            let Some(r) = it.tree().decl(d).region else {
+                continue;
+            };
+            let list = interface_of(self.db, k.arena, r, ListKind::Generic);
+            types.extend(
+                list.into_iter()
+                    .filter(|(_, d)| matches!(self.kind_of(d), Some(DeclKind::InterfaceType))),
+            );
+        }
+        for &e in sig.params.iter().chain(&sig.result) {
+            let Expr::Name(n) = self.exprs.expr(e).clone() else {
+                self.type_mark(e, f);
+                continue;
+            };
+            let named: Vec<Def> = (types.iter())
+                .filter(|(x, _)| *x == n)
+                .map(|(_, d)| d.clone())
+                .collect();
+            let site = self.expr_site(e);
+            match named.as_slice() {
+                [] => self.type_mark(e, f),
+                [one] => self.record(site, &n, Res::Def(one.clone())),
+                _ => self.record(site, &n, Res::Overloaded(named.into())),
+            }
+        }
+    }
+
+    /// The subprograms among `defs`, each once, with those that an alias with
+    /// a signature can denote, as far as names tell (LRM 6.6.3).
+    fn subprograms_of(&self, defs: &[Def]) -> Vec<super::DeclKey> {
+        let mut out = Vec::new();
+        let mut seen: FastSet<Def> = FastSet::default();
+        let mut todo: Vec<Def> = defs.iter().rev().cloned().collect();
+        while let Some(def) = todo.pop() {
+            let Def::Decl(k) = &def else { continue };
+            if !seen.insert(def.clone()) {
+                continue;
+            }
+            if matches!(self.kind_of(&def), Some(DeclKind::Subprogram { .. })) {
+                out.push(k.clone());
+                continue;
+            }
+            if !self.names_subprogram(&def) {
+                continue;
+            }
+            let Some((_, a)) = decl_of(self.db, k) else {
+                continue;
+            };
+            let data = exprs(self.db, k.arena);
+            let DeclData::Alias { target, .. } = data.decl(a) else {
+                continue;
+            };
+            let Some(&(r, pos)) = table(self.db, k.arena).at.get(a.0 as usize) else {
+                continue;
+            };
+            let at = Frame::new(k.arena, r, pos);
+            let named = name_path(&data, *target)
+                .and_then(|p| resolve_overloads(self.db, self.project, at, &p));
+            for def in named.into_iter().flatten() {
+                todo.push(seen_with(self.db, self.project, def, k));
+            }
+        }
+        out
     }
 
     /// The attribute designator and entity designators of an attribute
@@ -2995,15 +3088,7 @@ impl<'a> Walker<'a> {
     fn fits(&self, def: &Def, want: Want) -> bool {
         let kind = self.kind_of(def);
         match want {
-            Want::Type => matches!(
-                kind,
-                Some(
-                    DeclKind::Type(_)
-                        | DeclKind::Subtype
-                        | DeclKind::InterfaceType
-                        | DeclKind::Alias { .. }
-                )
-            ),
+            Want::Type => is_type_mark(kind.as_ref()),
             Want::Component => self.is_component(def, kind.as_ref()),
             Want::Function => {
                 matches!(def, Def::Implicit(_))
@@ -3097,7 +3182,7 @@ impl<'a> Walker<'a> {
     fn report_kind(&mut self, site: &Site, n: &Name, def: &Def, want: Want, ok: bool) {
         if !ok {
             let expected = match want {
-                Want::Type => "a type or subtype",
+                Want::Type => TYPE_MARK,
                 Want::Component => "a component",
                 Want::Unit | Want::Package => "a design unit",
                 Want::Function => "a resolution function",
@@ -3107,11 +3192,8 @@ impl<'a> Walker<'a> {
                 Want::Callee => "a function, an object or a type",
                 _ => "a loop label",
             };
-            self.issue(
-                code::WRONG_KIND,
-                site.clone(),
-                format!("{n} denotes {}, not {expected}", what(self.db, def)),
-            );
+            let (code, message) = wrong_kind(self.db, n, def, expected);
+            self.issue(code, site.clone(), message);
         }
     }
 

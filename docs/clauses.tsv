@@ -9,13 +9,13 @@
 4.1	out-of-scope	-	-	overview
 4.2	partial	#253	lit/types/statements/diag_actual_of_wrong_class.vhd lit/types/statements/diag_read_of_unreadable_mode.vhd lit/types/diag_pure_function_returning_access.vhd	results of a file or protected type and bus on a parameter are unchecked
 4.3	covered	-	lit/types/statements/diag_pure_function_references.vhd reject/purity-violation/pure_calls_impure.vhd lit/eval/foreign_subprograms.vhd	-
-4.4	partial	#227	lit/exprs/generic_subprogram_instance_call.vhd lit/exprs/generic_subprogram_instance_defaults.vhd	named generics of an overloaded uninstantiated subprogram stay unknown without a report
+4.4	partial	#227	lit/exprs/generic_subprogram_instance_call.vhd lit/exprs/generic_subprogram_instance_defaults.vhd lit/exprs/diag_instance_of_generic_mapped_subprogram.vhd lit/exprs/instance_signature_names_generic_types.vhd lit/exprs/diag_instance_signature_selects_ordinary.vhd lit/exprs/instance_signature_beside_hidden_subprogram.vhd lit/exprs/instance_of_subprogram_also_named_by_use_clause.vhd lit/exprs/diag_instance_signature_mark_is_no_type.vhd	named generics of an overloaded uninstantiated subprogram stay unknown without a report
 4.5	partial	#84 #253	lit/exprs/procedure_call_overloads.vhd lit/exprs/call_resolved_by_return_type.vhd	disputed operator overloads are deferred; the parameter count of an operator is unchecked
-4.5.3	covered	-	lit/bind/name_alias_subprogram_signature.vhd lit/exprs/attributes/diag_signature_matches_nothing.vhd	-
+4.5.3	covered	-	lit/bind/name_alias_subprogram_signature.vhd lit/exprs/attributes/diag_signature_matches_nothing.vhd lit/exprs/instance_signature_names_generic_types.vhd	-
 4.6	partial	#155 #253	lit/types/diag_resolution_function_wrong_result.vhd reject/resolution-function-misuse/two_dimensional.vhd	impure or uninstantiated resolution functions and too many sources are unchecked
-4.7	partial	#253	lit/bind/scope_package_name_visible_inside.vhd lit/bind/use_generic_mapped_package.vhd	signals in a package local to a process or subprogram are accepted
+4.7	partial	#253	lit/bind/scope_package_name_visible_inside.vhd lit/bind/use_generic_mapped_package.vhd lit/exprs/diag_instance_of_generic_mapped_package.vhd	signals in a package local to a process or subprogram are accepted
 4.8	covered	-	lit/bind/scope_package_body_extends_package.vhd lit/bind/rule_diag_deferred_constant_in_nested_package_body.vhd reject/missing-completion/deferred_constant.vhd	-
-4.9	partial	#241 #247	lit/eval/instances.vhd lit/exprs/generic_instances_have_distinct_types.vhd lit/eval/diag_instances.vhd lit/bind/rule_diag_missing_uninstantiated_package.vhd	some legal maps are rejected
+4.9	partial	#241 #247	lit/eval/instances.vhd lit/exprs/generic_instances_have_distinct_types.vhd lit/eval/diag_instances.vhd lit/bind/rule_diag_missing_uninstantiated_package.vhd lit/exprs/diag_instance_of_generic_mapped_package.vhd	some legal maps are rejected
 4.10	covered	-	lit/bind/rule_completions_conform_lexically.vhd lit/bind/rule_bodies_of_the_same_base_types_do_not_conform.vhd	-
 5.1	covered	-	lit/types/diag_circular_record_of_itself.vhd lit/types/subtype_of_subtype_reports_base.vhd	-
 5.2	covered	-	lit/types/diag_integer_type_with_real_bounds.vhd lit/types/diag_physical_unit_of_another_type.vhd lit/eval/physical.vhd	-
@@ -44,7 +44,7 @@
 6.5.2	partial	#121	lit/types/diag_interface_default_not_allowed.vhd lit/types/statements/diag_update_of_mode_in.vhd	a guarded port without resolution is accepted
 6.5.3	covered	-	lit/types/diag_generic_type_with_constraint.vhd lit/exprs/generic_map_actuals_are_typed.vhd	-
 6.5.4	covered	-	lit/exprs/generic_subprogram_actual_conforms.vhd lit/exprs/diag_generic_subprogram_default_does_not_conform.vhd	-
-6.5.5	partial	#241	lit/exprs/generic_package_actual_is_an_instance.vhd lit/eval/interface_packages.vhd lit/elab/package_instance_function_reads_its_own_block.vhd	a package taken from an earlier interface package is wrongly rejected
+6.5.5	partial	#241	lit/exprs/generic_package_actual_is_an_instance.vhd lit/eval/interface_packages.vhd lit/elab/package_instance_function_reads_its_own_block.vhd lit/exprs/diag_instance_of_generic_mapped_package.vhd	a package taken from an earlier interface package is wrongly rejected
 6.5.6.1	covered	-	lit/bind/rule_interface_elements_are_visible_in_order.vhd lit/bind/rule_diag_interface_object_in_own_list.vhd lit/bind/rule_interface_object_in_another_list.vhd	-
 6.5.6.2	partial	#253	lit/elab/diag_root_generic.vhd lit/elab/diag_component_generic_unassociated.vhd	an impure actual of a pure generic function is accepted
 6.5.6.3	covered	-	lit/types/concurrent/diag_port_mode.vhd lit/types/concurrent/diag_port_actual_form.vhd lit/types/concurrent/diag_missing_port.vhd lit/elab/diag_parts.vhd	-
@@ -110,7 +110,7 @@
 11.8	covered	-	lit/elab/generate_for.vhd lit/elab/generate_case.vhd lit/elab/diag_case_choices.vhd lit/elab/diag_subtypes_of_subprograms_in_generate.vhd	-
 12.1	covered	-	lit/bind/scope_secondary_declarative_part_sees_primary_declarations.vhd lit/bind/scope_diag_duplicate_signal.vhd	-
 12.2	covered	-	lit/bind/scope_diag_constant_used_before_declaration.vhd reject/out-of-scope/block_signal.vhd	-
-12.3	covered	-	lit/bind/hiding_declarations_hide_the_unit_name.vhd lit/bind/scope_diag_constant_references_itself.vhd lit/bind/formals_hide_labels_and_packages.vhd	-
+12.3	covered	-	lit/bind/hiding_declarations_hide_the_unit_name.vhd lit/bind/scope_diag_constant_references_itself.vhd lit/bind/formals_hide_labels_and_packages.vhd lit/bind/name_signature_of_instance_names_generic_type.vhd lit/bind/rule_result_of_generic_type_is_no_homograph.vhd lit/bind/name_signature_beside_hidden_subprogram.vhd lit/exprs/diag_instance_signature_names_type_of_hidden.vhd lit/exprs/instance_of_subprogram_also_named_by_use_clause.vhd	-
 12.4	covered	-	lit/bind/use_conflicting_constants_hide_each_other.vhd lit/bind/use_all_makes_package_declarations_visible.vhd	-
 12.5	partial	#84	lit/exprs/diag_ambiguous_prefix_of_dereference.vhd lit/exprs/literal_actual_selects_integer_over_real.vhd	disputed operator overloads are deferred
 13.1	partial	#251	lit/units/duplicate_across_unit_kinds.vhd lit/tree/psl_verification_unit_opaque.vhd lit/units/diag_context_clause_before_context_declaration.vhd	verification units are skipped without a report
