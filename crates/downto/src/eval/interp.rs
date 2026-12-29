@@ -1583,6 +1583,8 @@ impl Ev<'_> {
     ) -> R<Option<Option<Value>>> {
         match op {
             Op::Hole(e) => {
+                // Not what an earlier iteration of a loop left there.
+                self.run.frames[fi].holes.remove(e);
                 let v = self.expr_in(*e, None)?;
                 self.run.frames[fi].holes.insert(*e, v);
             }
