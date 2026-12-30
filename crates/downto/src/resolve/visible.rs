@@ -1750,11 +1750,102 @@ pub(super) fn resolve_overloads(
     Some(defs)
 }
 
+/// The subprogram body among those around a place that completes the
+/// subprogram declaration `spec` of the kind `kind`: one declared in the same
+/// region, or in the region that this one completes (LRM 4.2, 4.3), with
+/// parameters and a result of the same types. None where `spec` is a body.
+fn body_around(
+    db: &dyn Db,
+    project: Project,
+    frames: &[Frame],
+    spec: &DeclKey,
+    kind: &DeclKind,
+) -> Option<DeclKey> {
+    use crate::hir::SubprogramForm as F;
+    let DeclKind::Subprogram {
+        form: F::Declaration,
+        function,
+        ..
+    } = kind
+    else {
+        return None;
+    };
+    if spec.instance.is_some() {
+        return None;
+    }
+    let home = Held::new(db, spec.arena);
+    let declared = home.table().find(spec)?;
+    let region = home.lookup(home.table().at.get(declared.0 as usize)?.0);
+    let declares = |f: &Frame| f.scope.arena == spec.arena && home.lookup(f.scope.region) == region;
+    frames.iter().enumerate().find_map(|(i, f)| {
+        let held = Held::new(db, f.scope.arena);
+        let tree = held.tree();
+        let Owner::Decl(d) = tree.regions.get(f.scope.region.0 as usize)?.owner else {
+            return None;
+        };
+        let decl = tree.decl(d);
+        let same = matches!(&decl.kind, DeclKind::Subprogram { form: F::Body, function: g, .. } if g == function)
+            && decl.name.as_ref() == Some(&spec.name);
+        if !same {
+            return None;
+        }
+        // The region that declares the body, and the one it completes.
+        let around = frames.get(i + 1)?;
+        let completed = frames.get(i + 2).filter(|p| {
+            completes_next(
+                (around, &Held::new(db, around.scope.arena)),
+                (p, &Held::new(db, p.scope.arena)),
+            )
+        });
+        if !(declares(around) || completed.is_some_and(declares)) {
+            return None;
+        }
+        let shape = held.table().shapes.get(&d)?;
+        let expected = home.table().shapes.get(&declared)?;
+        if shape.params != expected.params {
+            return None;
+        }
+        let body = held.table().key(d)?.clone();
+        alike(db, project, &body, spec).then_some(body)
+    })
+}
+
+/// Whether the subprogram `inner` hides the subprogram `outer` at a place:
+/// both are declared in regions around it, `inner` in one within that of
+/// `outer`, and have the same parameter and result type profile (LRM 12.3).
+fn hides(db: &dyn Db, project: Project, frames: &[Frame], inner: &Def, outer: &Def) -> bool {
+    let (Def::Decl(a), Def::Decl(b)) = (inner, outer) else {
+        return false;
+    };
+    let function = |def: &Def| match decl_kind(db, def) {
+        Some(DeclKind::Subprogram { function, .. }) => Some(function),
+        _ => None,
+    };
+    let depth = |k: &DeclKey| {
+        let held = Held::new(db, k.arena);
+        let d = held.table().find(k).filter(|_| k.instance.is_none())?;
+        let region = held.lookup(held.table().at.get(d.0 as usize)?.0);
+        let declares =
+            |f: &Frame| f.scope.arena == k.arena && held.lookup(f.scope.region) == region;
+        frames.iter().position(declares)
+    };
+    function(inner).is_some()
+        && function(inner) == function(outer)
+        && matches!((depth(a), depth(b)), (Some(i), Some(o)) if i < o)
+        && matches!((decl_bases(db, project, a), decl_bases(db, project, b)),
+            (Some(x), Some(y)) if x == y)
+}
+
 /// The frames of `frames` that belong to the construct `def` names: an
 /// enclosing entity, architecture, subprogram, process, block, generate or
 /// loop. A place in a context clause is in the root region of a unit but
 /// outside the unit itself (LRM 12.1, 13.1), which does not enclose it.
-fn enclosed_frames(db: &dyn Db, frames: &[Frame], def: &Def) -> Vec<Frame> {
+pub(crate) fn enclosed_frames(
+    db: &dyn Db,
+    project: Project,
+    frames: &[Frame],
+    def: &Def,
+) -> Vec<Frame> {
     match def {
         Def::Unit(u) => frames
             .iter()
@@ -1770,6 +1861,11 @@ fn enclosed_frames(db: &dyn Db, frames: &[Frame], def: &Def) -> Vec<Frame> {
                 return Vec::new();
             };
             let decl = items.tree().decl(d).clone();
+            // A subprogram declaration and its body are one region (LRM 12.1
+            // c); the regions around a place in it are those of the body.
+            if let Some(body) = body_around(db, project, frames, k, &decl.kind) {
+                return enclosed_frames(db, project, frames, &Def::Decl(body));
+            }
             frames
                 .iter()
                 .filter(|f| {
@@ -1810,6 +1906,23 @@ fn enclosed_frames(db: &dyn Db, frames: &[Frame], def: &Def) -> Vec<Frame> {
         }
         _ => Vec::new(),
     }
+}
+
+/// The regions an expanded name whose prefix denotes the design unit `def`
+/// selects from at a place: those of the unit around the place, and for an
+/// entity, at a place in one of its architectures, that of the architecture
+/// too (LRM 8.3, 12.3). The two are one declarative region (LRM 12.1).
+fn unit_frames(db: &dyn Db, project: Project, frames: &[Frame], def: &Def) -> Vec<Frame> {
+    let mut regions = enclosed_frames(db, project, frames, def);
+    if !regions.is_empty()
+        && let Def::Unit(u) = def
+        && unit_kind(db, *u) == Some(UnitKind::Entity)
+        && let Some(place) = frames.first().map(|f| f.scope.arena.unit())
+        && unit_kind(db, place) == Some(UnitKind::Architecture)
+    {
+        regions.extend(enclosed_frames(db, project, frames, &Def::Unit(place)));
+    }
+    regions
 }
 
 /// Look a suffix up among the declarations immediately within the regions
@@ -1864,7 +1977,7 @@ fn own_package(
     def: &Def,
     suffix: &Name,
 ) -> Option<Vec<Def>> {
-    let regions = enclosed_frames(db, frames, def);
+    let regions = enclosed_frames(db, project, frames, def);
     if regions.is_empty() {
         return None;
     }
@@ -1966,7 +2079,7 @@ fn select_depth(
                     found(e.to_vec(), what(db, def))
                 }
                 Some(UnitKind::Entity | UnitKind::Architecture | UnitKind::Configuration) => {
-                    let regions = enclosed_frames(db, frames, def);
+                    let regions = unit_frames(db, project, frames, def);
                     if regions.is_empty() {
                         Selected::NotSelectable(format!(
                             "{} does not enclose this place",
@@ -2004,7 +2117,7 @@ fn select_depth(
                         found(e.to_vec(), what(db, def))
                     }
                     DeclKind::Label(_) => {
-                        let regions = enclosed_frames(db, frames, def);
+                        let regions = enclosed_frames(db, project, frames, def);
                         if regions.is_empty() {
                             Selected::NotSelectable(format!(
                                 "label {} does not enclose this place",
@@ -2018,7 +2131,7 @@ fn select_depth(
                         }
                     }
                     DeclKind::Subprogram { .. } | DeclKind::InterfaceSubprogram { .. } => {
-                        let regions = enclosed_frames(db, frames, def);
+                        let regions = enclosed_frames(db, project, frames, def);
                         if regions.is_empty() {
                             Selected::Deferred
                         } else {
@@ -2049,12 +2162,15 @@ fn select_depth(
             }
         },
         many => {
-            for def in many {
+            for (i, def) in many.iter().enumerate() {
                 if matches!(
                     decl_kind(db, def),
                     Some(DeclKind::Subprogram { .. } | DeclKind::InterfaceSubprogram { .. })
-                ) {
-                    let regions = enclosed_frames(db, frames, def);
+                ) && !many[..i]
+                    .iter()
+                    .any(|inner| hides(db, project, frames, inner, def))
+                {
+                    let regions = enclosed_frames(db, project, frames, def);
                     if !regions.is_empty() {
                         return found(within(db, project, &regions, suffix), what(db, def));
                     }
