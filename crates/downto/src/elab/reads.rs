@@ -166,7 +166,9 @@ fn nodes(
     for c in calls {
         let node = match c {
             Called::Body(b, k) => {
-                let of = k.as_ref().and_then(|k| self::site(db, project, k, *b, site));
+                let of = k
+                    .as_ref()
+                    .and_then(|k| self::site(db, project, k, *b, site));
                 (*b, of)
             }
             Called::Formal(k, at) => match actual(db, project, k, site) {
@@ -202,9 +204,7 @@ fn site(
     let own = |k: &DeclKey| crate::eval::by_uninstantiated(db, project, k, &|_| false);
     let declared = |c: &Container| match c {
         Container::Unit(_) => true,
-        Container::Decl(k) => {
-            k.instance.is_none() && matches!(k.arena, Arena::Unit(_)) && !own(k)
-        }
+        Container::Decl(k) => k.instance.is_none() && matches!(k.arena, Arena::Unit(_)) && !own(k),
     };
     let subprogram = matches!(
         crate::ty::decl_kind(db, &k.uninstantiated()),
@@ -372,6 +372,7 @@ impl<'a> Aliases<'a> {
             .extend(passed.into_iter().map(|l| (l, end.clone())));
         end
     }
+
     /// The evaluator of the body that `name` is in, where `an` is not.
     fn of<'x>(&'x mut self, an: &'x mut Analyser<'a>, arena: Arena) -> &'x mut Analyser<'a> {
         if arena == an.arena {

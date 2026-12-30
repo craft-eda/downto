@@ -328,6 +328,11 @@ impl Build<'_> {
                 }
                 false => None,
             };
+            if entered.is_none() && l.site.is_some() {
+                let why = "is of a package instance that is not followed here";
+                out.extend(self.more(Some(l), why, span));
+                continue;
+            }
             let e = self.tree(l.arena, l.expr, None, "a name of the sensitivity list", at)?;
             if let Some(outer) = entered {
                 self.replay()?.leave_body(outer);

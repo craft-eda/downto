@@ -1473,6 +1473,93 @@ fn sensitivity_is_linear_in_the_calls() {
     }
 }
 
+/// What the names in called subprograms go by is found in work linear in the
+/// calls and in the declarations (LRM 8.1, 9.4.2, 4.9): the constants and
+/// aliases of many subprograms, those of one that many processes call, the
+/// subprograms of one package instance and those of many.
+#[test]
+fn sensitivity_is_linear_in_the_declarations_of_the_called() {
+    for (kind, set) in [
+        ("locals", "s(3)"),
+        ("processes", "s(3)"),
+        ("instance", "own(3)"),
+        ("instances", "own(3)"),
+    ] {
+        assert_linear(kind, 100, |n| {
+            let local = |i: usize| {
+                format!(
+                    "    constant k{i} : natural := 3;\n    \
+                     alias w{i} : bit_vector(0 to 7) is s;\n"
+                )
+            };
+            let function = |i: usize, declarations: &str, value: &str| {
+                format!(
+                    "  impure function f{i} return bit is\n{declarations}  \
+                     begin\n    return {value};\n  end function;\n"
+                )
+            };
+            let packages = |functions: usize| {
+                let head = |i| format!("  impure function f{i} return bit;\n");
+                let heads: String = (0..functions).map(head).collect();
+                let bodies: String = (0..functions).map(|i| function(i, "", "own(g)")).collect();
+                format!(
+                    "package gp is\n  generic (g : natural);\n  \
+                     signal own : bit_vector(0 to 7);\n{heads}end package;\n\
+                     package body gp is\n{bodies}end package body;\n"
+                )
+            };
+            let instance =
+                |i: usize| format!("  package p{i} is new work.gp generic map (g => 3);\n");
+            let (library, declarations, calls): (String, String, Vec<String>) = match kind {
+                "locals" => (
+                    String::new(),
+                    (0..n)
+                        .map(|i| function(i, &local(i), &format!("w{i}(k{i})")))
+                        .collect(),
+                    (0..n).map(|i| format!("f{i}")).collect(),
+                ),
+                "processes" => (
+                    String::new(),
+                    function(0, &(0..n).map(local).collect::<String>(), "w0(k0)"),
+                    vec!["f0".to_owned(); n],
+                ),
+                "instance" => (
+                    packages(n),
+                    instance(0),
+                    (0..n).map(|i| format!("p0.f{i}")).collect(),
+                ),
+                _ => (
+                    packages(1),
+                    (0..n).map(instance).collect(),
+                    (0..n).map(|i| format!("p{i}.f0")).collect(),
+                ),
+            };
+            let process = |calls: &[String]| {
+                let calls: String = calls.iter().map(|c| format!("    v := {c};\n")).collect();
+                format!("  process (all)\n    variable v : bit;\n  begin\n{calls}  end process;\n")
+            };
+            let statements: String = match kind {
+                "processes" => calls.chunks(1).map(process).collect(),
+                _ => process(&calls),
+            };
+            let source = format!(
+                "{library}entity top is end entity;\narchitecture a of top is\n  \
+                 signal s : bit_vector(0 to 7);\n{declarations}begin\n{statements}\
+                 end architecture;\n"
+            );
+            let s = session(&[("top.vhd", "work", &source)]);
+            let request = downto::api::ElabRequest::new("work", "top");
+            let elab = s.elab(&request).expect("root");
+            assert!(elab.diagnostics.is_empty(), "{:?}", elab.diagnostics);
+            let text = downto::dump::elab(&elab);
+            let processes = if kind == "processes" { n } else { 1 };
+            assert_eq!(text.matches(&format!("all: {set}\n")).count(), processes);
+            let steps = s.take_steps();
+            steps["sensitivity of calls"] + steps["static name"] + steps["elab body of a set"]
+        });
+    }
+}
+
 /// What the subprograms that processes with `all` call lead to is found once
 /// for all processes (LRM 11.3), whichever of them each calls and however
 /// many, and whether it is an error, is in the unit of the process or is of

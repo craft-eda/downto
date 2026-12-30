@@ -19,13 +19,35 @@ use std::sync::Arc;
 
 /// A body, and for that of a subprogram of a package instance where the names
 /// need it, the instance.
-type Key = (Arena, Option<Arc<Instance>>);
+pub(super) type Key = (Arena, Option<Arc<Instance>>);
 
 /// What the declarations of the package are in the instance, for the design
 /// stage.
 type Seen<'a> = Option<Rc<Subst<'a>>>;
 
-/// The evaluators of the bodies that the names of one process are in.
+/// The bodies that the names of the processes of one block are in, but for
+/// those that a process declares: they are the same for all its processes.
+#[derive(Default)]
+pub(super) struct Shared<'a>(Option<(Rc<Env>, Bodies<'a>)>);
+
+impl<'a> Shared<'a> {
+    /// Those of the block with the environment `env`.
+    pub fn of(&mut self, db: &'a dyn Db, project: Project, env: &Rc<Env>) -> &mut Bodies<'a> {
+        if self.0.as_ref().is_none_or(|(of, _)| !Rc::ptr_eq(of, env)) {
+            self.0 = None;
+        }
+        let new = || (env.clone(), Bodies::new(db, project));
+        &mut self.0.get_or_insert_with(new).1
+    }
+
+    /// The evaluator of `key` in the block last asked for.
+    pub fn ev(&mut self, key: &Key) -> Option<&mut Ev<'a>> {
+        self.0.as_mut()?.1.evs.get_mut(key)
+    }
+}
+
+/// The evaluators of the bodies that the names of one process are in, or of
+/// those that all of a block share.
 pub(super) struct Bodies<'a> {
     db: &'a dyn Db,
     project: Project,
@@ -58,6 +80,18 @@ impl<'a> Bodies<'a> {
         let (db, project) = (self.db, self.project);
         let new = || Ev::elaborating(db, project, l.arena, env.clone(), contexts);
         Some(self.evs.entry(key).or_insert_with(new))
+    }
+
+    /// The evaluators of the bodies whose declarative part is not elaborated
+    /// here. What is wrong with the declarations of a body is found where
+    /// these are elaborated: the call can be one that is never executed.
+    pub fn others(self) -> impl Iterator<Item = (Arena, Ev<'a>)> {
+        let Self {
+            evs, elaborated, ..
+        } = self;
+        evs.into_iter()
+            .filter(move |(k, _)| !elaborated.contains(k))
+            .map(|((arena, _), ev)| (arena, ev))
     }
 
     pub fn is_kept(&self, process: Arena) -> bool {
@@ -120,6 +154,10 @@ impl<'a> Bodies<'a> {
         }
         self.evs.remove(of);
         let (db, project) = (self.db, self.project);
+        if let Arena::Body(b) = of.0 {
+            let declared = hir::body(db, b).decl_data.len();
+            db.note_steps("elab body of a set", 1 + declared);
+        }
         let env = Rc::new(Env::inside(env.clone()));
         let ev = match &of.1 {
             None => Some(Ev::elaborating(db, project, of.0, env, contexts)),
@@ -175,6 +213,13 @@ pub(super) fn body_around(db: &dyn Db, arena: Arena) -> Option<Arena> {
         Arena::Body(BodyId::Process(..) | BodyId::Subprogram(..))
     );
     around.then_some(parent)
+}
+
+/// The process that declares the subprogram with the body `arena`, or one
+/// around it.
+pub(super) fn process_around(db: &dyn Db, arena: Arena) -> Option<Arena> {
+    std::iter::successors(Some(arena), |a| body_around(db, *a))
+        .find(|a| matches!(a, Arena::Body(BodyId::Process(..))))
 }
 
 /// The environment `ev` has with the values of the declarations of its arena,

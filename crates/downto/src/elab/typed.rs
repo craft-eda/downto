@@ -8,9 +8,9 @@
 //! in it what elaboration has no need of, such as the default of a
 //! connected port.
 use super::block::{Generic, Header};
+use super::local::{Bodies, Shared};
 use crate::base::Name;
 use crate::db::{Db, Project};
-use super::local::Bodies;
 use crate::eval::{Contexts, DeclVal, Env, Ev, PackageActual, Stop, Sub, Value};
 use crate::hir::{BodyId, DeclKind, ExprId, RegionId};
 use crate::index::UnitSource;
@@ -562,11 +562,15 @@ pub(crate) struct Replay<'a> {
     /// The evaluator last used within a package instance, in its
     /// environment.
     instance: Option<(Container, Arena, Rc<Env>, Ev<'a>)>,
-    /// The subprograms the process entered is a parent of, as
-    /// [`Replay::enter_body`] elaborates them, and the package instance of the
-    /// one entered, if one is.
+    /// The subprograms the process entered declares, as [`Replay::enter_body`]
+    /// elaborates them, and the others it is a parent of.
     bodies: Bodies<'a>,
-    within: Option<Option<Arc<Instance>>>,
+    shared: Shared<'a>,
+    /// The environment of the block around the process entered.
+    block: Option<Rc<Env>>,
+    /// Which of `bodies` or `shared` has the subprogram entered, and the
+    /// package instance of that.
+    within: Option<(bool, Option<Arc<Instance>>)>,
 }
 
 /// What [`Replay::leave`] needs to leave a block.
@@ -615,6 +619,8 @@ impl<'a> Replay<'a> {
             component: None,
             instance: None,
             bodies: Bodies::new(db, project),
+            shared: Shared::default(),
+            block: None,
             within: None,
         }
     }
@@ -661,6 +667,7 @@ impl<'a> Replay<'a> {
         self.evs.insert(arena, ev);
         let rel = self.rel.len();
         let env = std::mem::replace(&mut self.env, env);
+        self.block = Some(env.clone());
         Outer { env, rel }
     }
 
@@ -670,6 +677,7 @@ impl<'a> Replay<'a> {
         let part = |a: &Arena| matches!(a, Arena::Unit(_) | Arena::Body(BodyId::Concurrent(_)));
         self.evs.retain(|a, _| part(a));
         self.bodies = Bodies::new(self.db, self.project);
+        self.block = None;
         self.leave(outer);
     }
 
@@ -719,18 +727,20 @@ impl<'a> Replay<'a> {
         l: &super::process::Lsp,
         seen: Option<Rc<ty::Subst<'a>>>,
     ) -> Option<Outer> {
-        let mut at = l.arena;
-        while let Some(a) = super::local::body_around(self.db, at) {
-            at = a;
-        }
-        if !self.bodies.is_kept(at)
-            && let Some(ev) = self.evs.get_mut(&at)
+        let process = super::local::process_around(self.db, l.arena);
+        if let Some(at) = process
+            && !self.bodies.is_kept(at)
         {
-            let env = super::local::kept(ev);
+            let env = super::local::kept(self.ev_in(at, self.env.clone()));
             self.bodies.keep(at, env);
         }
-        let env = (self.bodies).enter(l, &self.env, seen, &mut self.cxs)?;
-        self.within = Some(l.site.clone());
+        let block = self.block.as_ref().unwrap_or(&self.env);
+        let bodies = match process {
+            Some(_) => &mut self.bodies,
+            None => self.shared.of(self.db, self.project, block),
+        };
+        let env = bodies.enter(l, block, seen, &mut self.cxs)?;
+        self.within = Some((process.is_none(), l.site.clone()));
         let env = std::mem::replace(&mut self.env, env);
         Some(Outer {
             env,
@@ -784,8 +794,12 @@ impl<'a> Replay<'a> {
 
     fn ev_in(&mut self, arena: Arena, env: Rc<Env>) -> &mut Ev<'a> {
         let (db, project) = (self.db, self.project);
-        if let Some(site) = &self.within
-            && let Some(ev) = self.bodies.evs.get_mut(&(arena, site.clone()))
+        if let Some((shared, site)) = &self.within
+            && let key = (arena, site.clone())
+            && let Some(ev) = match shared {
+                true => self.shared.ev(&key),
+                false => self.bodies.evs.get_mut(&key),
+            }
         {
             ev.global = false;
             return ev;

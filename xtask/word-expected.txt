@@ -208,9 +208,9 @@ perf_counters 2 lowered 0 unknown 1 wait 1 activity 4
 perf_counters 3 lowered 0 unknown 3 wait 1 activity 5
 perf_counters 4 lowered 0 unknown 3 activity 4
 perf_counters 5 lowered 0 unknown 8 activity 10
-sensor_frontend 1 lowered 3 type 5 wait 1 activity 14 signals unknown 2
-sensor_frontend 2 lowered 3 type 3 activity 7 signals unknown 1
-sensor_frontend 3 lowered 3 type 5 activity 13 signals unknown 1
+sensor_frontend 1 lowered 17 type 5 wait 1 signals unknown 1
+sensor_frontend 2 lowered 10 type 3
+sensor_frontend 3 lowered 16 type 5
 backplane_arb 1 lowered 0 unknown 1 postponed 1 attribute 2 disconnection 24 clock 1 activity 21 signals unknown 1
 backplane_arb 2 lowered 0 unknown 1 postponed 1 attribute 2 disconnection 8 clock 1 activity 17 signals unknown 1
 backplane_arb 3 lowered 0 postponed 1 attribute 2 disconnection 48 clock 1 activity 20 signals unknown 1
@@ -440,5 +440,5 @@ seq_forms_2008 1 lowered 7 wait 2
 seq_forms_2008 2 lowered 7 wait 2
 seq_forms_2008 3 lowered 7 wait 2
 seq_forms_2008 4 lowered 3
-total tops 438 complete 96 lowered 7507 unknown 220 postponed 36 foreign 1 attribute 69 type 24 wait 404 loop 3 delay 22 disconnection 129 clock 13 stored_off 7 activity 573
-total signals 8878 several 1615 unknown 24 limit 69 resolution 9
+total tops 438 complete 96 lowered 7541 unknown 220 postponed 36 foreign 1 attribute 69 type 24 wait 404 loop 3 delay 22 disconnection 129 clock 13 stored_off 7 activity 539
+total signals 8866 several 1586 unknown 21 limit 69 resolution 9

@@ -1233,6 +1233,70 @@ end architecture;
     }
 }
 
+/// An edit of what a called subprogram declares, of the generics of a package
+/// instance or of the actual of a formal generic subprogram gives the set of a
+/// new session (LRM 4.9, 6.5.6.2, 9.4.2).
+#[test]
+fn an_edit_of_what_a_subprogram_goes_by_updates_the_sensitivity() {
+    let source = |k: &str, map: &str| {
+        format!(
+            "package gp is
+  generic (n : natural; impure function f return bit);
+  signal own : bit_vector(0 to 7);
+  impure function g return bit;
+end package;
+package body gp is
+  impure function g return bit is
+  begin
+    return own(n) xor f;
+  end function;
+end package body;
+entity top is
+end entity;
+architecture a of top is
+  signal s : bit_vector(0 to 7);
+  impure function one return bit is
+    constant k : natural := {k};
+  begin
+    return s(k);
+  end function;
+  impure function two return bit is
+  begin
+    return s(7);
+  end function;
+  package p is new work.gp generic map ({map});
+begin
+  process (all) is
+  begin
+    assert p.g = '1';
+  end process;
+end architecture;
+"
+        )
+    };
+    let req = ElabRequest::new("work", "top");
+    let mut s = session(&[("top.vhd", "work", &source("1", "1, one"))]);
+    s.elab(&req).expect("root");
+    for (k, map, set) in [
+        ("1", "1, one", "own(1), s(1)"),
+        ("2", "1, one", "own(1), s(2)"),
+        ("2", "3, one", "own(3), s(2)"),
+        ("2", "3, two", "own(3), s(7)"),
+        ("4", "3, one", "own(3), s(4)"),
+    ] {
+        let text = source(k, map);
+        s.set_file(SourceId(0), "top.vhd", "work", text.clone());
+        let edited = downto::dump::elab(&s.elab(&req).expect("root"));
+        let line = format!("sensitivity all: {set}\n");
+        assert!(edited.contains(&line), "no {line:?} in\n{edited}");
+        let fresh = session(&[("top.vhd", "work", &text)]);
+        assert_eq!(
+            edited,
+            downto::dump::elab(&fresh.elab(&req).expect("root"))
+        );
+    }
+}
+
 /// A root whose environment holds a generic, with `n` processes that each
 /// drive one element of a signal through an object alias.
 fn aliased_processes(n: usize) -> String {
