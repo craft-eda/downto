@@ -23,7 +23,7 @@ entity e is
   package i is
     constant k : integer := 1;
     use e.i.k;
-    use work.e.i.all;
+    use e.i.all;
     constant z : integer := k;
   end package;
 end entity;

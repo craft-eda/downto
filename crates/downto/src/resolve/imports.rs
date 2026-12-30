@@ -993,6 +993,26 @@ impl UseClause<'_> {
                         }
                         return;
                     }
+                    // A primary unit is not in its library before its end
+                    // (LRM 12.3 a, 13.5), so nothing in it is selected through
+                    // the library name, as in an expression.
+                    if from_library
+                        && !self.context
+                        && k == 2
+                        && k != last
+                        && let Some(Def::Unit(u)) = &single
+                        && *u == self.scope.arena.unit()
+                    {
+                        let unit = super::data::unit_id(self.db, *u)
+                            .map_or_else(|| suffix.to_string(), |id| id.to_string());
+                        self.record(s, suffix, Res::Unresolved);
+                        self.issue(
+                            crate::index::code::DEPENDENCY_CYCLE,
+                            site(1),
+                            format!("design unit {unit} depends on itself"),
+                        );
+                        return;
+                    }
                     // Nothing of a unit is selected from its own context
                     // clause: see [`Self::names_own_package`].
                     if self.context

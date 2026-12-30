@@ -1800,9 +1800,40 @@ fn body_around(
         if !(declares(around) || completed.is_some_and(declares)) {
             return None;
         }
+        let shape = held.table().shapes.get(&d)?;
+        let expected = home.table().shapes.get(&declared)?;
+        if shape.params != expected.params {
+            return None;
+        }
         let body = held.table().key(d)?.clone();
         alike(db, project, &body, spec).then_some(body)
     })
+}
+
+/// Whether the subprogram `inner` hides the subprogram `outer` at a place:
+/// both are declared in regions around it, `inner` in one within that of
+/// `outer`, and have the same parameter and result type profile (LRM 12.3).
+fn hides(db: &dyn Db, project: Project, frames: &[Frame], inner: &Def, outer: &Def) -> bool {
+    let (Def::Decl(a), Def::Decl(b)) = (inner, outer) else {
+        return false;
+    };
+    let function = |def: &Def| match decl_kind(db, def) {
+        Some(DeclKind::Subprogram { function, .. }) => Some(function),
+        _ => None,
+    };
+    let depth = |k: &DeclKey| {
+        let held = Held::new(db, k.arena);
+        let d = held.table().find(k).filter(|_| k.instance.is_none())?;
+        let region = held.lookup(held.table().at.get(d.0 as usize)?.0);
+        let declares =
+            |f: &Frame| f.scope.arena == k.arena && held.lookup(f.scope.region) == region;
+        frames.iter().position(declares)
+    };
+    function(inner).is_some()
+        && function(inner) == function(outer)
+        && matches!((depth(a), depth(b)), (Some(i), Some(o)) if i < o)
+        && matches!((decl_bases(db, project, a), decl_bases(db, project, b)),
+            (Some(x), Some(y)) if x == y)
 }
 
 /// The frames of `frames` that belong to the construct `def` names: an
@@ -2131,11 +2162,14 @@ fn select_depth(
             }
         },
         many => {
-            for def in many {
+            for (i, def) in many.iter().enumerate() {
                 if matches!(
                     decl_kind(db, def),
                     Some(DeclKind::Subprogram { .. } | DeclKind::InterfaceSubprogram { .. })
-                ) {
+                ) && !many[..i]
+                    .iter()
+                    .any(|inner| hides(db, project, frames, inner, def))
+                {
                     let regions = enclosed_frames(db, project, frames, def);
                     if !regions.is_empty() {
                         return found(within(db, project, &regions, suffix), what(db, def));
