@@ -8,7 +8,8 @@ use crate::word::*;
 /// the format. It has the types of [`crate::word`] by the rule of
 /// [`design_json`](super::design_json). A unit has the unit of the design,
 /// whole, as its member `design`, and its other members refer to that. The
-/// table `signals` is `null` where `pending` lists it.
+/// table `signals` is `null` where `pending` lists it, and a unit without
+/// anonymous signals has no member `anonymous`.
 pub fn word_json(report: &WordReport) -> String {
     let WordReport {
         design,
@@ -63,6 +64,7 @@ impl Put for Pair<'_> {
             items,
             signals,
             processes,
+            anonymous,
             refusals,
             pending,
         } = self.1;
@@ -79,15 +81,19 @@ impl Put for Pair<'_> {
             j.member("signals", signals);
         }
         j.member("processes", processes);
+        if !anonymous.is_empty() {
+            j.member("anonymous", anonymous);
+        }
         j.member("refusals", refusals);
         j.member("pending", pending);
         j.out.push('}');
     }
 }
 
-ids!(StateId, ItemId, RefusalId);
+ids!(StateId, ItemId, RefusalId, AnonymousId);
 
 structs! {
+    Anonymous { of, object, outcome }
     State { variable, part, ty, process, span }
     Expr { ty, kind, span, call }
     Arm { condition, value }
@@ -135,7 +141,9 @@ enums! {
         Function { function, values, merges }
     }
     Outcome {; Items, Refused; }
-    Refused {; Process, Signal; }
+    Associated {;; Block { region, connection }, Instance { instance, connection } }
+    Assignment {; Items, Refused; }
+    Refused {; Process, Signal, Instance, Block, Anonymous; }
     Reason {
         Unknown, Postponed, Foreign, SideEffect, Force, Attribute, Type, Wait, Loop, Limit, Delay,
         Disconnection, Clock, Sensitivity, Unsettled, StateMix, StoredOff, Activity, Resolution;;

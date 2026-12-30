@@ -12,10 +12,12 @@
 //! design does not have could hold. This version lowers concurrent signal
 //! assignments, and processes with one place to wait with the subprograms that
 //! they call: combinational ones, registers and latches, with the variables
-//! that they store, and drivers that a guard or `null` turns off. It lists the
-//! sources of each signal and how they resolve.
+//! that they store, and drivers that a guard, `null` or `'Z'` turns off. It
+//! lists the sources of each signal and how they resolve, and gives the
+//! anonymous signals of actuals that are expressions with their items.
 mod activity;
 mod expr;
+mod implicit;
 mod lower;
 mod model;
 mod names;
@@ -69,37 +71,35 @@ pub(crate) fn report(
     req: &ElabRequest,
     limits: WordLimits,
 ) -> Result<WordReport, String> {
+    let (report, lowered) = crate::design::report_with(db, project, req)?;
     let DesignReport {
-        design,
+        mut design,
         mut diagnostics,
-    } = crate::design::report(db, project, req)?;
+    } = report;
     let failed = (diagnostics.iter()).any(|(_, d)| d.severity == Severity::Error);
+    let without = match failed {
+        true => {
+            let why = "the run has an error, and only a design without one has items";
+            vec![Some((Reason::Unknown, why)); design.units.len()]
+        }
+        false => outside(&design),
+    };
+    let mut expansion = implicit::expand(&mut design, &lowered, &without);
+    let named = expansion.objects(&design);
     let hidden = Drivers::new(db, project, &design);
     let functions = Functions::new(db, project, &design, limits.max_steps);
-    let units = if failed {
-        let why = "the run has an error, and only a design without one has items";
-        let without = vec![Some((Reason::Unknown, why)); design.units.len()];
-        units(
-            &design,
-            &Observed::default(),
-            &hidden,
-            &functions,
-            without,
-            limits,
-        )
-    } else {
-        let sources = Sources::new(db, project, &design);
-        let observed = Observed::new(&design, sources);
-        units(
-            &design,
-            &observed,
-            &hidden,
-            &functions,
-            outside(&design),
-            limits,
-        )
+    let observed = match failed {
+        true => Observed::default(),
+        false => Observed::new(&design, Sources::new(db, project, &design)),
     };
+    let mut units = units(
+        &design, &named, &observed, &hidden, &functions, without, limits,
+    );
+    for (w, refusals) in units.iter_mut().zip(&mut expansion.refusals) {
+        w.refusals.append(refusals);
+    }
     diagnostics.extend(warnings(&design, &units));
+    implicit::restore(&mut design, expansion, &mut units);
     crate::design::sort(&mut diagnostics);
     Ok(WordReport {
         design,
@@ -114,6 +114,7 @@ type Without = Option<(Reason, &'static str)>;
 /// The words of each unit of `design`, but for those that are `without`.
 fn units(
     design: &Design,
+    named: &[u32],
     observed: &Observed,
     hidden: &Drivers<'_>,
     functions: &Functions<'_>,
@@ -125,7 +126,7 @@ fn units(
         .map(|(i, without)| {
             lower::unit(
                 design,
-                i,
+                (i, named[i]),
                 observed,
                 hidden,
                 functions,
@@ -216,6 +217,13 @@ fn refused(d: &DesignUnit, r: &Refusal) -> String {
             ),
         },
         Refused::Signal(s) => format!("signal {} is refused", shown(unit, s, &[])),
+        // Until it is known by its number it is a process.
+        Refused::Anonymous(_) => "an actual has no items".to_owned(),
+        Refused::Instance(i) => format!("instance {} is refused", unit.instances[i.index()].label),
+        Refused::Block(r) => match &unit.regions[r.index()].label {
+            Some(l) => format!("block {l} is refused"),
+            None => "the block is refused".to_owned(),
+        },
     };
     format!("{what}: {}", r.message)
 }

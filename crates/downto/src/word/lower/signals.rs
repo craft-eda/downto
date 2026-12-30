@@ -73,6 +73,7 @@ impl Lower<'_> {
         order.dedup();
         let mut list: Vec<Owner> = Vec::new();
         for of in order {
+            let is_open = is_open && !self.is_anonymous(of);
             let entries = owners.list.get(&of).map_or(&[][..], Vec::as_slice);
             list.clear();
             list.extend(entries.iter().map(|e| e.owner));
@@ -130,6 +131,12 @@ impl Lower<'_> {
         let start = list.partition_point(|i| key(i) < (true, of));
         let end = list.partition_point(|i| key(i) <= (true, of));
         &list[start..end]
+    }
+
+    /// Whether it is an anonymous signal, which has the source that its
+    /// association gives it alone.
+    fn is_anonymous(&self, of: Driven) -> bool {
+        matches!(of, Driven::Object(o) if o.0 >= self.named)
     }
 
     /// Whether it is an implicit signal GUARD, which has no source.

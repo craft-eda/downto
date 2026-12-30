@@ -31,6 +31,8 @@ mod registers;
 mod guards;
 #[path = "word/impedance.rs"]
 mod impedance;
+#[path = "word/instances.rs"]
+pub mod instances;
 #[path = "word/signals.rs"]
 pub mod signals;
 
@@ -56,9 +58,9 @@ fn words(text: &str) -> WordReport {
 pub type Counts<'a> = BTreeMap<&'a str, usize>;
 
 /// The counts of each corpus top that `cargo xtask word` records, of its
-/// processes and of its refused signals, by the design and the number of the
-/// top.
-pub fn recorded(text: &str) -> HashMap<&str, (Counts<'_>, Counts<'_>)> {
+/// processes, its refused signals, its anonymous signals and its refused
+/// instances, by the design and the number of the top.
+pub fn recorded(text: &str) -> HashMap<&str, [Counts<'_>; 4]> {
     fn pairs<'a>(words: impl Iterator<Item = &'a str>) -> Counts<'a> {
         let words: Vec<&str> = words.collect();
         let pairs = words.chunks(2).map(|p| (p[0], p[1].parse().unwrap()));
@@ -68,12 +70,19 @@ pub fn recorded(text: &str) -> HashMap<&str, (Counts<'_>, Counts<'_>)> {
     rows.filter(|l| !l.starts_with("total "))
         .map(|l| {
             let (name, counts) = l.split_once(" lowered ").unwrap();
-            let (processes, signals) = match counts.split_once(" signals ") {
-                Some((processes, signals)) => (processes, pairs(signals.split(' '))),
-                None => (counts, Counts::new()),
+            let mut rest = counts;
+            let mut part = |marker: &str| match rest.split_once(marker) {
+                Some((before, counts)) => {
+                    rest = before;
+                    pairs(counts.split(' '))
+                }
+                None => Counts::new(),
             };
-            let processes = std::iter::once("items").chain(processes.split(' '));
-            (name, (pairs(processes), signals))
+            let instances = part(" instances ");
+            let anonymous = part(" anonymous ");
+            let signals = part(" signals ");
+            let processes = std::iter::once("items").chain(rest.split(' '));
+            (name, [pairs(processes), signals, anonymous, instances])
         })
         .collect()
 }
@@ -242,7 +251,9 @@ pub fn check_report(report: &WordReport) -> Counts<'static> {
             }
         }
         assert_eq!(next, w.items.len());
+        refused += instances::check(d, w, refused, &warnings, &mut used);
         refused += signals::check(d, w, refused, &warnings);
+        refused += instances::refused(w);
         assert_eq!(refused, w.refusals.len());
         assert_eq!(states, w.states.len());
         for e in &w.exprs {
@@ -252,6 +263,14 @@ pub fn check_report(report: &WordReport) -> Counts<'static> {
         let own = u.types.len();
         let mut named: HashSet<TypeId> = w.exprs.iter().map(|e| e.ty).collect();
         named.extend(w.items.iter().map(|i| i.ty));
+        named.extend(w.anonymous.iter().filter_map(|a| a.object.ty.known()));
+        for t in &w.types {
+            match &t.kind {
+                TypeKind::Array { element, .. } => _ = named.insert(*element),
+                TypeKind::Record { fields } => named.extend(fields.iter().map(|f| f.ty)),
+                _ => {}
+            }
+        }
         for t in (0..w.types.len()).map(|t| TypeId((own + t) as u32)) {
             assert!(named.contains(&t), "a subtype without a user");
         }
@@ -2512,6 +2531,61 @@ fn three_state_drivers_are_linear_and_need_no_stack() {
 /// own value give entries that grow with the source and not faster (WS-8,
 /// WS-15).
 #[test]
+fn anonymous_signals_are_linear_and_need_no_stack() {
+    let n = if cfg!(debug_assertions) { 50 } else { 500 };
+    let run = move || {
+        let count = |n: usize| {
+            // Many instances, a chain of units and a nest of blocks. The limit on
+            // nesting is below the number of the instances.
+            let deep = n / 20;
+            let mut text = String::from(
+                "entity e0 is port (i : in bit_vector(1 downto 0); o : out bit); end entity;\n\
+                 architecture rtl of e0 is begin o <= i(0); end architecture;\n",
+            );
+            for k in 1..=deep {
+                let _ = writeln!(
+                    text,
+                    "entity e{k} is port (i : in bit_vector(1 downto 0); o : out bit); end entity;\n\
+                     architecture rtl of e{k} is begin\n\
+                     u : entity work.e{} port map (i(1) => not i(0), i(0) => inertial i(1), o => o);\n\
+                     end architecture;",
+                    k - 1
+                );
+            }
+            let _ = write!(
+                text,
+                "entity top is port (a, b : in bit; q : out bit); end entity;\n\
+                 architecture rtl of top is signal s : bit_vector(0 to {n}); begin\n\
+                 x : entity work.e{deep} port map (i => a & b, o => q);\n"
+            );
+            for k in 0..n {
+                let _ = writeln!(
+                    text,
+                    "u{k} : entity work.e0 port map (i(1) => a and s({k}), i(0) => (b), o => s({}));",
+                    k + 1
+                );
+            }
+            for k in 0..deep {
+                let _ = writeln!(text, "b{k} : block port (p : in bit); port map (p => not a); begin");
+            }
+            text += &"end block;\n".repeat(deep);
+            text += "end architecture;\n";
+            let report = words(&text);
+            check_report(&report);
+            assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics.last());
+            let all = report.units.iter().map(|w| w.anonymous.len()).sum::<usize>();
+            assert_eq!(all, 2 * deep + 1 + 2 * n + deep);
+            let of = report.units.iter().map(|w| w.exprs.len() + w.items.len());
+            of.sum::<usize>() + dump::word(&report).len() / 40
+        };
+        let (a, b) = (count(n), count(4 * n));
+        assert!(a > 4 * n && b < 5 * a, "{a} entries and {b}");
+    };
+    let thread = std::thread::Builder::new().stack_size(2 << 20);
+    thread.spawn(run).unwrap().join().unwrap();
+}
+
+#[test]
 fn latches_and_states_are_linear_and_need_no_stack() {
     let n = if cfg!(debug_assertions) { 150 } else { 2_000 };
     let run = move || {
@@ -2660,7 +2734,7 @@ fn an_assertion_in_a_procedure_is_listed_once() {
 #[test]
 fn words_have_a_json_form() {
     use downto::word::{
-        Alternative, Arm, Clock, Delay, Edge, EdgeDirection, Expr, Forced, Initial, Item, ItemId,
+        Alternative, Anonymous, AnonymousId, Arm, Assignment, Associated, Clock, Delay, Edge, EdgeDirection, Expr, Forced, Initial, Item, ItemId,
         Mechanism, Off, Part, Process, Refusal, RefusalId, Signal, Source, Start, State, StateId,
         Step, Target, Merge, Rule,
     };
@@ -2745,6 +2819,18 @@ fn words_have_a_json_form() {
         message: "m".into(),
         unknown: None,
         drivers: Vec::new(),
+    };
+    let object = design::Object {
+        name: report.design.units[0].unit.objects[0].name.clone(),
+        kind: ObjectKind::Signal {
+            resolution: design::Resolution::Unresolved,
+            guarded: None,
+        },
+        ty: Known::Known(ty),
+        init: None,
+        region: design::RegionId(0),
+        package: None,
+        span: at,
     };
     report.units[0] = WordUnit {
         types: Vec::new(),
@@ -2875,10 +2961,33 @@ fn words_have_a_json_form() {
                 assertions: Vec::new(),
             },
         ],
+        anonymous: vec![
+            Anonymous {
+                of: Associated::Block {
+                    region: design::RegionId(1),
+                    connection: 2,
+                },
+                object: object.clone(),
+                outcome: Assignment::Items(Vec::new()),
+            },
+            Anonymous {
+                of: Associated::Instance {
+                    instance: design::InstanceId(2),
+                    connection: 3,
+                },
+                object,
+                outcome: Assignment::Refused(RefusalId(20)),
+            },
+        ],
         refusals: reasons
             .iter()
             .map(|r| refusal(Refused::Process(design::ProcessId(1)), *r))
-            .chain([refusal(Refused::Signal(Driven::Object(ObjectId(2))), Reason::Resolution)])
+            .chain([
+                refusal(Refused::Signal(Driven::Object(ObjectId(2))), Reason::Resolution),
+                refusal(Refused::Anonymous(AnonymousId(1)), Reason::Activity),
+                refusal(Refused::Instance(design::InstanceId(2)), Reason::Unknown),
+                refusal(Refused::Block(design::RegionId(1)), Reason::Unknown),
+            ])
             .collect(),
         pending: vec![Part::Signals],
     };
@@ -2921,6 +3030,9 @@ fn words_have_a_json_form() {
     };
     let mut refusals: Vec<String> = names.map(|n| refused("{\"process\":1}", n)).into();
     refusals.push(refused("{\"signal\":{\"object\":2}}", "resolution"));
+    refusals.push(refused("{\"anonymous\":1}", "activity"));
+    refusals.push(refused("{\"instance\":2}", "unknown"));
+    refusals.push(refused("{\"block\":1}", "unknown"));
     let expected = [
         "[{\"variable\":4,\"part\":[],\"type\":0,\"process\":1,\"span\":@}]".to_owned(),
         format!(
@@ -2987,6 +3099,15 @@ fn words_have_a_json_form() {
         "\"processes\":[{\"outcome\":{\"items\":[0,1,2,3,4]},\"assertions\":[@]},\
          {\"outcome\":{\"refused\":0},\"assertions\":[]}]"
             .into(),
+        "\"anonymous\":[{\"of\":{\"block\":{\"region\":1,\"connection\":2}},\"object\":OBJECT,\
+         \"outcome\":{\"items\":[]}},{\"of\":{\"instance\":{\"instance\":2,\"connection\":3}},\
+         \"object\":OBJECT,\"outcome\":{\"refused\":20}}]"
+            .replace(
+                "OBJECT",
+                "{\"name\":\"p0\",\"kind\":{\"signal\":{\"resolution\":\"unresolved\",\
+                 \"guarded\":null}},\"type\":0,\"init\":null,\"region\":0,\"package\":null,\
+                 \"span\":@}",
+            ),
         format!("\"refusals\":[{}]", refusals.join(",")),
         "\"pending\":[\"signals\"]}]}\n".into(),
     ];

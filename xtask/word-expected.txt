@@ -1,7 +1,9 @@
 # cargo xtask word: the processes of each corpus top by what the word stage makes of them (WS-12).
 # DESIGN N lowered L [REASON COUNT]... [signals REASON COUNT...], where the last part counts signals
+# and with further parts: anonymous items A [REASON COUNT]..., the anonymous signals of actuals, and
+# instances REASON COUNT..., the instances and blocks refused (WS-11)
 # total tops T complete C lowered L [REASON COUNT]..., where a complete top has no refusal
-# total signals S several M [REASON COUNT]..., where M have more than one source
+# total signals S several M [REASON COUNT]..., where M have more than one source; the same for the other parts
 lfsr 1 lowered 5 wait 1
 lfsr 2 lowered 5 wait 1
 lfsr 3 lowered 4
@@ -73,8 +75,8 @@ spi_master 3 lowered 12 wait 2
 spi_master 4 lowered 12 wait 2
 spi_master 5 lowered 12 wait 2
 spi_master 6 lowered 15
-dp_ram 1 lowered 0 unknown 6 wait 1 activity 1
-dp_ram 2 lowered 0 unknown 6 wait 1 activity 1
+dp_ram 1 lowered 0 unknown 6 wait 1 activity 1 anonymous items 0 activity 4
+dp_ram 2 lowered 0 unknown 6 wait 1 activity 1 anonymous items 0 activity 4
 scoreboard_tb 1 lowered 1 unknown 2 wait 2 activity 2
 scoreboard_tb 2 lowered 1 unknown 2 wait 2 activity 2
 scoreboard_tb 3 lowered 2 unknown 1
@@ -83,16 +85,16 @@ packet_parser 2 lowered 0 unknown 1
 cache_dm 1 lowered 6 wait 1
 cache_dm 2 lowered 6 wait 1
 cache_dm 3 lowered 3
-risc_cpu 1 lowered 28 wait 1
-risc_cpu 2 lowered 28 wait 1
-risc_cpu 3 lowered 28 wait 1
+risc_cpu 1 lowered 28 wait 1 anonymous items 1
+risc_cpu 2 lowered 28 wait 1 anonymous items 1
+risc_cpu 3 lowered 28 wait 1 anonymous items 1
 risc_cpu 4 lowered 23
 stack_machine 1 lowered 3 wait 1
 stack_machine 2 lowered 3 wait 1
 stack_machine 3 lowered 1
-config_zoo 1 lowered 17 unknown 1 wait 1 activity 19
+config_zoo 1 lowered 17 unknown 1 wait 1 activity 19 instances unknown 2
 config_zoo 2 lowered 16 unknown 1
-config_zoo 3 lowered 17 unknown 1 activity 17
+config_zoo 3 lowered 17 unknown 1 activity 17 instances unknown 2
 config_zoo 4 lowered 16 unknown 1
 generate_zoo 1 lowered 93 wait 1
 generate_zoo 2 lowered 56 wait 1
@@ -386,9 +388,9 @@ wishbone_ram 4 lowered 3
 sdram_timing_model 1 lowered 4 wait 2 delay 1
 sdram_timing_model 2 lowered 4 wait 2 delay 1
 sdram_timing_model 3 lowered 4
-branch_predictor 1 lowered 11 wait 1
-branch_predictor 2 lowered 11 wait 1
-branch_predictor 3 lowered 11
+branch_predictor 1 lowered 11 wait 1 anonymous items 1
+branch_predictor 2 lowered 11 wait 1 anonymous items 1
+branch_predictor 3 lowered 11 anonymous items 1
 video_timing 1 lowered 12 wait 1
 video_timing 2 lowered 12 wait 1
 video_timing 3 lowered 12 wait 1
@@ -442,3 +444,5 @@ seq_forms_2008 3 lowered 7 wait 2
 seq_forms_2008 4 lowered 3
 total tops 438 complete 100 lowered 7557 unknown 170 postponed 36 foreign 1 attribute 69 type 24 wait 404 loop 3 delay 22 disconnection 129 clock 13 stored_off 7 activity 573
 total signals 8878 several 1615 unknown 24 limit 69 resolution 9
+total anonymous items 6 activity 8
+total instances unknown 4

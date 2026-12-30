@@ -233,6 +233,9 @@ pub(super) struct Lower<'a> {
     of: &'a DesignUnit,
     unit: &'a Unit,
     number: usize,
+    /// How many objects the source gives the unit: those after them are
+    /// anonymous signals, which nothing can name.
+    named: u32,
     observed: &'a Observed,
     hidden: &'a Drivers<'a>,
     /// Why no statement of the unit has items, if that is so.
@@ -320,10 +323,11 @@ impl Entries {
     }
 }
 
-/// The words of the unit `number` of a design.
+/// The words of the unit `number` of a design, of whose objects the source
+/// names the first `named`.
 pub(super) fn unit(
     design: &Design,
-    number: usize,
+    (number, named): (usize, u32),
     observed: &Observed,
     hidden: &Drivers<'_>,
     functions: &Functions<'_>,
@@ -346,6 +350,7 @@ pub(super) fn unit(
         of,
         unit,
         number,
+        named,
         observed,
         hidden,
         without,
@@ -2483,7 +2488,7 @@ fn member(v: &Value, i: usize) -> Option<&Value> {
     }
 }
 
-fn unknown_message(unit: &Unit, u: UnknownId) -> String {
+pub(super) fn unknown_message(unit: &Unit, u: UnknownId) -> String {
     format!("the design does not know {}", unit.unknowns[u.index()].what)
 }
 

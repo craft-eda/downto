@@ -760,7 +760,7 @@ The JSON of the type, the allocator and the name `w(1)`, which is an index of a 
 
 ## WS-1 • Word-level contract
 
-WS-1 to WS-15 are decided in [0067](decisions/0067-word-level-stage.md) and delivered in the slices W1 to W7 of the [plan](plan.md). Each requirement describes the finished stage. RTL stands for IEEE Std 1076.6-2004.
+WS-1 to WS-15 are decided in [0067](decisions/0067-word-level-stage.md) and delivered in the slices W1 to W7b of the [plan](plan.md). Each requirement describes the finished stage. RTL stands for IEEE Std 1076.6-2004.
 
 The optional `word` stage follows `design`. It turns every process of an elaborated design, and every concurrent statement by its equivalent process (LRM 11.4 to 11.6), into *items* that a consumer can map one to one: combinational assignments, edge-triggered registers, level-sensitive latches and tri-state drivers. Instances and black boxes are those of the design (DS-7). A process that has no items of exactly the same behaviour is refused with a place and a reason (WS-12). Nothing is approximated, and nothing is left out in silence.
 
@@ -772,7 +772,7 @@ The stage encodes no type in bits, flattens no hierarchy and optimises nothing. 
 
 Each item has a *defining process* (WS-4), a VHDL process of fixed form. The meaning of an item is the execution of that process (LRM 11.3, 14.7), and of nothing else.
 
-**Rule.** Take a unit and replace each process that is not refused by the defining processes of its items. In every execution, each signal the source declares, ports and implicit signals GUARD included, then has the same current value and the same driving value as in the source, in the initialization phase and in every simulation cycle, delta cycles included (LRM 14.7.3, 14.7.5). It follows that the same events occur in the same cycles.
+**Rule.** Take a unit and replace each process that is not refused by the defining processes of its items, and each actual that has an anonymous signal (WS-11) by that signal with the defining process of its item. In every execution, each signal the source declares, ports and implicit signals GUARD included, then has the same current value and the same driving value as in the source, in the initialization phase and in every simulation cycle, delta cycles included (LRM 14.7.3, 14.7.5). It follows that the same events occur in the same cycles.
 
 - **Values.** Equal means equal by the predefined `=` of the type (LRM 9.2.3), for all values of the type. For a logic type these are all nine, so the rule has no condition on the inputs. RTL 5 compares only ports, settled values and inputs without metalogical values; what satisfies this rule satisfies that comparison.
 - **Activity.** Values and events are compared, transactions are not. A signal can be active in a cycle without an event (LRM 14.7.3.1), and an item runs only for the signals it reads, so it does not make its target active in the same cycles as the source does. Where the design can turn activity into a value, the rule would fail, so there no item is given. The activity of a signal is *observed* if the design names `'ACTIVE`, `'QUIET`, `'TRANSACTION` or `'LAST_ACTIVE` of it anywhere (LRM 16.2.4): in a process, refused ones included, in a concurrent statement, or in a port map, where the implicit signal can be the actual (LRM 14.7.4). A name of a signal parameter counts for its actual, and an external name or alias for its object. It is observed too if it is named in a guard condition whose value can change without an event on a signal in it, as one with `'EVENT`, `'LAST_VALUE`, an edge function or `now` can: GUARD is evaluated again whenever such a signal is active (LRM 14.7.4). So is a conversion function in a port map, of an instance or a block and in either direction, with every activity on its net (LRM 14.7.3.3, 14.7.3.4): a signal that goes through one is observed unless the function is pure and has no signal parameter. A type conversion and a resolution function, which is always pure (LRM 4.6), observe nothing. Activity passes through port associations, so a signal is observed with every signal of its net (LRM 14.7.3.1, 14.7.3.4), and in a unit if it is in one instance of it. A process that drives an observed signal is refused with `activity`. It stays as it is, runs for the same events as before and makes the signal active in the same cycles.
@@ -1066,15 +1066,34 @@ It is `unknown` where the source `unknown` is listed and the function is one of 
 
 An instance has its unit, and a black box its component, with ports, connections and conversions as in DS-7 (RTL 8.9.6). A black box has the value of every generic constant, in the order of the component, and what its other generics denote. A conversion in a port map applies as values pass, within the same cycle (LRM 14.7.3.2, 14.7.3.3), so it stays part of the connection and is no item. A connection that DS-12 leaves unknown makes the instance refused with `unknown`.
 
-An external name (LRM 8.7) that an item reads or drives refers to an object by its path from the root, as the design gives it (DS-5). A driver made through one is a source of that object. As instances share units (DS-2) and the driver can exist for one of them only, the list of sources gives it with the path of the instance.
+**Actuals of ports of mode `in`.** The form of the actual decides what the port is connected to. The same holds for the port map of a block statement, and for each part of a port that is associated on its own (LRM 14.3.5):
+
+| Actual | What the port gets |
+|---|---|
+| A static name of a signal | The signal |
+| A type conversion, or a call of a function with one parameter, of a static name of a signal | The converted value of the signal, in the same cycle (LRM 6.5.7.1, 14.7.3.3) |
+| Any other expression that is globally static | Its value, from the start and without an event (LRM 14.3.5) |
+| Any other expression, or any with `inertial` | An anonymous signal (LRM 6.5.6.3) |
+
+The connection of the design shows each of these as an expression (DS-7). One without an anonymous signal is a name of a signal, a conversion around such a name, or an expression without a signal, whose value the port has all the time.
+
+A name in parentheses, a name with an index that is not static, and a conversion of anything but a static name of a signal are expressions of the last kind if they are not static.
+
+**Anonymous signals.** Such a signal is declared in the region around the block or instance, and an implicit concurrent assignment gives it the value of the expression (LRM 6.5.6.3). It has an entry of its own in the unit: its association, by the block or instance and the position of the connection; the signal, as an object; and the items of the assignment, which is lowered as one of the source would be (WS-6), or its refusal. The port then has the value of the expression a delta cycle after its signals. The connection of the design still shows the expression, and a consumer takes the signal as the actual in its place. The signal has the subtype of the port or of its part. It starts with the default value of this subtype and not with that of a default expression of the port, as its declaration has none (LRM 6.4.2.3). It has one source and no resolution. Its name, such as `<u0.i(1)>`, is for people and none of VHDL.
+
+The entries stand apart from the tables of the unit. The process of the first has the number after those of the design unit, its signal the number after its objects, and so on in the order of the entries. No process or item outside of the entries uses these numbers, and the signals are not in the table of signals. A unit whose processes are all refused because the run has an error or an architecture has the attribute FOREIGN has no entries, and its instances and blocks are not listed as refused.
+
+**Refused instances and blocks.** An instance or block with an association that cannot be given as above is refused with `unknown`, at the place of the actual or of the statement. That alone takes no items from what is below it or around it. In this version these are refused beside those that DS-12 leaves unknown: one whose actual is not known to be static or a signal, one whose anonymous signal has a subtype that is not known, one whose anonymous signal is resolved by a function other than `resolved` of the logic package, which is called for a single source too (LRM 14.7.3.2), and one whose port of a component, of a mode other than `in`, is resolved by such a function, as the design does not show this port between the port of the design entity and the actual (LRM 11.7.2). A black box is refused too if the design does not know a generic, or the subtype or default value of a port.
+
+An external name (LRM 8.7) that an item reads or drives refers to an object by its path from the root, as the design gives it (DS-5). A driver made through one is a source of that object. As instances share units (DS-2) and the driver can exist for one of them only, the list of sources gives it with the path of the instance. In this version a process that names an object by an external name is refused with `unknown`, and so is an instance or block with one in an actual.
 
 ## WS-12 • Refusals
 
-A process is lowered as a whole or refused as a whole. A refusal has the process or signal, the place of the construct that causes it, a reason of the list, a message that names the signals or variables concerned, and the drivers that are left without an item. It is reported as a warning, as the source is legal; one with the reason `unknown` cites the diagnostic of the design where there is one. If several reasons apply, the one that stands first in the table is given, and for that reason the first place in the order of the source. Execution ends where a limit is passed, and a loop ends with the iteration in which the reason `unknown` is found, or any reason for a loop that is not a `for` loop. The reasons found until then are compared.
+A process is lowered as a whole or refused as a whole. A refusal has the process, signal, anonymous signal, instance or block, the place of the construct that causes it, a reason of the list, a message that names the signals or variables concerned, and the drivers that are left without an item. It is reported as a warning, as the source is legal; one with the reason `unknown` cites the diagnostic of the design where there is one. If several reasons apply, the one that stands first in the table is given, and for that reason the first place in the order of the source. Execution ends where a limit is passed, and a loop ends with the iteration in which the reason `unknown` is found, or any reason for a loop that is not a `for` loop. The reasons found until then are compared.
 
 | Reason | Meaning | In RTL |
 |---|---|---|
-| `unknown` | The design does not know a part of the process (DS-12) or whether a signal has another source (WS-10), or a later slice of the stage lowers the construct | none |
+| `unknown` | The design does not know a part of the process (DS-12), an association of an instance or block (WS-11), or whether a signal has another source (WS-10), or a later slice of the stage lowers the construct | none |
 | `postponed` | The process is postponed | not supported (8.9.2 to 8.9.5) |
 | `foreign` | A subprogram without a body in VHDL, or a statement that is not elaborated because an architecture has the attribute FOREIGN: one of that architecture, its entity or a unit that is only below it (LRM 14.5.1) | not addressed |
 | `side_effect` | Files, access values, protected objects, shared variables or impure effects | not supported, declarations of files ignored (8.4.3.1, 8.9.2) |
@@ -1100,7 +1119,7 @@ The reasons have these codes:
 
 | Code | Meaning |
 |---|---|
-| DT0700 | Warning: a process or signal has no items, with the reason `unknown` |
+| DT0700 | Warning: a process or signal has no items, or an instance or block is refused, with the reason `unknown` |
 | DT0701 | Warning: a process or signal has no items, with the reason `postponed` |
 | DT0702 | Warning: a process or signal has no items, with the reason `foreign` |
 | DT0703 | Warning: a process or signal has no items, with the reason `side_effect` |
@@ -1120,7 +1139,7 @@ The reasons have these codes:
 | DT0717 | Warning: a process or signal has no items, with the reason `activity` |
 | DT0718 | Warning: a process or signal has no items, with the reason `resolution` |
 
-A refusal is the same in both modes: no reason is a row of the strict mode table, whose rows are sources the LRM excludes. `cargo xtask word` counts for each corpus top how many processes are lowered and how many refused, by reason, and how many signals have a source, several, or a resolution that is refused, and compares the counts with `xtask/word-expected.txt`.
+A refusal is the same in both modes: no reason is a row of the strict mode table, whose rows are sources the LRM excludes. `cargo xtask word` counts for each corpus top how many processes are lowered and how many refused, by reason, how many signals have a source, several, or a resolution that is refused, how many anonymous signals have items and how many are refused, and how many instances and blocks are refused, and compares the counts with `xtask/word-expected.txt`.
 
 ## WS-13 • Command and format
 
@@ -1128,7 +1147,7 @@ A refusal is the same in both modes: no reason is a row of the strict mode table
 
 A run with an error has no items, whatever the error is about. Each process of the design is refused with `unknown` and a message that says so, in the text, in the JSON and in the report of `Session::word`, so the output alone never passes for that of a design without errors.
 
-The output begins with `downto-word 1`. The version rises by the rules of DS-1. While a table is pending in every output of a version, its content has no form yet, and the form it is first given does not raise the version. Text is for people; JSON follows the rule of DS-1 and is canonical. Its member `design` has the format and version of the parts that are those of the design, and each unit has its design unit whole under the same name. A table that a version of the tool does not fill is `null` and listed in `pending`, and the text says so. So is the table of signals in a run with an error. For each unit of the design, under its number, both give:
+The output begins with `downto-word 1`. The version rises by the rules of DS-1. While a table is pending in every output of a version, its content has no form yet, and the form it is first given does not raise the version. Nor do the anonymous signals and the refusals of these, of instances and of blocks (WS-11): a unit without anonymous signals has no member `anonymous`, and what the other members say does not depend on it. Text is for people; JSON follows the rule of DS-1 and is canonical. Its member `design` has the format and version of the parts that are those of the design, and each unit has its design unit whole under the same name. A table that a version of the tool does not fill is `null` and listed in `pending`, and the text says so. So is the table of signals in a run with an error. For each unit of the design, under its number, both give:
 
 1. the unit, its children, and the tables of the design it refers to: declarations, types, objects, ports, blocks, instances and places, in the form of `downto-design`, whose version is named in the second line;
 2. the states, each with its variable, subtype and process;
@@ -1136,7 +1155,8 @@ The output begins with `downto-word 1`. The version rises by the rules of DS-1. 
 4. the items, each with its process, target and places;
 5. the signals, each with its sources, whether it is forced, and its rule (WS-10);
 6. the processes, each with its items or its refusal, and the places of assertions and reports left out;
-7. the refusals, first those of processes and then those of signals.
+7. the anonymous signals of actuals, each with its association, object, and items or refusal (WS-11);
+8. the refusals, first those of processes, then those of anonymous signals, signals, blocks and instances.
 
 In outline, for a counter with an asynchronous reset, where `N` is the version of the design:
 
@@ -1155,7 +1175,7 @@ unit 0: work.counter(rtl)
 
 ## WS-14 • Determinism and places
 
-DS-13 holds for this stage: the same sources and request give the same bytes. Items are in the order of the processes of the unit, within a process states before signals, both in the order of their objects and parts. Signals are in the order of the objects of the unit, those of packages last, and their sources are items, processes, blocks and instances by number. The entries of a function are in the order in which its values first lead to them. Equal expressions of a process are one entry. The structure of an expression follows the order of the statements, and no simplification depends on a limit or a hash.
+DS-13 holds for this stage: the same sources and request give the same bytes. Items are in the order of the processes of the unit, within a process states before signals, both in the order of their objects and parts. Signals are in the order of the objects of the unit, those of packages last, and their sources are items, processes, blocks and instances by number. Anonymous signals are in the order of the blocks, instances and connections. The entries of a function are in the order in which its values first lead to them. Equal expressions of a process are one entry. The structure of an expression follows the order of the statements, and no simplification depends on a limit or a hash.
 
 Every item, expression and refusal has a place. An item names the process, each assignment to its target that contributes to it and, for a register, each clock condition. An expression has the place of the source expression, or of the `if`, `case` or loop that made it; an `update` has that of the name assigned to. One that was inlined has its place in the subprogram and that of the innermost call it comes from; an actual has its own place alone. Units name places by index as in DS-13, so an edit that only moves text leaves the words of a unit equal.
 

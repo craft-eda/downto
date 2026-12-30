@@ -541,7 +541,7 @@ pub(super) fn overlap(a: &[Selector], b: &[Selector]) -> bool {
 
 /// A name in the words of the source.
 pub(crate) fn shown(unit: &Unit, of: Driven, part: &[Selector]) -> String {
-    let mut text = match of {
+    let text = match of {
         Driven::Object(o) => unit.objects[o.index()].name.to_string(),
         Driven::Global(g) => match &unit.globals[g.index()].origin {
             crate::design::GlobalOrigin::Package(d) => unit.expanded_name(*d),
@@ -550,11 +550,22 @@ pub(crate) fn shown(unit: &Unit, of: Driven, part: &[Selector]) -> String {
         },
         Driven::State(s) => format!("state {}", s.0),
     };
-    let mut ty = match of {
+    let ty = match of {
         Driven::Object(o) => unit.objects[o.index()].ty.known().copied(),
         Driven::Global(g) => unit.globals[g.index()].ty.known().copied(),
         Driven::State(_) => None,
     };
+    with_part(unit, text, ty, part)
+}
+
+/// The name `text` of an object of the subtype `ty`, with the part `part` of
+/// it.
+pub(super) fn with_part(
+    unit: &Unit,
+    mut text: String,
+    mut ty: Option<TypeId>,
+    part: &[Selector],
+) -> String {
     for s in part {
         let kind = ty.map(|t| &unit.types[t.index()].kind);
         ty = match (s, kind) {
