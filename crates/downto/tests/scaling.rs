@@ -1476,7 +1476,8 @@ fn sensitivity_is_linear_in_the_calls() {
 /// What the names in called subprograms go by is found in work linear in the
 /// calls and in the declarations (LRM 8.1, 9.4.2, 4.9): the constants and
 /// aliases of many subprograms, those of one that many processes call, the
-/// subprograms of one package instance and those of many.
+/// subprograms of one package instance and those of many, with constants that
+/// the generics decide, and the subtypes of one, each formed with the last.
 #[test]
 fn sensitivity_is_linear_in_the_declarations_of_the_called() {
     for (kind, set) in [
@@ -1484,6 +1485,8 @@ fn sensitivity_is_linear_in_the_declarations_of_the_called() {
         ("processes", "s(3)"),
         ("instance", "own(3)"),
         ("instances", "own(3)"),
+        ("instances with constants", "own(3)"),
+        ("subtypes", "s"),
     ] {
         assert_linear(kind, 100, |n| {
             let local = |i: usize| {
@@ -1498,10 +1501,12 @@ fn sensitivity_is_linear_in_the_declarations_of_the_called() {
                      begin\n    return {value};\n  end function;\n"
                 )
             };
-            let packages = |functions: usize| {
+            let packages = |functions: usize, declarations: &str, value: &str| {
                 let head = |i| format!("  impure function f{i} return bit;\n");
                 let heads: String = (0..functions).map(head).collect();
-                let bodies: String = (0..functions).map(|i| function(i, "", "own(g)")).collect();
+                let bodies: String = (0..functions)
+                    .map(|i| function(i, declarations, value))
+                    .collect();
                 format!(
                     "package gp is\n  generic (g : natural);\n  \
                      signal own : bit_vector(0 to 7);\n{heads}end package;\n\
@@ -1524,12 +1529,29 @@ fn sensitivity_is_linear_in_the_declarations_of_the_called() {
                     vec!["f0".to_owned(); n],
                 ),
                 "instance" => (
-                    packages(n),
+                    packages(n, "", "own(g)"),
                     instance(0),
                     (0..n).map(|i| format!("p0.f{i}")).collect(),
                 ),
+                "subtypes" => {
+                    let next = |i: usize| format!("    subtype r{} is r{i};\n", i + 1);
+                    let first = "    constant k : natural := 2;\n    \
+                                 subtype r0 is natural range 1 to k + g;\n";
+                    let chain: String = (0..n).map(next).collect();
+                    let reads: String = (0..n).map(|i| format!("    v := s(r{i})(1);\n")).collect();
+                    let body = format!(
+                        "  impure function f0 return bit is\n{first}{chain}    \
+                         variable v : bit;\n  begin\n{reads}    return v;\n  end function;\n"
+                    );
+                    (String::new(), body, vec!["f0".to_owned()])
+                }
+                "instances with constants" => (
+                    packages(1, "    constant k : natural := g;\n", "own(k)"),
+                    (0..n).map(instance).collect(),
+                    (0..n).map(|i| format!("p{i}.f0")).collect(),
+                ),
                 _ => (
-                    packages(1),
+                    packages(1, "", "own(g)"),
                     (0..n).map(instance).collect(),
                     (0..n).map(|i| format!("p{i}.f0")).collect(),
                 ),
@@ -1543,8 +1565,8 @@ fn sensitivity_is_linear_in_the_declarations_of_the_called() {
                 _ => process(&calls),
             };
             let source = format!(
-                "{library}entity top is end entity;\narchitecture a of top is\n  \
-                 signal s : bit_vector(0 to 7);\n{declarations}begin\n{statements}\
+                "{library}entity top is generic (g : natural := 1); end entity;\n\
+                 architecture a of top is\n  signal s : bit_vector(0 to 7);\n{declarations}begin\n{statements}\
                  end architecture;\n"
             );
             let s = session(&[("top.vhd", "work", &source)]);
@@ -1555,7 +1577,16 @@ fn sensitivity_is_linear_in_the_declarations_of_the_called() {
             let processes = if kind == "processes" { n } else { 1 };
             assert_eq!(text.matches(&format!("all: {set}\n")).count(), processes);
             let steps = s.take_steps();
-            steps["sensitivity of calls"] + steps["static name"] + steps["elab body of a set"]
+            let counted = [
+                "sensitivity of calls",
+                "static name",
+                "static class",
+                "elab body of a set",
+            ];
+            // One that no name needs is not counted at all.
+            let work: usize = counted.iter().filter_map(|k| steps.get(k)).sum();
+            assert!(work > 0);
+            work
         });
     }
 }

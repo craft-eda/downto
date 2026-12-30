@@ -43,7 +43,9 @@ mod walk;
 
 pub(crate) use static_rules::static_rules;
 pub use static_rules::static_rules_query;
+pub use staticness::{attribute_value_query, specified_query};
 pub use staticness::{stat_decl_ext_query, stat_decl_lit_query, stat_decl_step_query};
+pub use staticness::{stat_decl_followed_query, stat_decl_shared_query};
 pub use strict::strict_static_query;
 
 pub(crate) use crate::resolve::is_standard_foreign;
@@ -63,7 +65,7 @@ pub(crate) use staticness::instance_static_query;
 pub(crate) use staticness::{Classes, Static as StaticClass};
 #[cfg(test)]
 pub(crate) use staticness::{Static, arena_static};
-pub(crate) use staticness::{is_of_a_call, static_package};
+pub(crate) use staticness::{Statics, static_package};
 pub use staticness::{report as static_report, stat_cycles_query, stat_decl_query, stat_res_query};
 pub(crate) use stmt::{
     Denotes, ObjClass, Origin, decl_denotes, external as external_denotes, reads_prefix,

@@ -2,6 +2,8 @@
 -- 4.9), so a call of a subprogram of it adds the signals that the instance
 -- declares, with the values of its generics (6.5.6.2), and the actual of a
 -- formal generic subprogram is what a call of that executes (4.2.1, 6.5.7.2).
+-- A constant of a subprogram is static where the actual of the generic it has is
+-- locally static (9.4.2 b, c), and a call elaborates it otherwise (9.4.3).
 -- What another instance declares is another signal. In a package that a
 -- generic package declares and in a generic subprogram these are not followed.
 -- RUN: downto elab --top work.e t.vhd 2>&1 | FileCheck %s
@@ -27,6 +29,33 @@
 -- CHECK-NOT: ,
 -- CHECK-NEXT: drives
 -- CHECK: by_local: process
+-- CHECK-NEXT: sensitivity all: own(1)
+-- CHECK-NOT: ,
+-- CHECK-NEXT: drives
+-- CHECK: by_local_sum: process
+-- CHECK-NEXT: sensitivity all: own(3)
+-- CHECK-NOT: ,
+-- CHECK-NEXT: drives
+-- CHECK: by_local_range: process
+-- CHECK-NEXT: sensitivity all: own(1 to 3)
+-- CHECK-NOT: ,
+-- CHECK-NEXT: drives
+-- CHECK: by_variable: process
+-- CHECK-NEXT: sensitivity all: own
+-- CHECK-NOT: (
+-- CHECK-NOT: ,
+-- CHECK-NEXT: drives
+-- CHECK: of_global: process
+-- CHECK-NEXT: sensitivity all: own
+-- CHECK-NOT: (
+-- CHECK-NOT: ,
+-- CHECK-NEXT: drives
+-- CHECK: of_global_sum: process
+-- CHECK-NEXT: sensitivity all: own
+-- CHECK-NOT: (
+-- CHECK-NOT: ,
+-- CHECK-NEXT: drives
+-- CHECK: of_global_range: process
 -- CHECK-NEXT: sensitivity all: own
 -- CHECK-NOT: (
 -- CHECK-NOT: ,
@@ -96,6 +125,9 @@ package gp is
   impure function gen return bit;
   impure function con return bit;
   impure function loc return bit;
+  impure function sum return bit;
+  impure function ran return bit_vector;
+  impure function var return bit;
   impure function call_im return bit;
   impure function call_op return bit;
   procedure call_pp (signal x : in bit_vector; variable y : out bit);
@@ -114,6 +146,22 @@ package body gp is
   impure function con return bit is begin return own(c); end function;
   impure function loc return bit is
     constant k : integer := n;
+  begin
+    return own(k);
+  end function;
+  impure function sum return bit is
+    constant k : integer := 2;
+  begin
+    return own(k + n);
+  end function;
+  impure function ran return bit_vector is
+    constant k : integer := 2;
+    subtype ir is integer range 1 to k + n;
+  begin
+    return own(ir);
+  end function;
+  impure function var return bit is
+    variable k : integer := n;
   begin
     return own(k);
   end function;
@@ -144,6 +192,7 @@ package around is
   package inn is new work.gs generic map (n => k);
 end package;
 entity e is
+  generic (g : integer := 4);
 end entity;
 architecture x of e is
   signal s, t : bit_vector(0 to 7);
@@ -157,6 +206,7 @@ architecture x of e is
   package p1 is new work.gp generic map (n => 1, op => "xor", pp => pp);
   package p2 is new work.gp generic map (n => 2, im => im2, op => "and", pp => pp);
   package p3 is new work.gp generic map (n => 4, op => "or", pp => p2.call_pp);
+  package p4 is new work.gp generic map (n => g, op => "or", pp => pp);
   package lo is
     generic (n : integer);
     impure function f return bit;
@@ -179,6 +229,12 @@ begin
   both : process (all) begin o(3) <= p1.gen xor p2.gen; end process;
   by_constant : process (all) begin o(4) <= p1.con; end process;
   by_local : process (all) begin o(5) <= p1.loc; end process;
+  by_local_sum : process (all) begin o(18) <= p1.sum; end process;
+  by_local_range : process (all) begin o(19) <= xor p1.ran; end process;
+  by_variable : process (all) begin o(20) <= p1.var; end process;
+  of_global : process (all) begin o(21) <= p4.loc; end process;
+  of_global_sum : process (all) begin o(22) <= p4.sum; end process;
+  of_global_range : process (all) begin o(23) <= xor p4.ran; end process;
   actual_1 : process (all) begin o(6) <= p1.call_im; end process;
   actual_2 : process (all) begin o(7) <= p2.call_im; end process;
   predefined : process (all) begin o(8) <= p1.call_op; end process;

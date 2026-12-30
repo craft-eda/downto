@@ -50,6 +50,11 @@ pub(crate) struct InstanceStatic {
 }
 
 impl InstanceStatic {
+    /// Whether its generics have their classes here.
+    pub(super) fn is_followed(&self) -> bool {
+        self.known && self.shape.is_some()
+    }
+
     /// The class of formal generic `k`, a key of the uninstantiated unit.
     pub(super) fn generic(&self, k: &DeclKey) -> Option<DeclStatic> {
         self.generics

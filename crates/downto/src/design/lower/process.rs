@@ -246,7 +246,12 @@ impl Build<'_> {
 
     /// The unknown for what a process is sensitive to besides the names that
     /// are known, where it is for the reason `why` at `unknown`.
-    fn more(&mut self, unknown: Option<&Lsp>, why: &'static str, span: SpanId) -> Option<ExprId> {
+    pub(super) fn more(
+        &mut self,
+        unknown: Option<&Lsp>,
+        why: &'static str,
+        span: SpanId,
+    ) -> Option<ExprId> {
         let Lsp { arena, expr, .. } = unknown?;
         let gap = Gap::Read {
             at: vec![(*arena, Loc::Expr(*expr))],
