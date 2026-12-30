@@ -2526,18 +2526,16 @@ fn three_state_drivers_are_linear_and_need_no_stack() {
     thread.spawn(run).unwrap().join().unwrap();
 }
 
-/// Many latches and states of one process, a driver that reads all of them, a
-/// chain of variables behind an edge, and many signals that are assigned their
-/// own value give entries that grow with the source and not faster (WS-8,
-/// WS-15).
+/// Many instances with expressions as actuals, a chain of units and a nest of
+/// blocks give entries that grow with the source and not faster (WS-11, WS-15).
 #[test]
 fn anonymous_signals_are_linear_and_need_no_stack() {
     let n = if cfg!(debug_assertions) { 50 } else { 500 };
     let run = move || {
         let count = |n: usize| {
-            // Many instances, a chain of units and a nest of blocks. The limit on
-            // nesting is below the number of the instances.
-            let deep = n / 20;
+            // The limits on the depth of the hierarchy and on nesting in the
+            // source are below the number of the instances.
+            let (deep, nest) = (n / 20, n.div_ceil(80));
             let mut text = String::from(
                 "entity e0 is port (i : in bit_vector(1 downto 0); o : out bit); end entity;\n\
                  architecture rtl of e0 is begin o <= i(0); end architecture;\n",
@@ -2565,16 +2563,16 @@ fn anonymous_signals_are_linear_and_need_no_stack() {
                     k + 1
                 );
             }
-            for k in 0..deep {
+            for k in 0..nest {
                 let _ = writeln!(text, "b{k} : block port (p : in bit); port map (p => not a); begin");
             }
-            text += &"end block;\n".repeat(deep);
+            text += &"end block;\n".repeat(nest);
             text += "end architecture;\n";
             let report = words(&text);
             check_report(&report);
             assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics.last());
             let all = report.units.iter().map(|w| w.anonymous.len()).sum::<usize>();
-            assert_eq!(all, 2 * deep + 1 + 2 * n + deep);
+            assert_eq!(all, 2 * deep + 1 + 2 * n + nest);
             let of = report.units.iter().map(|w| w.exprs.len() + w.items.len());
             of.sum::<usize>() + dump::word(&report).len() / 40
         };
@@ -2585,6 +2583,10 @@ fn anonymous_signals_are_linear_and_need_no_stack() {
     thread.spawn(run).unwrap().join().unwrap();
 }
 
+/// Many latches and states of one process, a driver that reads all of them, a
+/// chain of variables behind an edge, and many signals that are assigned their
+/// own value give entries that grow with the source and not faster (WS-8,
+/// WS-15).
 #[test]
 fn latches_and_states_are_linear_and_need_no_stack() {
     let n = if cfg!(debug_assertions) { 150 } else { 2_000 };
