@@ -1308,8 +1308,6 @@ fn scalars(v: &V) -> Vec<i64> {
 }
 
 impl Eval<'_> {
-    /// The scalars of the target of `item`, by name, with those of its value
-    /// `v`: the elements match from the left (LRM 9.2.3, 10.5.2.2).
     /// What an item without a store gives its target, a driver that is `'Z'`
     /// also where it is off. None with an error.
     fn given(&self, item: &downto::word::Item) -> Option<V> {
@@ -1344,6 +1342,8 @@ impl Eval<'_> {
         }
     }
 
+    /// The scalars of the target of `item`, by name, with those of its value
+    /// `v`: the elements match from the left (LRM 9.2.3, 10.5.2.2).
     fn driven(&self, item: &downto::word::Item, v: &V, out: &mut HashMap<String, i64>) {
         let Driven::Object(o) = item.target.of else {
             panic!("{:?}", item.target.of);
