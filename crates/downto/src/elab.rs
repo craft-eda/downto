@@ -51,6 +51,7 @@ mod drivers;
 mod external;
 mod generate;
 mod header;
+mod local;
 mod parts;
 pub(crate) mod process;
 mod reads;

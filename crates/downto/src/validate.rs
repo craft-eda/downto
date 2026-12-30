@@ -33,7 +33,9 @@ use std::sync::Arc;
 mod calls;
 mod files;
 mod parents;
-pub(crate) use calls::{Call, actuals_of, body_calls, is_generic};
+pub(crate) use calls::{
+    BodyCalls, Callee, actuals_of, body_calls, callee, in_generic_subprogram, is_generic,
+};
 pub use calls::{body_calls_query, package_calls_query};
 pub use files::{
     FileLinks, cycle_notes, file_diagnostics_query, file_links_query, project_cycles, shared_paths,
