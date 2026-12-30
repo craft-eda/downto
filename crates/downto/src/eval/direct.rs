@@ -567,6 +567,20 @@ impl<'a> Ev<'a> {
         )
     }
 
+    /// Whether `e` names an object as a whole and has no type because it is
+    /// the prefix of an attribute whose value does not depend on that of the
+    /// prefix.
+    pub(crate) fn is_untyped_object(&self, e: ExprId) -> bool {
+        self.fact(e).is_none()
+            && !self.reported_or_undecided(e)
+            && self.decl_of(e).is_some_and(|k| {
+                matches!(
+                    crate::infer::decl_denotes(self.db, self.project, &k),
+                    crate::infer::Denotes::Object(_)
+                )
+            })
+    }
+
     pub(super) fn fact(&self, e: ExprId) -> Option<&Typed> {
         match self.cx.infer.fact(e) {
             Some(Fact::Typed(t)) => Some(t),

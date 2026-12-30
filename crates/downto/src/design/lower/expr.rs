@@ -645,6 +645,9 @@ impl<'a> Build<'a> {
         };
         let f = Frame { span, ..before };
         let (Some(ty), Some(via)) = (ty, via) else {
+            if root.is_some() && self.replay()?.ev(arena).is_untyped_object(x) {
+                return self.names(t, f, arena, x, tries, Stop::NotStatic(Why::Typing));
+            }
             // An error in the whole can leave a part of it without a type.
             let whole = (t.whole.0, Loc::Expr(t.whole.1));
             let gap = Gap::Read {
@@ -1153,6 +1156,7 @@ impl<'a> Build<'a> {
                 Some(Via::Value) if !matches!(ev.expr_of(root), HirExpr::External { .. }) => {
                     ev.seen_decl(root)
                 }
+                None if ev.is_untyped_object(root) => ev.seen_decl(root),
                 _ => None,
             };
             let Some(key) = key else {

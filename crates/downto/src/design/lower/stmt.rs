@@ -616,8 +616,13 @@ impl<'a> Build<'a> {
                     Some(x) if on.is_empty() => {
                         let (db, project) = (self.db, self.project);
                         let arena = self.statement_arena();
-                        let rule = rule.get_or_insert_with(|| Rule::new(db, project, arena));
-                        self.sensitive(&rule.condition(*x), None, span)?
+                        let site = self.instance_of(arena).cloned();
+                        let rule = rule.get_or_insert_with(|| Rule::new(db, project, arena, site));
+                        let (names, open) = rule.condition(*x);
+                        let mut names = self.sensitive(&names, None, span)?;
+                        let why = "has an index that may not be static";
+                        names.extend(self.more(open.as_ref(), why, span));
+                        names
                     }
                     _ => names,
                 };

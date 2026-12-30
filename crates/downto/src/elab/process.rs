@@ -25,9 +25,9 @@ use crate::hir::{
     Sensitivity, StmtId, StmtKind, SubprogramForm, Waveform, Waveforms,
 };
 use crate::index::{FileAstId, UnitSource};
-use crate::infer::{Classes, Denotes, Fact, ObjClass, Origin, StaticClass, Via, decl_denotes};
+use crate::infer::{Denotes, Fact, ObjClass, Origin, Statics, Via, decl_denotes};
 use crate::ir::FastMap;
-use crate::resolve::{Arena, DeclKey, Def, Defer, Res};
+use crate::resolve::{Arena, DeclKey, Def, Defer, Instance, Res};
 use std::sync::Arc;
 
 /// The longest static prefix of a name in an arena, which can be, or be a
@@ -36,6 +36,12 @@ use std::sync::Arc;
 pub struct Lsp {
     pub arena: Arena,
     pub expr: ExprId,
+    /// Whether it is in a subprogram body and names a declaration of that or
+    /// of a body around it, which only their elaboration gives a value.
+    pub local: bool,
+    /// The package instance the subprogram is of, where the name differs
+    /// between the instances of its package.
+    pub site: Option<Arc<Instance>>,
 }
 
 /// The sensitivity of a process.
@@ -65,6 +71,18 @@ pub enum Sens {
     },
 }
 
+impl Lsp {
+    /// The place `expr` in `arena` where something is not known.
+    pub(super) fn at(arena: Arena, expr: ExprId) -> Self {
+        Self {
+            arena,
+            expr,
+            local: false,
+            site: None,
+        }
+    }
+}
+
 /// The shape of one process or equivalent process.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Shape {
@@ -75,7 +93,8 @@ pub struct Shape {
     /// The longest static prefixes of the signals the process drives.
     pub drivers: Vec<Lsp>,
     /// The first actual with the name of a signal whose formal is not known,
-    /// so that the process can drive it too.
+    /// so that the process can drive it too, or the first target whose longest
+    /// static prefix is not known.
     pub unknown_driver: Option<Lsp>,
     /// The body of a process statement, whose declarative part is
     /// elaborated with the process.
@@ -233,8 +252,8 @@ pub fn process_shape_query(
             }));
             // The process is a parent of the subprograms it calls (4.3).
             let calls = crate::validate::body_calls(db, project, id);
-            let unknown = super::reads::called(db, project, &calls.calls, &mut names);
-            let open = calls.unknown.map(|(arena, expr)| Lsp { arena, expr });
+            let unknown = super::reads::called(db, project, calls, Arena::Body(id), &mut names);
+            let open = calls.unknown.map(|(arena, expr)| Lsp::at(arena, expr));
             Sens::All {
                 names: super::reads::once(names).into_iter().map(|n| n.0).collect(),
                 unknown: open.or(an.unknown).or(unknown),
@@ -258,17 +277,25 @@ pub fn process_shape_query(
 pub(crate) struct Rule<'a>(Analyser<'a>);
 
 impl<'a> Rule<'a> {
-    pub(crate) fn new(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
-        Self(Analyser::new(db, project, arena))
+    /// For the body `arena`, in the package instance `site` it is of.
+    pub(crate) fn new(
+        db: &'a dyn Db,
+        project: Project,
+        arena: Arena,
+        site: Option<Arc<Instance>>,
+    ) -> Self {
+        Self(Analyser::of_instance(db, project, arena, site))
     }
 
     /// The set the rule constructs from the condition `e` of a wait
-    /// statement without a sensitivity clause.
-    pub(crate) fn condition(&mut self, e: ExprId) -> Vec<Lsp> {
+    /// statement without a sensitivity clause, and a name in it that has more
+    /// that is not known.
+    pub(crate) fn condition(&mut self, e: ExprId) -> (Vec<Lsp>, Option<Lsp>) {
         let mut names = Vec::new();
         self.0.rule(e, &mut names);
         in_order(&mut names);
-        dedup(names.into_iter().map(|n| n.1).collect())
+        let names = dedup(names.into_iter().map(|n| n.1).collect());
+        (names, self.0.undecided.take())
     }
 }
 
@@ -325,7 +352,9 @@ pub(super) struct Analyser<'a> {
     pub(super) body: Arc<hir::Body>,
     pub(super) facts: Arc<crate::infer::Inferred>,
     pub(super) res: FastMap<ExprId, Res>,
-    classes: Classes<'a>,
+    statics: Statics<'a>,
+    /// The first name of a signal whose longest static prefix is not known.
+    pub(super) undecided: Option<Lsp>,
     /// Whether names of formal parameters are left out.
     pub(super) skip_parameters: bool,
     /// The first actual with the name of a signal that is associated with a
@@ -347,6 +376,16 @@ enum Applied {
 
 impl<'a> Analyser<'a> {
     pub(super) fn new(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
+        Self::of_instance(db, project, arena, None)
+    }
+
+    /// One for the package instance `site`, which the arena is of.
+    pub(super) fn of_instance(
+        db: &'a dyn Db,
+        project: Project,
+        arena: Arena,
+        site: Option<Arc<Instance>>,
+    ) -> Self {
         let Arena::Body(b) = arena else {
             unreachable!("statements live in bodies")
         };
@@ -357,7 +396,8 @@ impl<'a> Analyser<'a> {
             body: hir::body(db, b),
             facts: crate::infer::infer_arena(db, project, arena),
             res: crate::infer::resolution(db, project, arena),
-            classes: Classes::new(db, project, arena),
+            statics: Statics::new(db, project, arena, site, crate::validate::is_generic),
+            undecided: None,
             skip_parameters: false,
             unknown: None,
             unknown_driver: None,
@@ -518,15 +558,20 @@ impl<'a> Analyser<'a> {
     }
 
     /// The longest static prefix of `e`, a name whose root is a signal
-    /// (LRM 8.1); None for any other expression and, with
-    /// `skip_parameters`, for a formal parameter.
+    /// (LRM 8.1); None for any other expression, with `skip_parameters` for a
+    /// formal parameter, and where [`Self::undecided`] has it.
     pub(super) fn lsp(&mut self, e: ExprId) -> Option<Lsp> {
         let chain = self.chain(e);
-        (chain.root == Root::Signal).then(|| self.static_prefix(&chain))
+        if chain.root != Root::Signal {
+            return None;
+        }
+        self.static_prefix(&chain)
     }
 
-    /// The longest static prefix of a name whose root is a signal.
-    fn static_prefix(&mut self, chain: &Chain) -> Lsp {
+    /// The longest static prefix of a name whose root is a signal. None where
+    /// it is not known whether an index of the name is static, for which
+    /// `undecided` has the name.
+    fn static_prefix(&mut self, chain: &Chain) -> Option<Lsp> {
         // From the root outwards, the longest prefix all of whose index
         // expressions and discrete ranges are static.
         let mut best = chain.end();
@@ -538,21 +583,26 @@ impl<'a> Analyser<'a> {
                 Expr::Apply { .. } if self.implicit_signal(step).is_some() => true,
                 Expr::Apply { prefix, args } => {
                     let slice = self.applied(step, prefix, &args) == Applied::Slice;
-                    args.iter().all(|a| match a.actual {
-                        Actual::Expr(x) => {
-                            let c = if slice {
-                                self.classes.range(x)
-                            } else {
-                                self.classes.expr(x)
-                            };
-                            match c {
-                                StaticClass::None => false,
-                                StaticClass::Local => true,
-                                _ => !self.is_of_a_call(x),
-                            }
-                        }
-                        _ => false,
-                    })
+                    let mut ok = Some(true);
+                    for a in &args {
+                        let one = match a.actual {
+                            Actual::Expr(x) => self.statics.is_static(x, slice),
+                            _ => Some(false),
+                        };
+                        // One that is not static ends the prefix, whatever
+                        // the others are.
+                        ok = match (ok, one) {
+                            (Some(false), _) | (_, Some(false)) => Some(false),
+                            (None, _) | (_, None) => None,
+                            _ => Some(true),
+                        };
+                    }
+                    let Some(ok) = ok else {
+                        let name = Lsp::at(self.arena, chain.links[0]);
+                        self.undecided.get_or_insert(name);
+                        return None;
+                    };
+                    ok
                 }
                 _ => true,
             };
@@ -561,29 +611,59 @@ impl<'a> Analyser<'a> {
             }
             best = step;
         }
-        Lsp {
+        Some(Lsp {
             arena: self.arena,
             expr: best,
-        }
+            local: self.is_local(best),
+            site: None,
+        })
     }
 
-    /// Whether the static expression `e` has an attribute of an object that a
-    /// call elaborates: a parameter or an object that a subprogram declares
-    /// (LRM 14.6). Its value differs between calls, as the length of a
-    /// parameter does, so no name that holds in all of them has it.
-    fn is_of_a_call(&self, e: ExprId) -> bool {
+    /// Whether what is not known here can be known of the package instance
+    /// that the body is of.
+    pub(super) fn is_shared(&mut self) -> bool {
+        self.statics.is_shared()
+    }
+
+    /// Whether the name `e` is in a subprogram and names a declaration of a
+    /// body.
+    fn is_local(&self, e: ExprId) -> bool {
+        matches!(self.arena, Arena::Body(BodyId::Subprogram(..)))
+            && self.names_any(e, |k| {
+                matches!(
+                    k.arena,
+                    Arena::Body(BodyId::Subprogram(..) | BodyId::Process(..))
+                )
+            })
+    }
+
+    /// Whether `f` holds for a declaration that `e` or an expression in it
+    /// names.
+    fn names_any(&self, e: ExprId, f: impl Fn(&DeclKey) -> bool) -> bool {
         let mut todo = vec![e];
         while let Some(e) = todo.pop() {
-            let e = self.expr(e);
-            if let Expr::Attribute { prefix, .. } = e
-                && let Some(Res::Def(Def::Decl(k))) = self.res.get(&self.chain(*prefix).end())
-                && crate::infer::is_object_of_a_call(self.db, k)
+            self.db.note_steps("static name", 1);
+            if let Some(Res::Def(Def::Decl(k))) = self.res.get(&e)
+                && f(k)
             {
                 return true;
             }
-            hir::expr_children(e, &mut todo);
+            match self.expr(e) {
+                Expr::Subtype(s) => {
+                    todo.push(s.mark);
+                    if let Some(hir::Constraint::Range(r)) = s.constraint {
+                        todo.push(r);
+                    }
+                }
+                e => hir::expr_children(e, &mut todo),
+            }
         }
         false
+    }
+
+    /// The name at the root of `name`.
+    pub(super) fn root_of(&self, name: &Lsp) -> Lsp {
+        Lsp::at(name.arena, self.chain(name.expr).end())
     }
 
     /// The object that `name` names as a whole.
@@ -679,7 +759,7 @@ impl<'a> Analyser<'a> {
         let chain = self.chain(e);
         if chain.root == Root::Signal {
             let l = self.static_prefix(&chain);
-            out.push((chain.end(), l));
+            out.extend(l.map(|l| (chain.end(), l)));
         }
         let applied = match self.expr(e) {
             Expr::Apply { prefix, args } => self.applied(e, *prefix, args),
@@ -818,6 +898,11 @@ impl<'a> Analyser<'a> {
     /// process whose sensitivity list is `all`; statements nested in it are
     /// visited on their own.
     pub(super) fn all_rule(&mut self, kind: &StmtKind, out: &mut Vec<Found>) {
+        self.all_rule_of(kind, out);
+        self.unknown = self.unknown.take().or(self.undecided.take());
+    }
+
+    fn all_rule_of(&mut self, kind: &StmtKind, out: &mut Vec<Found>) {
         match kind {
             StmtKind::Assert {
                 condition,
@@ -961,6 +1046,7 @@ impl<'a> Analyser<'a> {
             StmtKind::InstanceOrCall(e) if self.is_call(*e) => self.call_drivers(*e, out),
             _ => {}
         }
+        self.unknown_driver = self.unknown_driver.take().or(self.undecided.take());
     }
 
     fn call_drivers(&mut self, e: ExprId, out: &mut Vec<Lsp>) {
