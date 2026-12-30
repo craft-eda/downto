@@ -36,6 +36,9 @@ use std::sync::Arc;
 pub struct Lsp {
     pub arena: Arena,
     pub expr: ExprId,
+    /// Whether it is in a subprogram body and names a declaration of that or
+    /// of a body around it, which only their elaboration gives a value.
+    pub local: bool,
 }
 
 /// The sensitivity of a process.
@@ -63,6 +66,17 @@ pub enum Sens {
         guard: bool,
         unknown: Option<Lsp>,
     },
+}
+
+impl Lsp {
+    /// The place `expr` in `arena` where something is not known.
+    pub(super) fn at(arena: Arena, expr: ExprId) -> Self {
+        Self {
+            arena,
+            expr,
+            local: false,
+        }
+    }
 }
 
 /// The shape of one process or equivalent process.
@@ -234,7 +248,7 @@ pub fn process_shape_query(
             // The process is a parent of the subprograms it calls (4.3).
             let calls = crate::validate::body_calls(db, project, id);
             let unknown = super::reads::called(db, project, &calls.calls, &mut names);
-            let open = calls.unknown.map(|(arena, expr)| Lsp { arena, expr });
+            let open = calls.unknown.map(|(arena, expr)| Lsp::at(arena, expr));
             Sens::All {
                 names: super::reads::once(names).into_iter().map(|n| n.0).collect(),
                 unknown: open.or(an.unknown).or(unknown),
@@ -564,26 +578,67 @@ impl<'a> Analyser<'a> {
         Lsp {
             arena: self.arena,
             expr: best,
+            local: self.is_local(best),
         }
     }
 
-    /// Whether the static expression `e` has an attribute of an object that a
-    /// call elaborates: a parameter or an object that a subprogram declares
-    /// (LRM 14.6). Its value differs between calls, as the length of a
-    /// parameter does, so no name that holds in all of them has it.
+    /// Whether the expression `e`, which is static but not locally static,
+    /// has a primary that denotes an object or a function that a call
+    /// elaborates (LRM 14.6), so that it is not static (9.4.3), or an
+    /// attribute of such an object. The value of the attribute differs
+    /// between calls, as the length of a parameter does, so no name that
+    /// holds in all of them has it.
     fn is_of_a_call(&self, e: ExprId) -> bool {
+        let (db, project) = (self.db, self.project);
+        let of_type = |k: &DeclKey| {
+            use crate::ty::{AliasTy, DeclTy};
+            matches!(
+                crate::ty::decl_type(db, project, k),
+                DeclTy::Alias(AliasTy::Type { .. })
+            )
+        };
+        self.names_any(e, |k| crate::infer::is_of_a_call(db, k) && !of_type(k))
+    }
+
+    /// Whether the name `e` is in a subprogram and names a declaration of a
+    /// body.
+    fn is_local(&self, e: ExprId) -> bool {
+        matches!(self.arena, Arena::Body(BodyId::Subprogram(..)))
+            && self.names_any(e, |k| {
+                matches!(
+                    k.arena,
+                    Arena::Body(BodyId::Subprogram(..) | BodyId::Process(..))
+                )
+            })
+    }
+
+    /// Whether `f` holds for a declaration that `e` or an expression in it
+    /// names.
+    fn names_any(&self, e: ExprId, f: impl Fn(&DeclKey) -> bool) -> bool {
         let mut todo = vec![e];
         while let Some(e) = todo.pop() {
-            let e = self.expr(e);
-            if let Expr::Attribute { prefix, .. } = e
-                && let Some(Res::Def(Def::Decl(k))) = self.res.get(&self.chain(*prefix).end())
-                && crate::infer::is_object_of_a_call(self.db, k)
+            self.db.note_steps("static name", 1);
+            if let Some(Res::Def(Def::Decl(k))) = self.res.get(&e)
+                && f(k)
             {
                 return true;
             }
-            hir::expr_children(e, &mut todo);
+            match self.expr(e) {
+                Expr::Subtype(s) => {
+                    todo.push(s.mark);
+                    if let Some(hir::Constraint::Range(r)) = s.constraint {
+                        todo.push(r);
+                    }
+                }
+                e => hir::expr_children(e, &mut todo),
+            }
         }
         false
+    }
+
+    /// The name at the root of `name`.
+    pub(super) fn root_of(&self, name: &Lsp) -> Lsp {
+        Lsp::at(name.arena, self.chain(name.expr).end())
     }
 
     /// The object that `name` names as a whole.

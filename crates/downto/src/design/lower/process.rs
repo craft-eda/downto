@@ -247,7 +247,7 @@ impl Build<'_> {
     /// The unknown for what a process is sensitive to besides the names that
     /// are known, where it is for the reason `why` at `unknown`.
     fn more(&mut self, unknown: Option<&Lsp>, why: &'static str, span: SpanId) -> Option<ExprId> {
-        let Lsp { arena, expr } = unknown?;
+        let Lsp { arena, expr, .. } = unknown?;
         let gap = Gap::Read {
             at: vec![(*arena, Loc::Expr(*expr))],
             around: None,
@@ -317,10 +317,18 @@ impl Build<'_> {
     ) -> R<Vec<ExprId>> {
         let mut seen = FastSet::default();
         let mut out = Vec::with_capacity(names.len() + 1);
-        for Lsp { arena, expr } in names {
+        for Lsp { arena, expr, local } in names {
             let before = self.mark();
             let at = self.at_expr(*arena, *expr, span);
+            // In a callee what it declares is there.
+            let entered = match *local && !self.is_inside() {
+                true => Some(self.replay()?.enter_body(*arena)),
+                false => None,
+            };
             let e = self.tree(*arena, *expr, None, "a name of the sensitivity list", at)?;
+            if let Some(outer) = entered {
+                self.replay()?.leave_body(outer);
+            }
             if self.key(e).is_none_or(|k| seen.insert(k)) {
                 out.push(e);
             } else {

@@ -10,6 +10,7 @@
 use super::block::{Generic, Header};
 use crate::base::Name;
 use crate::db::{Db, Project};
+use super::local::Bodies;
 use crate::eval::{Contexts, DeclVal, Env, Ev, PackageActual, Stop, Sub, Value};
 use crate::hir::{BodyId, DeclKind, ExprId, RegionId};
 use crate::index::UnitSource;
@@ -561,6 +562,10 @@ pub(crate) struct Replay<'a> {
     /// The evaluator last used within a package instance, in its
     /// environment.
     instance: Option<(Container, Arena, Rc<Env>, Ev<'a>)>,
+    /// The subprograms the process entered is a parent of, as
+    /// [`Replay::enter_body`] elaborates them, and whether one is entered.
+    bodies: Bodies<'a>,
+    within: bool,
 }
 
 /// What [`Replay::leave`] needs to leave a block.
@@ -608,6 +613,8 @@ impl<'a> Replay<'a> {
             evs: FastMap::default(),
             component: None,
             instance: None,
+            bodies: Bodies::new(db, project),
+            within: false,
         }
     }
 
@@ -661,6 +668,7 @@ impl<'a> Replay<'a> {
     pub(crate) fn leave_process(&mut self, outer: Outer) {
         let part = |a: &Arena| matches!(a, Arena::Unit(_) | Arena::Body(BodyId::Concurrent(_)));
         self.evs.retain(|a, _| part(a));
+        self.bodies = Bodies::new(self.db, self.project);
         self.leave(outer);
     }
 
@@ -698,6 +706,35 @@ impl<'a> Replay<'a> {
             env,
             rel: self.rel.len(),
         })
+    }
+
+    /// Enter the subprogram with the body `arena` from the process entered,
+    /// for the names in it that hold in every call: what it and the bodies
+    /// around it declare is evaluated without their parameters.
+    /// [`Replay::leave_body`] takes what this gives.
+    pub(crate) fn enter_body(&mut self, arena: Arena) -> Outer {
+        let mut at = arena;
+        while let Some(a) = super::local::body_around(self.db, at) {
+            at = a;
+        }
+        if !self.bodies.is_kept(at)
+            && let Some(ev) = self.evs.get_mut(&at)
+        {
+            let env = super::local::kept(ev);
+            self.bodies.keep(at, env);
+        }
+        let env = self.bodies.enter(arena, &self.env, &mut self.cxs);
+        self.within = true;
+        let env = std::mem::replace(&mut self.env, env);
+        Outer {
+            env,
+            rel: self.rel.len(),
+        }
+    }
+
+    pub(crate) fn leave_body(&mut self, outer: Outer) {
+        self.within = false;
+        self.leave(outer);
     }
 
     /// Leave the subprogram with the body `arena`.
@@ -741,6 +778,12 @@ impl<'a> Replay<'a> {
 
     fn ev_in(&mut self, arena: Arena, env: Rc<Env>) -> &mut Ev<'a> {
         let (db, project) = (self.db, self.project);
+        if self.within
+            && let Some(ev) = self.bodies.evs.get_mut(&arena)
+        {
+            ev.global = false;
+            return ev;
+        }
         let ev = match self.evs.entry(arena) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => e.insert(Ev::elaborating(

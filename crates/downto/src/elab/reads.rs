@@ -149,7 +149,7 @@ pub fn reads_query(
     let mut out = Reads {
         names: Vec::new(),
         calls: bodies(&calls.calls),
-        unknown: calls.unknown.map(|(arena, expr)| Lsp { arena, expr }),
+        unknown: calls.unknown.map(|(arena, expr)| Lsp::at(arena, expr)),
     };
     out.unknown = out.unknown.or(an.unknown.take());
     in_order(&mut names);
@@ -173,6 +173,9 @@ struct Aliases<'a> {
     around: FastMap<Arena, Analyser<'a>>,
     /// The targets followed, with what they end at.
     ends: FastMap<Lsp, (Read, bool)>,
+    /// By alias that a subprogram declares, its target or that of one it
+    /// names where that is no static name, as its longest static prefix.
+    moving: FastMap<Lsp, Option<Lsp>>,
 }
 
 impl<'a> Aliases<'a> {
@@ -195,6 +198,18 @@ impl<'a> Aliases<'a> {
                 self.around.entry(name.arena).or_insert_with(new)
             };
             let next = at.local_alias(&name);
+            let next = match next {
+                // A part of an alias is one of what that denotes, whose
+                // longest static prefix it has where the call decides it.
+                None => match self.moving(an, &name) {
+                    Some(target) => {
+                        passed.push(std::mem::replace(&mut name, target));
+                        continue;
+                    }
+                    None => None,
+                },
+                next => next,
+            };
             // An alias of itself is reported where it is declared.
             let next = next.filter(|_| seen.insert(name.clone()));
             let next = next.and_then(|(arena, target)| {
@@ -216,4 +231,50 @@ impl<'a> Aliases<'a> {
             .extend(passed.into_iter().map(|l| (l, end.clone())));
         end
     }
+    /// The evaluator of the body that `name` is in, where `an` is not.
+    fn of<'x>(&'x mut self, an: &'x mut Analyser<'a>, arena: Arena) -> &'x mut Analyser<'a> {
+        if arena == an.arena {
+            return an;
+        }
+        let (db, project) = (an.db, an.project);
+        let new = || Analyser::new(db, project, arena);
+        self.around.entry(arena).or_insert_with(new)
+    }
+
+    /// For a part of an alias that a subprogram declares, the longest static
+    /// prefix of the target of that, or of an alias it goes by, where the
+    /// target is no static name (LRM 8.1).
+    fn moving(&mut self, an: &mut Analyser<'a>, name: &Lsp) -> Option<Lsp> {
+        let mut passed: FastSet<Lsp> = FastSet::default();
+        let mut name = name.clone();
+        let end = loop {
+            let at = self.of(an, name.arena);
+            let root = at.root_of(&name);
+            if passed.contains(&root) {
+                break None;
+            }
+            let target = at.local_alias(&root);
+            let Some((arena, target)) = target.filter(|(a, _)| is_subprogram(*a)) else {
+                break None;
+            };
+            if let Some(end) = self.moving.get(&root) {
+                break end.clone();
+            }
+            passed.insert(root);
+            let Some(prefix) = self.of(an, arena).lsp(target) else {
+                break None;
+            };
+            if prefix.expr != target {
+                break Some(prefix);
+            }
+            name = prefix;
+        };
+        self.moving
+            .extend(passed.into_iter().map(|l| (l, end.clone())));
+        end
+    }
+}
+
+fn is_subprogram(arena: Arena) -> bool {
+    matches!(arena, Arena::Body(BodyId::Subprogram(..)))
 }

@@ -3043,18 +3043,21 @@ fn dynamic(db: &dyn Db, arena: Arena) -> bool {
     false
 }
 
-/// Whether `k` is an object that a call of a subprogram elaborates (LRM 14.6):
-/// a parameter, or one that the subprogram declares.
-pub(crate) fn is_object_of_a_call(db: &dyn Db, k: &DeclKey) -> bool {
+/// Whether `k` is an object or a function that a call of a subprogram
+/// elaborates (LRM 14.6): a parameter, or one that the subprogram declares.
+pub(crate) fn is_of_a_call(db: &dyn Db, k: &DeclKey) -> bool {
     let kind = crate::resolve::decl_kind_query(db, k.arena.unit().file, k.uninstantiated());
     match kind {
         Some(DeclKind::InterfaceObject {
             list: ListKind::Parameter,
             ..
         }) => true,
-        Some(DeclKind::Constant { .. } | DeclKind::Variable { .. } | DeclKind::Alias { .. }) => {
-            dynamic(db, k.arena)
-        }
+        Some(
+            DeclKind::Constant { .. }
+            | DeclKind::Variable { .. }
+            | DeclKind::Alias { .. }
+            | DeclKind::Subprogram { .. },
+        ) => dynamic(db, k.arena),
         _ => false,
     }
 }
