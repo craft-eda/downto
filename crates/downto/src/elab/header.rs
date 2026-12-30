@@ -1605,9 +1605,8 @@ fn default_subprogram(
 /// The subtype the actual of a generic type denotes, how it is resolved
 /// and how typing names it: from an actual subtype indication of the map,
 /// evaluated in the enclosing block, or from the local generic type of a
-/// component. None where typing names none, as for a type mark in
-/// parentheses, whatever evaluation makes of it: an actual denotes a subtype
-/// to every stage or to none.
+/// component. None unless evaluation and typing both give one: what reads
+/// the hierarchy needs both.
 fn type_actual(
     db: &dyn Db,
     project: Project,

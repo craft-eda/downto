@@ -1889,7 +1889,9 @@ impl<'a> Ev<'a> {
 
     /// The subtype the type mark `e` of a subtype indication denotes. Of an
     /// attribute that denotes a subtype the type stage reads `'ELEMENT` alone:
-    /// any other mark of that form has no type, for an error in it or not.
+    /// any other mark of that form has no type, for an error in it or not. A
+    /// type mark is a name (LRM 6.3), so one in parentheses, which typing
+    /// reports as the actual of a generic type, denotes nothing here either.
     fn type_mark(&mut self, e: ExprId) -> R<Sub> {
         let mut at = e;
         while let Expr::Attribute {
@@ -1908,6 +1910,9 @@ impl<'a> Ev<'a> {
                 return Err(Stop::NotStatic(Why::Typing));
             }
             at = *prefix;
+        }
+        if matches!(self.cx.src.expr(at), Expr::Paren(_)) {
+            return Err(Stop::NotStatic(Why::Typing));
         }
         self.mark(e)
     }
