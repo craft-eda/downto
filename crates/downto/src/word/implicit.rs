@@ -176,6 +176,10 @@ fn unit(
                 }
                 false => sub,
             },
+            ImplicitKind::NoSubtype => {
+                refuse(NO_SUBTYPE);
+                continue;
+            }
             ImplicitKind::Unclear => {
                 refuse(UNCLEAR);
                 continue;

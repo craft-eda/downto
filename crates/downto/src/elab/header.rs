@@ -195,13 +195,9 @@ fn designator_of(
     let Expr::Apply { args, .. } = exprs.get(f.0 as usize)? else {
         return None;
     };
-    let [a] = args.as_slice() else {
-        return None;
-    };
-    match (&a.formal, &a.actual) {
-        (None, Actual::Expr(x)) => Some((*x, root(*x)?)),
-        _ => None,
-    }
+    let is_name = |e: ExprId| matches!(exprs.get(e.0 as usize), Some(Expr::Name(_)));
+    let x = crate::hir::only_operand(args, is_name)?;
+    Some((x, root(x)?))
 }
 
 /// The formal designator of the formal part `f`, and its formal.
@@ -1343,15 +1339,8 @@ pub(crate) fn converted_object(pev: &mut Ev<'_>, x: ExprId) -> Option<Sub> {
     let Expr::Apply { args, .. } = pev.expr_of(x) else {
         return None;
     };
-    let [
-        Assoc {
-            formal: None,
-            actual: Actual::Expr(operand),
-        },
-    ] = *args.as_slice()
-    else {
-        return None;
-    };
+    let is_name = |e| matches!(pev.expr_of(e), Expr::Name(_));
+    let operand = crate::hir::only_operand(&args, is_name)?;
     let converts = match pev.seen_via(x) {
         Some(Via::Conversion) => true,
         Some(Via::Overload(ty::Overload::Decl(k))) => {

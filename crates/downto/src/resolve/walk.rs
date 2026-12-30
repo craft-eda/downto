@@ -3698,6 +3698,9 @@ impl<'a> Walker<'a> {
                     // A conversion function or type mark applied to the formal.
                     self.name(prefix, f, Want::Value);
                     for a in &args {
+                        if let Some(parameter) = a.formal {
+                            self.formal(parameter, f, &Formals::Deferred);
+                        }
                         match a.actual {
                             Actual::Expr(x) | Actual::Inertial(x) => self.formal(x, f, formals),
                             _ => {}

@@ -33,6 +33,8 @@ pub enum ImplicitKind {
         /// the signal, or whether that is not known.
         resolved: bool,
     },
+    /// There is such a signal, and its subtype is not known.
+    NoSubtype,
     /// It is not known whether there is such a signal.
     Unclear,
     /// The port of the component between the port and its actual is resolved by
@@ -85,7 +87,8 @@ impl Build<'_> {
                 sub: sub.clone(),
                 resolved: self.is_resolved_by_user(of, formal)?,
             },
-            _ => ImplicitKind::Unclear,
+            (Reading::Expression, None) => ImplicitKind::NoSubtype,
+            (Reading::Unclear, _) => ImplicitKind::Unclear,
         };
         self.associated.push((at as u32, kind));
         Ok(())
@@ -202,13 +205,10 @@ impl Build<'_> {
         let HirExpr::Apply { args, .. } = ev.expr_of(x) else {
             return Ok(None);
         };
-        let [a] = args.as_slice() else {
+        let is_name = |e| matches!(ev.expr_of(e), HirExpr::Name(_));
+        let Some(operand) = hir::only_operand(&args, is_name) else {
             return Ok(None);
         };
-        let (HirActual::Expr(operand), None) = (&a.actual, a.formal) else {
-            return Ok(None);
-        };
-        let operand = *operand;
         let converts = match ev.seen_via(x) {
             Some(Via::Conversion) => true,
             // One with more parameters has no default for them.
