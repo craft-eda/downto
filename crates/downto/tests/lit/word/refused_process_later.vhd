@@ -40,34 +40,38 @@
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 9
 -- CHECK-NEXT: item 9: assign s(7) : type 3, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: a
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a driver that is 'Z' in part is not lowered by this version of the stage
--- CHECK-NEXT: without item: s(8)
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a driver that is 'Z' in part is not lowered by this version of the stage
--- CHECK-NEXT: without item: s(9)
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 10
+-- CHECK-NEXT: item 10: tristate s(8) : type 3, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: enable: (a = '1')
+-- CHECK-NEXT: data: b
+-- CHECK-NEXT: off: 'Z'
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 11
+-- CHECK-NEXT: item 11: tristate s(9) : type 3, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: enable: (a = '1')
+-- CHECK-NEXT: data: b
+-- CHECK-NEXT: off: 'Z'
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage
 -- CHECK-NEXT: without item: s(11)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a target of this form is not lowered by this version of the stage
 -- CHECK-NEXT: without item: t
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: an index of an alias that is not static is not lowered by this version of the stage
 -- CHECK-NEXT: without item: u
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 10, 11
--- CHECK-NEXT: item 10: latch state 0 : type 7, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 12, 13
+-- CHECK-NEXT: item 12: latch state 0 : type 7, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: enable: true
 -- CHECK-NEXT: data: hold with (0, 0) => a with (0, 1) => a with (1, 0) => b with (1, 1) => b
 -- CHECK-NEXT: initial: (0, 0, 0, 0) (0 to 1) (0 to 1), default
--- CHECK-NEXT: item 11: assign m : type 7, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 13: assign m : type 7, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: state 0 with (0, 0) => a with (0, 1) => a with (1, 0) => b with (1, 1) => b
 -- CHECK-NEXT: sources of a: unknown; resolved
 -- CHECK-NEXT: sources of b: unknown; resolved
 -- CHECK-NEXT: sources of c: unknown; resolved
 -- CHECK-NEXT: sources of i: unknown; unresolved
 -- CHECK-NEXT: sources of v: unknown; elements resolved
--- CHECK-NEXT: sources of s: item 0, item 1, item 2, item 3, item 4, item 5, item 6, item 7, item 8, item 9, process 7, process 8, process 9, unknown; elements resolved
+-- CHECK-NEXT: sources of s: item 0, item 1, item 2, item 3, item 4, item 5, item 6, item 7, item 8, item 9, item 10, item 11, process 9, unknown; elements resolved
 -- CHECK-NEXT: sources of t: process 10, unknown; elements resolved
 -- CHECK-NEXT: sources of u: process 11, unknown; elements resolved
--- CHECK-NEXT: sources of m: item 11, unknown; elements resolved
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(8) has no item: a driver that is 'Z' in part is not lowered by this version of the stage (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(9) has no item: a driver that is 'Z' in part is not lowered by this version of the stage (in work.top(rtl))
+-- CHECK-NEXT: sources of m: item 13, unknown; elements resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(11) has no item: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of t has no item: a target of this form is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of u has no item: an index of an alias that is not static is not lowered by this version of the stage (in work.top(rtl))

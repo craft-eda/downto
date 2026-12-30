@@ -876,10 +876,11 @@ fn guarded_drivers_change_when_their_source_does() {
                     continue;
                 }
                 let value = match &item.kind {
-                    ItemKind::Assign { data } => Some(value(*data)),
-                    ItemKind::Tristate { enable, data, off } => {
-                        assert_eq!(*off, Off::Null, "{}", shown());
+                    ItemKind::Tristate { enable, data, off: Off::Null } => {
                         (value(*enable).int() == 1).then(|| value(*data))
+                    }
+                    ItemKind::Assign { .. } | ItemKind::Tristate { .. } => {
+                        Some(of.given(item).unwrap_or_else(|| panic!("an error: {}", shown())))
                     }
                     ItemKind::Latch { enable, data, .. } => {
                         if value(*enable).int() == 1 {
@@ -917,7 +918,7 @@ fn guarded_drivers_change_when_their_source_does() {
                 }
                 // The names of its elements, also where it is off.
                 let any = match &item.kind {
-                    ItemKind::Tristate { data, .. } => of.expr(*data).unwrap(),
+                    ItemKind::Tristate { data, off: Off::Null, .. } => of.expr(*data).unwrap(),
                     _ => value.clone().unwrap(),
                 };
                 let mut names = HashMap::new();
@@ -928,7 +929,7 @@ fn guarded_drivers_change_when_their_source_does() {
                         None => (n.as_str(), 0),
                     };
                     let t: usize = n[1..].parse().unwrap();
-                    let is_kept = !matches!(item.kind, ItemKind::Tristate { .. });
+                    let is_kept = !matches!(item.kind, ItemKind::Tristate { off: Off::Null, .. });
                     let expected = match list[*k].drivers[&(t, i)] {
                         // The signal keeps its value.
                         None if is_kept => {

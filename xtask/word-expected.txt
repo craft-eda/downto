@@ -101,9 +101,9 @@ generate_zoo 4 lowered 7
 guarded_blocks 1 lowered 12 wait 1 disconnection 3 signals limit 2
 guarded_blocks 2 lowered 18 wait 1 disconnection 6 signals limit 2
 guarded_blocks 3 lowered 7 disconnection 1 signals limit 2
-resolved_bus 1 lowered 1 unknown 4 wait 5 signals limit 4 resolution 1
-resolved_bus 2 lowered 1 unknown 7 wait 8 signals limit 7 resolution 1
-resolved_bus 3 lowered 1 unknown 1 wait 2 signals limit 1 resolution 1
+resolved_bus 1 lowered 5 wait 5 signals limit 4 resolution 1
+resolved_bus 2 lowered 8 wait 8 signals limit 7 resolution 1
+resolved_bus 3 lowered 2 wait 2 signals limit 1 resolution 1
 external_names_tb 1 lowered 0 unknown 2 activity 5
 external_names_tb 2 lowered 0 unknown 2 activity 5
 external_names_tb 3 lowered 4
@@ -187,11 +187,11 @@ framer_default 2 lowered 1 unknown 2 activity 6
 power_meter 1 lowered 3 unknown 3 postponed 2 attribute 3 type 2 wait 1 activity 3
 power_meter 2 lowered 3 unknown 3 postponed 2 attribute 3 type 2 wait 1 activity 3
 power_meter 3 lowered 0 unknown 2 postponed 2 attribute 2 type 2 activity 2
-bus_matrix_guarded 1 lowered 31 unknown 6 wait 1 disconnection 1 clock 1 signals unknown 3
-bus_matrix_guarded 2 lowered 29 unknown 6 disconnection 1 clock 1 signals unknown 3
-bus_matrix_guarded 3 lowered 25 unknown 6 disconnection 1 clock 1 signals unknown 3
-bus_matrix_guarded 4 lowered 21 unknown 5 disconnection 1 clock 1 signals unknown 3
-bus_matrix_guarded 5 lowered 21 unknown 4 disconnection 1 clock 1 signals unknown 3
+bus_matrix_guarded 1 lowered 35 unknown 2 wait 1 disconnection 1 clock 1 signals unknown 3
+bus_matrix_guarded 2 lowered 33 unknown 2 disconnection 1 clock 1 signals unknown 3
+bus_matrix_guarded 3 lowered 29 unknown 2 disconnection 1 clock 1 signals unknown 3
+bus_matrix_guarded 4 lowered 25 unknown 1 disconnection 1 clock 1 signals unknown 3
+bus_matrix_guarded 5 lowered 25 disconnection 1 clock 1 signals unknown 3
 probe_harness 1 lowered 2 unknown 2 activity 4
 probe_harness 2 lowered 2 unknown 2 activity 4
 probe_harness 3 lowered 2 unknown 1 activity 3
@@ -322,14 +322,14 @@ wait_forms 3 lowered 4 attribute 4 wait 1 clock 1
 sig_attr_monitor 1 lowered 15 postponed 3 attribute 2 wait 1 clock 1
 sig_attr_monitor 2 lowered 15 postponed 3 attribute 2 wait 1 clock 1
 sig_attr_monitor 3 lowered 5
-i2c_master 1 lowered 5 unknown 2 postponed 1 attribute 1 wait 2 delay 1
-i2c_master 2 lowered 5 unknown 2 postponed 1 attribute 1 wait 2 delay 1
-i2c_master 3 lowered 3 unknown 2
-spi_slave 1 lowered 12 unknown 1 attribute 1 wait 1
-spi_slave 2 lowered 12 unknown 1 attribute 1 wait 1
-spi_slave 3 lowered 12 unknown 1 attribute 1 wait 1
-spi_slave 4 lowered 12 unknown 1 attribute 1 wait 1
-spi_slave 5 lowered 11 unknown 1
+i2c_master 1 lowered 7 postponed 1 attribute 1 wait 2 delay 1
+i2c_master 2 lowered 7 postponed 1 attribute 1 wait 2 delay 1
+i2c_master 3 lowered 5
+spi_slave 1 lowered 13 attribute 1 wait 1
+spi_slave 2 lowered 13 attribute 1 wait 1
+spi_slave 3 lowered 13 attribute 1 wait 1
+spi_slave 4 lowered 13 attribute 1 wait 1
+spi_slave 5 lowered 12
 axis_packet_fifo 1 lowered 3 wait 2 activity 7
 axis_packet_fifo 2 lowered 3 wait 2 activity 7
 axis_packet_fifo 3 lowered 3 wait 2 activity 7
@@ -351,9 +351,9 @@ uart_autobaud 1 lowered 15 wait 2
 uart_autobaud 2 lowered 15 wait 2
 uart_autobaud 3 lowered 15 wait 2
 uart_autobaud 4 lowered 13
-mdio_master 1 lowered 7 unknown 1 postponed 1 wait 1 stored_off 2
-mdio_master 2 lowered 7 unknown 1 postponed 1 wait 1 stored_off 2
-mdio_master 3 lowered 4 unknown 1
+mdio_master 1 lowered 8 postponed 1 wait 1 stored_off 2
+mdio_master 2 lowered 8 postponed 1 wait 1 stored_off 2
+mdio_master 3 lowered 5
 jtag_tap 1 lowered 8 wait 1 stored_off 1
 jtag_tap 2 lowered 8 wait 1 stored_off 1
 jtag_tap 3 lowered 6 stored_off 1
@@ -432,13 +432,13 @@ lcd_seq_2008 1 lowered 4 wait 2
 lcd_seq_2008 2 lowered 4 wait 2
 lcd_seq_2008 3 lowered 4 wait 2
 lcd_seq_2008 4 lowered 3
-onewire_master 1 lowered 6 unknown 1 wait 2
-onewire_master 2 lowered 6 unknown 1 wait 1
-onewire_master 3 lowered 6 unknown 1 wait 2
-onewire_master 4 lowered 3 unknown 1
+onewire_master 1 lowered 7 wait 2
+onewire_master 2 lowered 7 wait 1
+onewire_master 3 lowered 7 wait 2
+onewire_master 4 lowered 4
 seq_forms_2008 1 lowered 7 wait 2
 seq_forms_2008 2 lowered 7 wait 2
 seq_forms_2008 3 lowered 7 wait 2
 seq_forms_2008 4 lowered 3
-total tops 438 complete 96 lowered 7541 unknown 220 postponed 36 foreign 1 attribute 69 type 24 wait 404 loop 3 delay 22 disconnection 129 clock 13 stored_off 7 activity 539
+total tops 438 complete 100 lowered 7591 unknown 170 postponed 36 foreign 1 attribute 69 type 24 wait 404 loop 3 delay 22 disconnection 129 clock 13 stored_off 7 activity 539
 total signals 8866 several 1586 unknown 21 limit 69 resolution 9
