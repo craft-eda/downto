@@ -56,6 +56,10 @@ struct Resolver<'a> {
     used: Vec<(Name, UnitId, UnitSource, Site)>,
     /// Libraries made visible by `use library.all`, with the clause.
     used_all: Vec<(Name, Site)>,
+    /// While a use clause is applied, how many of `used` and `used_all`
+    /// precede it: the scope of a use clause starts after the clause (LRM
+    /// 12.4), so its names do not see one another.
+    before_clause: Option<(usize, usize)>,
     /// An earlier use clause selected a member or `all` from a library unit,
     /// so a later prefix may denote a declaration the index does not track.
     selected_members: bool,
@@ -118,12 +122,14 @@ impl Resolver<'_> {
                 found.push((id, source, site));
             }
         };
-        for (n, id, source, site) in &self.used {
+        let (used, used_all) =
+            (self.before_clause).unwrap_or((self.used.len(), self.used_all.len()));
+        for (n, id, source, site) in &self.used[..used] {
             if n == name && expect.accepts(id.kind) {
                 add(id.clone(), *source, *site);
             }
         }
-        for (lib, site) in &self.used_all {
+        for (lib, site) in &self.used_all[..used_all] {
             if let UnitLookup::Found(id, source) = self.lookup(lib, expect, name, None) {
                 add(id, source, *site);
             }
@@ -355,11 +361,13 @@ impl Resolver<'_> {
                     }
                 }
                 ContextItem::Use(paths) => {
+                    self.before_clause = Some((self.used.len(), self.used_all.len()));
                     for (i, segs) in paths.iter().enumerate() {
                         if let Some(segs) = segs {
                             self.use_clause(segs, |seg| at(i, seg));
                         }
                     }
+                    self.before_clause = None;
                 }
                 ContextItem::Context(paths) => {
                     for (i, segs) in paths.iter().enumerate() {
@@ -583,6 +591,7 @@ pub fn context_of(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Contex
         },
         used: Vec::new(),
         used_all: Vec::new(),
+        before_clause: None,
         selected_members: false,
         current: unit,
         deps: Vec::new(),
