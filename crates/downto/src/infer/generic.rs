@@ -649,7 +649,10 @@ impl Engine<'_> {
         }
         let def = match self.res.get(&mark) {
             Some(Res::Def(d)) => d.clone(),
-            _ => return None,
+            _ => {
+                self.no_type_mark(mark);
+                return None;
+            }
         };
         let is_type = match &def {
             Def::Decl(k) => {
@@ -701,6 +704,25 @@ impl Engine<'_> {
             }
         }
         sub
+    }
+
+    /// Report the type mark `mark` of the actual of a generic type when it is
+    /// an expression ([`Expr::is_no_type_mark`]), for the actual is a subtype
+    /// indication (LRM 6.5.7.2). A name that denotes nothing is reported where it is resolved,
+    /// and a missing expression by the parser.
+    fn no_type_mark(&mut self, mark: ExprId) {
+        let mut inner = mark;
+        while let Expr::Paren(x) = self.expr(inner) {
+            inner = x;
+        }
+        if matches!(self.expr(inner), Expr::Missing) || !self.expr(mark).is_no_type_mark() {
+            return;
+        }
+        self.issue(
+            code::GENERIC_ACTUAL,
+            mark,
+            "the actual of a generic type must be a subtype indication, and this expression is none (LRM 6.5.7.2)".into(),
+        );
     }
 
     /// The expressions of the tree rooted at `x`, subtype indications and
