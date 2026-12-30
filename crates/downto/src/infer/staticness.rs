@@ -31,6 +31,8 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+#[cfg(test)]
+pub(crate) mod agree;
 mod call;
 mod instance;
 pub(crate) use call::Statics;
@@ -479,9 +481,8 @@ pub enum Reading {
     SecondStep,
     /// A user-defined attribute has the class of the expression that gives its
     /// value (LRM 9.4.2 h, 9.4.3 m), a generic of a package or subprogram whose
-    /// header maps it that of its actual (LRM 9.4.2 c), and a function that a
-    /// subprogram declares is not static (LRM 9.4.3, 14.6). It reads the typing
-    /// of the arena of the attribute, so only what comes after typing asks.
+    /// header maps it that of its actual (LRM 9.4.2 c). It reads the typing of
+    /// the arena of the attribute, so only what comes after typing asks.
     Followed,
     /// [`Self::Followed`], with each generic of an uninstantiated package or
     /// subprogram as static as an instance can make it (LRM 9.4.2 c), so that
@@ -2710,9 +2711,10 @@ impl<'a> Stat<'a> {
                     Static::None
                 } else if self.dynamic {
                     // Declared in a subprogram, so elaborated dynamically
-                    // (LRM 9.4.3, 14.6).
+                    // (LRM 9.4.3, 14.6). [`Statics`] tells what that means for
+                    // a call and for an operator.
                     match self.literal.follows() {
-                        true => Static::None,
+                        true => Static::Global,
                         false => unknown,
                     }
                 } else {

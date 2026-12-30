@@ -36,6 +36,10 @@
 -- CHECK-NEXT: sensitivity all: own(3)
 -- CHECK-NOT: ,
 -- CHECK-NEXT: drives
+-- CHECK: by_local_enclosed: process
+-- CHECK-NEXT: sensitivity all: own(3)
+-- CHECK-NOT: ,
+-- CHECK-NEXT: drives
 -- CHECK: by_local_range: process
 -- CHECK-NEXT: sensitivity all: own(1 to 3)
 -- CHECK-NOT: ,
@@ -49,6 +53,10 @@
 -- CHECK-NEXT: sensitivity all: own
 -- CHECK-NOT: (
 -- CHECK-NOT: ,
+-- CHECK-NEXT: drives
+-- CHECK: of_global_enclosed: process
+-- CHECK-NEXT: sensitivity all: own
+-- CHECK-NOT: (
 -- CHECK-NEXT: drives
 -- CHECK: of_global_sum: process
 -- CHECK-NEXT: sensitivity all: own
@@ -126,6 +134,8 @@ package gp is
   impure function con return bit;
   impure function loc return bit;
   impure function sum return bit;
+  function same (x : integer) return integer;
+  impure function enc return bit;
   impure function ran return bit_vector;
   impure function var return bit;
   impure function call_im return bit;
@@ -153,6 +163,15 @@ package body gp is
     constant k : integer := 2;
   begin
     return own(k + n);
+  end function;
+  function same (x : integer) return integer is
+  begin
+    return x;
+  end function;
+  impure function enc return bit is
+    constant k : integer := n + 1;
+  begin
+    return own(same((k)) + 1);
   end function;
   impure function ran return bit_vector is
     constant k : integer := 2;
@@ -230,9 +249,11 @@ begin
   by_constant : process (all) begin o(4) <= p1.con; end process;
   by_local : process (all) begin o(5) <= p1.loc; end process;
   by_local_sum : process (all) begin o(18) <= p1.sum; end process;
+  by_local_enclosed : process (all) begin o(31) <= p1.enc; end process;
   by_local_range : process (all) begin o(19) <= xor p1.ran; end process;
   by_variable : process (all) begin o(20) <= p1.var; end process;
   of_global : process (all) begin o(21) <= p4.loc; end process;
+  of_global_enclosed : process (all) begin o(30) <= p4.enc; end process;
   of_global_sum : process (all) begin o(22) <= p4.sum; end process;
   of_global_range : process (all) begin o(23) <= xor p4.ran; end process;
   actual_1 : process (all) begin o(6) <= p1.call_im; end process;

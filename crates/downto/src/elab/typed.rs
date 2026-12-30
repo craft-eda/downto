@@ -748,6 +748,11 @@ impl<'a> Replay<'a> {
         })
     }
 
+    /// Whether a body is entered by [`Self::enter_body`].
+    pub(crate) fn is_in_body(&self) -> bool {
+        self.within.is_some()
+    }
+
     pub(crate) fn leave_body(&mut self, outer: Outer) {
         self.within = None;
         self.leave(outer);

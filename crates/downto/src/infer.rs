@@ -64,7 +64,7 @@ pub use report::{ExprsReport, ExprsUnit, report, unit_diagnostics};
 pub(crate) use staticness::instance_static_query;
 pub(crate) use staticness::{Classes, Static as StaticClass};
 #[cfg(test)]
-pub(crate) use staticness::{Static, arena_static};
+pub(crate) use staticness::{Static, agree as static_agree, arena_static};
 pub(crate) use staticness::{Statics, static_package};
 pub use staticness::{report as static_report, stat_cycles_query, stat_decl_query, stat_res_query};
 pub(crate) use stmt::{

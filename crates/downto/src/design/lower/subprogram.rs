@@ -1615,7 +1615,9 @@ impl<'a> Build<'a> {
     /// subtypes of its objects give.
     pub(super) fn can_know(&mut self, arena: Arena, x: Hir) -> R<bool> {
         use crate::infer::StaticClass;
-        if self.class(arena, x) != StaticClass::None {
+        // A name of a sensitivity set in a callee goes by what the callee
+        // declares alone, which has its values there.
+        if self.class(arena, x) != StaticClass::None || self.replay()?.is_in_body() {
             return Ok(true);
         }
         if !self.is_inside() {
