@@ -18,7 +18,9 @@ mod model;
 
 #[cfg(test)]
 pub(crate) use lower::declaration_names;
-pub(crate) use lower::{Limits, design_unit_query, evaluated, value};
+pub(crate) use lower::{
+    Implicit, ImplicitKind, Limits, Lowered, Site as MapSite, design_unit_query, evaluated, value,
+};
 pub use model::*;
 
 use crate::base::{Diagnostic, FastMap, FastSet, FileId, Severity};
@@ -26,7 +28,7 @@ use crate::db::{Db, Project, SourceFile};
 use crate::elab::{ElabRequest, OpenPorts, RootUnit, unit_name, unit_node};
 use crate::eval::Stop;
 use cause::{Causes, Path};
-use lower::{Broken, Gap, Lowered, NOT_CALLED, Place, Tie};
+use lower::{Broken, Gap, NOT_CALLED, Place, Tie};
 use std::collections::BTreeMap;
 use std::ops::Range as Bytes;
 use std::sync::Arc;
@@ -62,21 +64,32 @@ pub(crate) fn report(
     project: Project,
     req: &ElabRequest,
 ) -> Result<DesignReport, String> {
+    Ok(report_with(db, project, req)?.0)
+}
+
+/// The same with the lowered units of the design, which say what associations
+/// need beside their connections.
+pub(crate) fn report_with(
+    db: &dyn Db,
+    project: Project,
+    req: &ElabRequest,
+) -> Result<(DesignReport, Vec<Arc<Lowered>>), String> {
     let elab = crate::elab::report_with(db, project, req, true)?;
     let mut diagnostics = elab.diagnostics;
-    let design = match elab.root {
+    let (design, lowered) = match elab.root {
         Some(root) => design(db, project, req, &root, &mut diagnostics).unwrap_or_else(|broken| {
             diagnostics.push(internal(db, &root, broken));
-            Design::default()
+            Default::default()
         }),
-        None => Design::default(),
+        None => Default::default(),
     };
     crate::base::strict::apply(&mut diagnostics, project.strict(db));
     sort(&mut diagnostics);
-    Ok(DesignReport {
+    let report = DesignReport {
         design,
         diagnostics,
-    })
+    };
+    Ok((report, lowered))
 }
 
 fn design(
@@ -85,7 +98,7 @@ fn design(
     req: &ElabRequest,
     root: &RootUnit,
     diagnostics: &mut Vec<(Arc<str>, Diagnostic)>,
-) -> Result<Design, Broken> {
+) -> Result<(Design, Vec<Arc<Lowered>>), Broken> {
     let limits = Limits {
         policy: req.arch_default,
         instances: req.max_instances,
@@ -102,6 +115,7 @@ fn design(
     let units: Vec<_> = units.into_iter().map(|(l, c, _)| (l, c)).collect();
     diagnostics.extend(warnings);
     let (files, spans) = numbered(db, placed);
+    let lowered = units.iter().map(|(l, _)| l.clone()).collect();
     let units: Vec<DesignUnit> = units
         .into_iter()
         .zip(spans)
@@ -112,12 +126,13 @@ fn design(
             children,
         })
         .collect();
-    Ok(Design {
+    let design = Design {
         files,
         configuration: root.configuration.clone(),
         top: Some(UnitId(units.len() as u32 - 1)),
         units,
-    })
+    };
+    Ok((design, lowered))
 }
 
 /// Put diagnostics in the order of a report: by place, then code and message.

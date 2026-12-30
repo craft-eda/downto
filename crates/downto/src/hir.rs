@@ -44,7 +44,7 @@ pub use expr::{
 };
 pub use expr::{
     Malformed, applied_constraint, apply_groups, expr_children, expr_trees, is_record_group,
-    record_element,
+    only_operand, record_element,
 };
 pub use literal::{Literal, Real};
 pub use lower::code;

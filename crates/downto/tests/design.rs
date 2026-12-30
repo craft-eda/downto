@@ -1214,7 +1214,9 @@ fn corpus_tops_have_designs() {
             check_report(&report, design.files.iter().map(|f| f.text.as_str()));
             let words = s.word(&req, WordLimits::default()).unwrap();
             let lowered = crate::word::check_report(&words);
-            let lowered = (lowered, crate::word::signals::refused(&words));
+            let [anonymous, instances] = crate::word::instances::counted(&words);
+            let lowered =
+                [lowered, crate::word::signals::refused(&words), anonymous, instances];
             if census.get(name.as_str()) != Some(&lowered) {
                 problems.push(format!(
                     "{name}: words {lowered:?}, not as in xtask/word-expected.txt, which cargo \

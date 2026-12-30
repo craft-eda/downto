@@ -50,6 +50,12 @@ pub(super) struct Receiver<'s> {
     pub region: (UnitSource, hir::RegionId),
 }
 
+/// The package instance that declares the component `c`, if one does, with
+/// the arena of its declaration.
+fn declared_in(c: &Component) -> Option<(Arena, Arc<Instance>)> {
+    (c.key.instance.clone()).map(|i| (c.key.arena, i))
+}
+
 impl Build<'_> {
     /// The component instantiation statement `c`, bound to a design entity
     /// that is the instance `kid` of the walk, or to none (LRM 11.7).
@@ -76,6 +82,8 @@ impl Build<'_> {
                     holder,
                     ports: self.formals(header.entity, hir::ItemTree::ROOT)?,
                     subs: &header.ports,
+                    types: header.types.as_ref(),
+                    seen: None,
                 };
                 let connections = match component {
                     None => self.connections(&of, map)?,
@@ -121,6 +129,8 @@ impl Build<'_> {
                     holder,
                     ports: self.component_ports(component)?,
                     subs: &component.ports,
+                    types: component.types.as_ref(),
+                    seen: declared_in(component),
                 };
                 (self.black_box(component)?, self.connections(&of, map)?)
             }
@@ -129,6 +139,7 @@ impl Build<'_> {
         self.statement = None;
         let id = InstanceId(self.instances.len() as u32);
         self.labels(Some(&c.label), Attributed::Instance(id));
+        self.give_associated(Site::Instance(id));
         self.instances.push(model::Instance {
             label: c.label.clone(),
             region: self.region,
@@ -494,7 +505,7 @@ impl Build<'_> {
         let component = self.declaration(&c.key)?;
         let outer = std::mem::replace(&mut self.scope, c.types.clone());
         self.component = self.statement;
-        self.seen = c.key.instance.clone().map(|i| (c.key.arena, i));
+        self.seen = declared_in(c);
         let known = self.packages.clone();
         for (k, g) in c.generics.iter() {
             if let elab::Generic::Package(p) = g {
@@ -643,7 +654,8 @@ impl Build<'_> {
             let what = actual_of(&of.ports[i].1, &of.holder);
             let sub = of.subs[i].1.as_ref().map_err(|e| *e);
             let port = (i, &of.ports[i].1, sub);
-            self.slot(slot, (map, &mut named), port, (i, sub), &what, &mut out)?;
+            let to = (of, (i, sub));
+            self.slot(slot, (map, &mut named), port, to, &what, &mut out)?;
         }
         Ok(out)
     }
@@ -663,6 +675,13 @@ impl Build<'_> {
             return broken(format!("the ports of {} are not all associated", of.holder));
         }
         let slots = self.maps().associate(&locals, map);
+        let locals = Formals {
+            holder: String::new(),
+            ports: locals,
+            subs: &c.ports,
+            types: c.types.as_ref(),
+            seen: declared_in(c),
+        };
         let mut out = Vec::with_capacity(of.ports.len());
         let mut named = None;
         for (i, b) in c.bound.iter().enumerate() {
@@ -685,14 +704,19 @@ impl Build<'_> {
                 }
                 BoundPort::Local(j) => {
                     let j = *j as usize;
-                    match (slots.get(j), locals.get(j)) {
+                    match (slots.get(j), locals.ports.get(j)) {
                         (Some(Slot::Open), Some((_, local))) => {
                             self.open_local(c, j, local, span)?
                         }
                         (Some(slot), Some((_, local))) => {
                             let port = (j, local, c.ports[j].1.as_ref().map_err(|e| *e));
                             let to = (i, of.subs[i].1.as_ref().map_err(|e| *e));
+                            let at = out.len();
+                            let to = (&locals, to);
                             self.slot(*slot, (map, &mut named), port, to, &what, &mut out)?;
+                            for at in at..out.len() {
+                                self.note_local(&locals, local, at)?;
+                            }
                             continue;
                         }
                         _ => return broken(format!("{what} is no port of the component")),
@@ -745,16 +769,23 @@ impl Build<'_> {
         slot: Slot,
         (map, named): (Option<&[Assoc]>, &mut Option<elab::ByFormal>),
         (at, formal, sub): (usize, &DeclKey, Result<&Sub, Stop>),
-        (to, bound): (usize, Result<&Sub, Stop>),
+        (of, (to, bound)): (&Formals<'_>, (usize, Result<&Sub, Stop>)),
         what: &str,
         out: &mut Vec<Connection>,
     ) -> R<()> {
         let actual = match slot {
             Slot::Open => None,
-            Slot::Whole(x) | Slot::Inertial(x) => Some(match sub {
-                Ok(s) if self.other_lengths(x, formal, s, false)? => self.half_converted(x, what),
-                _ => self.actual(x, Some(formal), sub.ok(), what)?,
-            }),
+            Slot::Whole(x) | Slot::Inertial(x) => {
+                let actual = match sub {
+                    Ok(s) if self.other_lengths(x, formal, s, false)? => {
+                        self.half_converted(x, what)
+                    }
+                    _ => self.actual(x, Some(formal), sub.ok(), what)?,
+                };
+                let source = (x, matches!(slot, Slot::Inertial(_)));
+                self.note_actual(of, (formal, sub.ok()), source, actual, out.len())?;
+                Some(actual)
+            }
             Slot::Parts => {
                 let Some(map) = map else {
                     return broken(format!("{what} is of no association"));
@@ -765,7 +796,7 @@ impl Build<'_> {
                 let Some(first) = list.first().and_then(|i| map[*i].formal) else {
                     return broken(format!("{what} is of no association"));
                 };
-                match self.parts(map, (at, list), (formal, sub), bound, what)? {
+                match self.parts((of, out.len()), map, (at, list), (formal, sub), bound, what)? {
                     Ok(pieces) => {
                         out.extend(pieces.into_iter().map(|(part, conversions, actual)| {
                             Connection {
@@ -808,6 +839,7 @@ impl Build<'_> {
     #[allow(clippy::type_complexity)]
     fn parts(
         &mut self,
+        (of, first): (&Formals<'_>, usize),
         map: &[Assoc],
         (at, list): (usize, &[usize]),
         (formal, sub): (&DeclKey, Result<&Sub, Stop>),
@@ -872,6 +904,11 @@ impl Build<'_> {
                     }
                 },
             };
+            if !p.converted {
+                let source = (p.actual, p.inertial);
+                let formal = (formal, Some(&placed.sub));
+                self.note_actual(of, formal, source, actual, first + out.len())?;
+            }
             out.push((part, conversions, actual));
         }
         Ok(Ok(out))

@@ -10,11 +10,14 @@ mod actual;
 mod attribute;
 mod block;
 mod expr;
+mod implicit;
 mod process;
 mod shaping;
 mod stmt;
 mod subprogram;
 pub(crate) use subprogram::evaluated;
+
+pub(crate) use implicit::{Implicit, ImplicitKind, Site};
 
 use super::model::{self, *};
 use crate::base::{FastMap, FastSet, Name};
@@ -126,6 +129,8 @@ pub struct Lowered {
     /// What each statement with maps does not give, a block statement after
     /// those it lies in.
     pub maps: Vec<Given>,
+    /// What associations need beside their connections, by statement.
+    pub implicit: Vec<Implicit>,
 }
 
 /// The block, or the statement of this label in it, that something is
@@ -323,6 +328,7 @@ fn unit(
         attributes,
         pending: PENDING.to_vec(),
     };
+    b.implicit.sort_by_key(|i| (i.site, i.connection));
     Ok(Lowered {
         unit: Arc::new(unit),
         places: b.places,
@@ -330,6 +336,7 @@ fn unit(
         steps: b.steps,
         kids: b.kids,
         maps: b.given,
+        implicit: b.implicit,
     })
 }
 
@@ -642,6 +649,12 @@ struct Build<'a> {
     messages: FastMap<(Loc, elab::ElabIssue), RegionId>,
     kids: Vec<Kid>,
     given: Vec<Given>,
+    implicit: Vec<Implicit>,
+    /// The same of the statement being lowered, by connection.
+    associated: Vec<(u32, ImplicitKind)>,
+    /// Whether a function that is not that of the logic package resolves each
+    /// of the ports asked for.
+    resolved_ports: FastMap<DeclKey, bool>,
     /// The name of the statement being lowered, of those with a label.
     named_statement: Option<Name>,
     /// The entry in `given` of the statement whose associations are being
@@ -751,6 +764,9 @@ impl<'a> Build<'a> {
             messages: FastMap::default(),
             kids: Vec::new(),
             given: Vec::new(),
+            implicit: Vec::new(),
+            associated: Vec::new(),
+            resolved_ports: FastMap::default(),
             named_statement: None,
             statement: None,
             label: SpanId(0),

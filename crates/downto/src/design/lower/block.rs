@@ -962,11 +962,14 @@ impl<'a> Build<'a> {
         let [t] = r.typed.as_slice() else {
             return broken(format!("block {} has no declarative part", c.label));
         };
+        let outer_types = self.scope.clone();
         // The port map is read in the block around (LRM 11.2).
         let of = Formals {
             holder: format!("block {}", c.label),
             ports: self.formals(self.arch, *region)?,
             subs: &t.ports,
+            types: t.types.as_ref().or(outer_types.as_ref()),
+            seen: None,
         };
         let entry = self.open_maps(c, true);
         let connections = self.connections(&of, port_map.as_deref())?;
@@ -975,6 +978,7 @@ impl<'a> Build<'a> {
         let marks = std::mem::take(&mut self.own_marks);
         steps.push(Step::Leave(outer, self.scope.clone(), marks));
         self.region = id;
+        self.give_associated(Site::Block(id));
         self.begin(Scope::Region(id), None);
         if t.types.is_some() {
             self.scope = t.types.clone();
@@ -1200,4 +1204,9 @@ pub(super) struct Formals<'s> {
     pub ports: Vec<(DeclId, DeclKey)>,
     /// Their subtypes, in the same order.
     pub subs: &'s [(DeclKey, Result<Sub, Stop>)],
+    /// What the generic types they are of denote.
+    pub types: Option<&'s Arc<TypeScope>>,
+    /// The package instance that declares the component that has them, and
+    /// the arena of the component.
+    pub seen: Option<(Arena, Arc<Instance>)>,
 }

@@ -509,16 +509,12 @@ impl Rules<'_> {
                     Expr::Name(_) if matches!(self.stat.res(e), Some(Res::Formal(_))) => break,
                     // A conversion of the formal designator, its argument.
                     Expr::Name(_)
-                        if let [
-                            [
-                                Assoc {
-                                    formal: None,
-                                    actual: Actual::Expr(x),
-                                },
-                            ],
-                        ] = links.as_slice() =>
+                        if let [args] = links.as_slice()
+                            && let Some(x) = crate::hir::only_operand(args, |e| {
+                                matches!(self.stat.src.expr(e), Expr::Name(_))
+                            }) =>
                     {
-                        e = *x;
+                        e = x;
                         links.clear();
                     }
                     _ => {

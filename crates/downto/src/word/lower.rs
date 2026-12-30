@@ -22,6 +22,7 @@ mod switched;
 
 use super::activity::{Observed, Reader, is_edge};
 use super::expr::{operands, renamed};
+use super::implicit::Own;
 use super::model::{
     Alternative, Arm, Delay, Driven, Expr, ExprKind, Item, ItemId, ItemKind, Mechanism, Outcome,
     Part, Process, Reason, Refusal, RefusalId, Refused, Start, Target, WordUnit,
@@ -233,6 +234,9 @@ pub(super) struct Lower<'a> {
     of: &'a DesignUnit,
     unit: &'a Unit,
     number: usize,
+    /// How many objects the source gives the unit: those after them are
+    /// anonymous signals, which nothing can name.
+    named: u32,
     observed: &'a Observed,
     hidden: &'a Drivers<'a>,
     /// Why no statement of the unit has items, if that is so.
@@ -320,16 +324,18 @@ impl Entries {
     }
 }
 
-/// The words of the unit `number` of a design.
+/// The words of the unit `number` of a design, of which the source gives `own`.
+/// The second result is how many of the types are those of its processes: the
+/// ones after them are of the assignments to anonymous signals.
 pub(super) fn unit(
     design: &Design,
-    number: usize,
+    (number, own): (usize, Own),
     observed: &Observed,
     hidden: &Drivers<'_>,
     functions: &Functions<'_>,
     without: Option<(Reason, &'static str)>,
     max_steps: u64,
-) -> WordUnit {
+) -> (WordUnit, usize) {
     let of = &design.units[number];
     let unit = &*of.unit;
     let mut modes = FastMap::default();
@@ -346,6 +352,7 @@ pub(super) fn unit(
         of,
         unit,
         number,
+        named: own.objects as u32,
         observed,
         hidden,
         without,
@@ -354,7 +361,7 @@ pub(super) fn unit(
         boolean: OnceCell::new(),
         sizes: OnceCell::new(),
         max_steps,
-        types: Types::new(&unit.types),
+        types: Types::new(&unit.types, own.types),
         classes: classes(&unit.types),
         numeric: numeric(&unit.types),
         logic: logic(unit),
@@ -369,16 +376,18 @@ pub(super) fn unit(
         spare: process::Spare::default(),
         out: WordUnit::default(),
     };
-    for i in 0..unit.processes.len() as u32 {
-        lower.process(ProcessId(i));
-    }
+    let (processes, all) = (own.processes as u32, unit.processes.len() as u32);
+    (0..processes).for_each(|i| lower.process(ProcessId(i)));
+    let types = lower.types.added.len();
+    lower.types.show();
+    (processes..all).for_each(|i| lower.process(ProcessId(i)));
     match without {
         // The run has an error.
         Some((Reason::Unknown, _)) => lower.out.pending.push(Part::Signals),
         _ => lower.signals(functions),
     }
     lower.out.types = lower.types.added;
-    lower.out
+    (lower.out, types)
 }
 
 /// The steps of a value that parts of a target take, from the first to the one
@@ -2483,7 +2492,7 @@ fn member(v: &Value, i: usize) -> Option<&Value> {
     }
 }
 
-fn unknown_message(unit: &Unit, u: UnknownId) -> String {
+pub(super) fn unknown_message(unit: &Unit, u: UnknownId) -> String {
     format!("the design does not know {}", unit.unknowns[u.index()].what)
 }
 

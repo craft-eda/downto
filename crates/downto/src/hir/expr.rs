@@ -556,6 +556,21 @@ fn apply_chain(
     Ok((at, groups))
 }
 
+/// The operand of a call with the arguments `args` that can convert it: the one
+/// actual, for the whole parameter by its position or by its simple name (LRM
+/// 6.5.7.1). `is_name` tells simple names.
+pub fn only_operand(args: &[Assoc], is_name: impl FnOnce(ExprId) -> bool) -> Option<ExprId> {
+    match args {
+        [
+            Assoc {
+                formal,
+                actual: Actual::Expr(x),
+            },
+        ] if formal.is_none_or(is_name) => Some(*x),
+        _ => None,
+    }
+}
+
 /// The simple name and the groups of `e` when it has the form of a record
 /// element constraint, `f(0 to 1)` or `f(open)(3 downto 0)`: an argument
 /// list of such elements, first, is read as a record constraint, as the

@@ -16,8 +16,8 @@
 //! The enumerations are exhaustive on purpose, as those of the design are.
 use crate::base::Diagnostic;
 use crate::design::{
-    Bounds, Choice, DeclarationId, Design, DesignUnit, ExprId, GlobalId, InstanceId, ObjectId,
-    ProcessId, RegionId, Selector, SpanId, Type, TypeId, UnknownId, Value,
+    Bounds, Choice, DeclarationId, Design, DesignUnit, ExprId, GlobalId, InstanceId, Object,
+    ObjectId, ProcessId, RegionId, Selector, SpanId, Type, TypeId, UnknownId, Value,
 };
 use std::sync::Arc;
 
@@ -43,6 +43,8 @@ ids! {
     ItemId,
     /// A refusal, in [`WordUnit::refusals`].
     RefusalId,
+    /// An anonymous signal, in [`WordUnit::anonymous`].
+    AnonymousId,
 }
 
 /// A design with its words and the diagnostics of every stage up to this
@@ -74,6 +76,10 @@ pub struct WordUnit {
     pub signals: Vec<Signal>,
     /// What becomes of each process of the design unit, in the same order.
     pub processes: Vec<Process>,
+    /// The anonymous signals of the associations of ports with expressions
+    /// (WS-11), those of a statement together and in the order of its
+    /// connections.
+    pub anonymous: Vec<Anonymous>,
     pub refusals: Vec<Refusal>,
     /// The tables that are left out, which is the case where the run has an
     /// error.
@@ -89,6 +95,54 @@ impl WordUnit {
             Some(i) => &self.types[i],
         }
     }
+
+    /// The object `id` of this unit, whose design unit is `of`: one of that or
+    /// an anonymous signal.
+    pub fn object<'a>(&'a self, of: &'a DesignUnit, id: ObjectId) -> &'a Object {
+        let objects = &of.unit.objects;
+        match id.index().checked_sub(objects.len()) {
+            None => &objects[id.index()],
+            Some(i) => &self.anonymous[i].object,
+        }
+    }
+}
+
+/// A signal without a name that has the value of an expression in the place of
+/// an actual, by a concurrent assignment around the statement (LRM 6.5.6.3,
+/// 14.3.5). It is the actual of the port, or of the part of it, in place of
+/// the expression that the design has there. Nothing else reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Anonymous {
+    pub of: Associated,
+    /// The signal. Its name, such as `<u1.a>`, is made of the label and the
+    /// port and is not unique. Its subtype is that of the formal. It has the
+    /// [`ObjectId`] after those of the design unit, by its position in
+    /// [`WordUnit::anonymous`].
+    pub object: Object,
+    pub outcome: Assignment,
+}
+
+/// The items of the assignment to an anonymous signal, or its refusal.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Assignment {
+    /// One item for the whole signal, or some for its parts. The process of
+    /// each has the [`ProcessId`] after those of the design unit, by the same
+    /// position.
+    Items(Vec<Item>),
+    Refused(RefusalId),
+}
+
+/// An association of a port map, by the position of its connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Associated {
+    Block {
+        region: RegionId,
+        connection: u32,
+    },
+    Instance {
+        instance: InstanceId,
+        connection: u32,
+    },
 }
 
 /// A table of a word unit that a version of the tool can leave empty.
@@ -429,7 +483,8 @@ pub enum Outcome {
     Refused(RefusalId),
 }
 
-/// A process or signal that the stage gives no items for (WS-12).
+/// A process that the stage gives no items for, or a signal, instance or block
+/// statement that it does not describe (WS-12).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Refusal {
     pub of: Refused,
@@ -449,6 +504,12 @@ pub struct Refusal {
 pub enum Refused {
     Process(ProcessId),
     Signal(Driven),
+    /// An instance: what it is bound to or one of its associations.
+    Instance(InstanceId),
+    /// A block statement: one of the associations of its ports.
+    Block(RegionId),
+    /// The assignment to an anonymous signal.
+    Anonymous(AnonymousId),
 }
 
 /// Why something is refused, in the order of WS-12: of several reasons the
