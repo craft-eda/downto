@@ -52,15 +52,20 @@ impl From<TypeId> for Shape {
 /// The subtypes of a unit with those the stage adds.
 pub(super) struct Types<'a> {
     design: &'a [Type],
+    /// How many of `design` are looked for.
+    own: usize,
     pub added: Vec<Type>,
     /// Every entry by its content, once one is looked for.
     known: Option<FastMap<Type, TypeId>>,
 }
 
 impl<'a> Types<'a> {
-    pub fn new(design: &'a [Type]) -> Self {
+    /// Those of `design`, of which the first `own` are those of the source. The
+    /// others are not looked for before [`Types::show`].
+    pub fn new(design: &'a [Type], own: usize) -> Self {
         Self {
             design,
+            own,
             added: Vec::new(),
             known: None,
         }
@@ -74,10 +79,10 @@ impl<'a> Types<'a> {
     }
 
     fn intern(&mut self, t: Type) -> TypeId {
-        let design = self.design;
+        let (design, own) = (self.design, self.own);
         let known = self.known.get_or_insert_with(|| {
             let ids = (0..).map(TypeId);
-            design.iter().cloned().zip(ids).collect()
+            design[..own].iter().cloned().zip(ids).collect()
         });
         let next = TypeId((design.len() + self.added.len()) as u32);
         *known.entry(t).or_insert_with_key(|t| {
@@ -114,6 +119,15 @@ impl<'a> Types<'a> {
             },
         };
         self.intern(t)
+    }
+
+    /// Look for every subtype of the design from now on.
+    pub fn show(&mut self) {
+        let from = std::mem::replace(&mut self.own, self.design.len());
+        if let Some(known) = &mut self.known {
+            let ids = (from as u32..).map(TypeId);
+            known.extend(self.design[from..].iter().cloned().zip(ids));
+        }
     }
 
     /// How many subtypes the design has.
@@ -541,7 +555,7 @@ pub(super) fn overlap(a: &[Selector], b: &[Selector]) -> bool {
 
 /// A name in the words of the source.
 pub(crate) fn shown(unit: &Unit, of: Driven, part: &[Selector]) -> String {
-    let mut text = match of {
+    let text = match of {
         Driven::Object(o) => unit.objects[o.index()].name.to_string(),
         Driven::Global(g) => match &unit.globals[g.index()].origin {
             crate::design::GlobalOrigin::Package(d) => unit.expanded_name(*d),
@@ -550,11 +564,22 @@ pub(crate) fn shown(unit: &Unit, of: Driven, part: &[Selector]) -> String {
         },
         Driven::State(s) => format!("state {}", s.0),
     };
-    let mut ty = match of {
+    let ty = match of {
         Driven::Object(o) => unit.objects[o.index()].ty.known().copied(),
         Driven::Global(g) => unit.globals[g.index()].ty.known().copied(),
         Driven::State(_) => None,
     };
+    with_part(unit, text, ty, part)
+}
+
+/// The name `text` of an object of the subtype `ty`, with the part `part` of
+/// it.
+pub(super) fn with_part(
+    unit: &Unit,
+    mut text: String,
+    mut ty: Option<TypeId>,
+    part: &[Selector],
+) -> String {
     for s in part {
         let kind = ty.map(|t| &unit.types[t.index()].kind);
         ty = match (s, kind) {

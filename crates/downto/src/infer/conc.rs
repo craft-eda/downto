@@ -543,15 +543,13 @@ impl Engine<'_> {
                 conversion: false,
             });
         }
-        // `f(formal)` or `t(formal)`: a conversion of the formal designator.
+        // `f(formal)`, `f(x => formal)` or `t(formal)`: a conversion of the
+        // formal designator.
         let Expr::Apply { args, .. } = self.src.expr(f) else {
             return None;
         };
-        let [a] = args.as_slice() else { return None };
-        let (Actual::Expr(x), None) = (&a.actual, a.formal) else {
-            return None;
-        };
-        let (root, part) = self.conc_designator_of(*x)?;
+        let x = crate::hir::only_operand(args, |e| matches!(self.src.expr(e), Expr::Name(_)))?;
+        let (root, part) = self.conc_designator_of(x)?;
         Some(Named {
             root,
             part,
@@ -1652,11 +1650,11 @@ impl Engine<'_> {
         if !matches!(mode, Mode::In | Mode::Inout | Mode::Linkage) {
             return x;
         }
-        let Expr::Apply { args, .. } = self.src.expr(x).clone() else {
+        let Expr::Apply { args, .. } = self.src.expr(x) else {
             return x;
         };
-        let [a] = args.as_slice() else { return x };
-        let (Actual::Expr(operand), None) = (&a.actual, a.formal) else {
+        let is_name = |e| matches!(self.src.expr(e), Expr::Name(_));
+        let Some(operand) = crate::hir::only_operand(args, is_name) else {
             return x;
         };
         let converts = match self.fact(x) {
@@ -1668,9 +1666,9 @@ impl Engine<'_> {
         if !converts {
             return x;
         }
-        match self.denotes(*operand) {
+        match self.denotes(operand) {
             Denotes::Object(o) if matches!(o.class, ObjClass::Signal | ObjClass::Variable) => {
-                *operand
+                operand
             }
             _ => x,
         }

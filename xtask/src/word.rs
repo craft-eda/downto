@@ -7,7 +7,7 @@
 use crate::util::root;
 use downto::SourceId;
 use downto::api::{ArchDefault, ElabRequest, Session, WordLimits};
-use downto::word::{Outcome, Reason, Refused, Source};
+use downto::word::{Assignment, Outcome, Reason, Refused, Source};
 use downto_testdata::corpus::{Design, load};
 use downto_testdata::pool;
 use std::collections::BTreeMap;
@@ -16,8 +16,10 @@ use std::fmt::Write as _;
 const HEADER: &str = "\
 # cargo xtask word: the processes of each corpus top by what the word stage makes of them (WS-12).
 # DESIGN N lowered L [REASON COUNT]... [signals REASON COUNT...], where the last part counts signals
+# and with further parts: anonymous items A [REASON COUNT]..., the anonymous signals of actuals, and
+# instances REASON COUNT..., the instances and blocks refused (WS-11)
 # total tops T complete C lowered L [REASON COUNT]..., where a complete top has no refusal
-# total signals S several M [REASON COUNT]..., where M have more than one source
+# total signals S several M [REASON COUNT]..., where M have more than one source; the same for the other parts
 ";
 
 /// The processes lowered and those refused by reason, in the order of the
@@ -30,6 +32,11 @@ struct Counts {
     signals: usize,
     several: usize,
     unresolved: BTreeMap<Reason, usize>,
+    /// The anonymous signals with items, and those without; then the instances
+    /// and blocks that are refused.
+    anonymous: usize,
+    unassigned: BTreeMap<Reason, usize>,
+    unconnected: BTreeMap<Reason, usize>,
 }
 
 fn reasons(counts: &BTreeMap<Reason, usize>) -> String {
@@ -42,12 +49,30 @@ impl Counts {
         format!("lowered {}{}", self.lowered, reasons(&self.refused))
     }
 
-    /// What a row says of the signals.
-    fn signals(&self) -> String {
-        match self.unresolved.is_empty() {
-            true => String::new(),
-            false => format!(" signals{}", reasons(&self.unresolved)),
+    /// What a row says of the signals and the instances.
+    fn others(&self) -> String {
+        let mut out = String::new();
+        if !self.unresolved.is_empty() {
+            out += &format!(" signals{}", reasons(&self.unresolved));
         }
+        if self.anonymous > 0 || !self.unassigned.is_empty() {
+            let n = self.anonymous;
+            out += &format!(" anonymous items {n}{}", reasons(&self.unassigned));
+        }
+        if !self.unconnected.is_empty() {
+            out += &format!(" instances{}", reasons(&self.unconnected));
+        }
+        out
+    }
+
+    fn is_complete(&self) -> bool {
+        let all = [
+            &self.refused,
+            &self.unresolved,
+            &self.unassigned,
+            &self.unconnected,
+        ];
+        all.iter().all(|m| m.is_empty())
     }
 }
 
@@ -76,10 +101,18 @@ fn count(design: &Design) -> Result<Vec<Counts>, String> {
                 })
                 .count();
             for r in &u.refusals {
-                if let Refused::Signal(_) = r.of {
-                    *counts.unresolved.entry(r.reason).or_default() += 1;
-                }
+                let of = match r.of {
+                    Refused::Process(_) => continue,
+                    Refused::Signal(_) => &mut counts.unresolved,
+                    Refused::Anonymous(_) => &mut counts.unassigned,
+                    Refused::Instance(_) | Refused::Block(_) => &mut counts.unconnected,
+                };
+                *of.entry(r.reason).or_default() += 1;
             }
+            let has_items = |o: &Assignment| matches!(o, Assignment::Items(_));
+            counts.anonymous += (u.anonymous.iter())
+                .filter(|a| has_items(&a.outcome))
+                .count();
             for p in &u.processes {
                 match &p.outcome {
                     Outcome::Items(_) => counts.lowered += 1,
@@ -124,26 +157,35 @@ pub fn main(args: &[String]) -> i32 {
             }
         };
         for (n, c) in list.iter().enumerate() {
-            let _ = writeln!(text, "{} {} {}{}", d.name, n + 1, c.row(), c.signals());
+            let _ = writeln!(text, "{} {} {}{}", d.name, n + 1, c.row(), c.others());
             tops += 1;
-            complete += usize::from(c.refused.is_empty() && c.unresolved.is_empty());
+            complete += usize::from(c.is_complete());
             total.lowered += c.lowered;
-            for (reason, n) in &c.refused {
-                *total.refused.entry(*reason).or_default() += n;
-            }
             total.signals += c.signals;
             total.several += c.several;
-            for (reason, n) in &c.unresolved {
-                *total.unresolved.entry(*reason).or_default() += n;
+            total.anonymous += c.anonymous;
+            for (to, from) in [
+                (&mut total.refused, &c.refused),
+                (&mut total.unresolved, &c.unresolved),
+                (&mut total.unassigned, &c.unassigned),
+                (&mut total.unconnected, &c.unconnected),
+            ] {
+                for (reason, n) in from {
+                    *to.entry(*reason).or_default() += n;
+                }
             }
         }
     }
     let last = format!(
-        "total tops {tops} complete {complete} {}\ntotal signals {} several {}{}\n",
+        "total tops {tops} complete {complete} {}\ntotal signals {} several {}{}\ntotal anonymous items {}{}\n\
+         total instances{}\n",
         total.row(),
         total.signals,
         total.several,
-        reasons(&total.unresolved)
+        reasons(&total.unresolved),
+        total.anonymous,
+        reasons(&total.unassigned),
+        reasons(&total.unconnected)
     );
     text += &last;
     print!("{last}");

@@ -600,6 +600,13 @@ impl<'a> Build<'a> {
         self.classes.entry(arena).or_insert_with(new).expr(x)
     }
 
+    /// The static class of the discrete range `x`.
+    pub(super) fn range_class(&mut self, arena: Arena, x: Hir) -> StaticClass {
+        let (db, project) = (self.db, self.project);
+        let new = || Classes::new(db, project, arena);
+        self.classes.entry(arena).or_insert_with(new).range(x)
+    }
+
     /// The conditions of `arena` that are not of type BOOLEAN.
     fn conditions(&mut self, arena: Arena) -> Rc<FastMap<Hir, Overload>> {
         let (db, project) = (self.db, self.project);

@@ -3,9 +3,9 @@ use super::expr::{Piece, dynamic, text};
 use super::{Text, scalar, static_range, top};
 use crate::design::{self, Bounds, Elements, ExprId, Known, SpanId, TypeId, TypeKind, Value};
 use crate::word::{
-    Alternative, Arm, Delay, Driven, EdgeDirection, ExprKind, FORMAT, Initial, Item, ItemKind,
-    Mechanism, Merge, Off, Outcome, Refusal, Refused, Rule, Signal, Source, Start, Step, Target,
-    VERSION, WordReport, WordUnit, shown,
+    Alternative, Arm, Assignment, Associated, Delay, Driven, EdgeDirection, ExprKind, FORMAT,
+    Initial, Item, ItemKind, Mechanism, Merge, Off, Outcome, Refusal, Refused, Rule, Signal,
+    Source, Start, Step, Target, VERSION, WordReport, WordUnit, shown,
 };
 use std::fmt::Write as _;
 
@@ -32,6 +32,9 @@ const ELEMENTS: usize = 64;
 ///   process in block 0 at t.vhd:190..191: refused (delay) at t.vhd:195..196:
 ///   the waveform has 2 elements
 ///     without item: x
+///   signal <u1.a> in block 0 for instance 0 connection 0 at t.vhd:170..175: anonymous
+///     assign <u1.a> : type 1, start run, from t.vhd:170..175
+///       data: expr 2
 ///   sources of x: process 1; unresolved
 ///   sources of y: item 0, block 1 connection 0; by work.p.wired[work.p.bits return std.standard.bit]
 ///     0: '0', '0' to 0, '1' to 1
@@ -57,6 +60,19 @@ pub fn word(report: &WordReport) -> String {
         for (i, t) in w.types.iter().enumerate() {
             let _ = writeln!(out, "  type {}: {}", u.unit.types.len() + i, text.ty(t));
         }
+        // The words name the anonymous signals as they do the other objects.
+        let with_anonymous = (!w.anonymous.is_empty()).then(|| {
+            let mut u = u.clone();
+            let objects = w.anonymous.iter().map(|a| a.object.clone());
+            std::sync::Arc::make_mut(&mut u.unit)
+                .objects
+                .extend(objects);
+            u
+        });
+        let text = Text {
+            unit: with_anonymous.as_ref().unwrap_or(u),
+            ..text
+        };
         let shared = shared(w);
         Words {
             text,
@@ -75,6 +91,11 @@ fn shared(w: &WordUnit) -> Vec<bool> {
     let mut below = Vec::new();
     w.exprs.iter().for_each(|e| e.kind.operands(&mut below));
     w.items.iter().for_each(|i| i.operands(&mut below));
+    for a in &w.anonymous {
+        if let Assignment::Items(items) = &a.outcome {
+            items.iter().for_each(|i| i.operands(&mut below));
+        }
+    }
     for e in below {
         users[e.index()] = users[e.index()].saturating_add(1);
     }
@@ -137,7 +158,8 @@ impl Words<'_> {
                     let list: Vec<String> = items.iter().map(|i| i.0.to_string()).collect();
                     let _ = writeln!(out, "items {}", list.join(", "));
                     for i in items {
-                        self.item(i.0, &self.words.items[i.index()], out);
+                        let number = format!("item {}: ", i.0);
+                        self.item(&number, &self.words.items[i.index()], out);
                     }
                 }
                 Outcome::Refused(r) => self.refusal(&self.words.refusals[r.index()], out),
@@ -146,14 +168,42 @@ impl Words<'_> {
                 let _ = writeln!(out, "    left out: assertion at {}", self.place(*a));
             }
         }
+        for a in &self.words.anonymous {
+            let of = match a.of {
+                Associated::Block { region, connection } => {
+                    format!("block {} connection {connection}", region.0)
+                }
+                Associated::Instance {
+                    instance,
+                    connection,
+                } => format!("instance {} connection {connection}", instance.0),
+            };
+            let _ = write!(
+                out,
+                "  signal {} in block {} for {of} at {}: ",
+                a.object.name,
+                a.object.region.0,
+                self.place(a.object.span)
+            );
+            match &a.outcome {
+                Assignment::Items(items) => {
+                    out.push_str("anonymous\n");
+                    items.iter().for_each(|i| self.item("", i, out));
+                }
+                Assignment::Refused(r) => self.refusal(&self.words.refusals[r.index()], out),
+            }
+        }
         for s in &self.words.signals {
             self.signal(s, out);
         }
         for r in &self.words.refusals {
-            if let Refused::Signal(s) = r.of {
-                let _ = write!(out, "  signal {}: ", shown(u, s, &[]));
-                self.refusal(r, out);
-            }
+            let _ = match r.of {
+                Refused::Process(_) | Refused::Anonymous(_) => continue,
+                Refused::Signal(s) => write!(out, "  signal {}: ", shown(u, s, &[])),
+                Refused::Instance(i) => write!(out, "  instance {}: ", i.0),
+                Refused::Block(r) => write!(out, "  block {}: ", r.0),
+            };
+            self.refusal(r, out);
         }
         for p in &self.words.pending {
             let _ = writeln!(out, "  not yet emitted: {} ({})", p.word(), p.requirement());
@@ -278,7 +328,7 @@ impl Words<'_> {
         }
     }
 
-    fn item(&self, number: u32, i: &Item, out: &mut String) {
+    fn item(&self, number: &str, i: &Item, out: &mut String) {
         let word = match &i.kind {
             ItemKind::Assign { .. } => "assign",
             ItemKind::Register { .. } => "register",
@@ -294,7 +344,7 @@ impl Words<'_> {
         };
         let _ = write!(
             out,
-            "    item {number}: {word} {} : type {}, start {start}",
+            "    {number}{word} {} : type {}, start {start}",
             self.target(&i.target),
             i.ty.0
         );
