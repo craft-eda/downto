@@ -812,7 +812,7 @@ fn is_same(a: Owner, b: Owner) -> bool {
 }
 
 /// The number of scalar elements of each subtype, if it is static.
-fn sizes(types: &[crate::design::Type]) -> Vec<Option<i128>> {
+pub(super) fn sizes(types: &[crate::design::Type]) -> Vec<Option<i128>> {
     let mut out: Vec<Option<i128>> = Vec::with_capacity(types.len());
     for t in types {
         let of = |t: TypeId| out.get(t.index()).copied().flatten();

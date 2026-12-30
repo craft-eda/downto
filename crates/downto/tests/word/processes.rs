@@ -952,7 +952,7 @@ fn processes_leave_what_their_statements_do() {
         let mut rng = Rng(seed.wrapping_add(n.wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1);
         let mut p = process(&mut rng);
         let missing = rng.below(INPUTS.len());
-        // A process with a 'Z' in some value is refused.
+        // One that stores a 'Z' is refused.
         if rng.below(8) > 0 {
             p.text = p.text.replace('Z', "W");
             p.exprs.iter_mut().for_each(|e| e.0 = e.0.replace('Z', "W"));
@@ -981,9 +981,10 @@ fn processes_leave_what_their_statements_do() {
         };
         let exprs: Vec<_> = (0..p.exprs.len())
             .map(|i| match &w.processes[find(&format!("e{i}"))].outcome {
-                Outcome::Items(list) => match w.items[list[0].index()].kind {
-                    ItemKind::Assign { data } => Some(data),
-                    _ => unreachable!("it has no condition"),
+                Outcome::Items(list) => match (list.as_slice(), &w.items[list[0].index()].kind) {
+                    ([_], ItemKind::Assign { data }) => Some(*data),
+                    // It is 'Z' in part.
+                    _ => None,
                 },
                 Outcome::Refused(_) => None,
             })
@@ -1143,7 +1144,9 @@ fn processes_leave_what_their_statements_do() {
                         };
                         let value = |e| of.expr(e).unwrap_or_else(|| panic!("an error: {}", shown()));
                         let v = match &item.kind {
-                            ItemKind::Assign { data } => value(*data),
+                            ItemKind::Assign { .. } | ItemKind::Tristate { .. } => {
+                                of.given(item).unwrap_or_else(|| panic!("an error: {}", shown()))
+                            }
                             ItemKind::Latch { enable, data, .. } => {
                                 if value(*enable).int() == 1 {
                                     *stored = Some(value(*data));
