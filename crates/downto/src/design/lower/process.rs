@@ -317,15 +317,18 @@ impl Build<'_> {
     ) -> R<Vec<ExprId>> {
         let mut seen = FastSet::default();
         let mut out = Vec::with_capacity(names.len() + 1);
-        for Lsp { arena, expr, local } in names {
+        for l in names {
             let before = self.mark();
-            let at = self.at_expr(*arena, *expr, span);
+            let at = self.at_expr(l.arena, l.expr, span);
             // In a callee what it declares is there.
-            let entered = match *local && !self.is_inside() {
-                true => Some(self.replay()?.enter_body(*arena)),
+            let entered = match (l.local || l.site.is_some()) && !self.is_inside() {
+                true => {
+                    let site = l.site.as_ref().and_then(|i| self.subst(&i.container));
+                    self.replay()?.enter_body(l, site)
+                }
                 false => None,
             };
-            let e = self.tree(*arena, *expr, None, "a name of the sensitivity list", at)?;
+            let e = self.tree(l.arena, l.expr, None, "a name of the sensitivity list", at)?;
             if let Some(outer) = entered {
                 self.replay()?.leave_body(outer);
             }

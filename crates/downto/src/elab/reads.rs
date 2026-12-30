@@ -7,13 +7,20 @@
 //! What a body calls is [`crate::validate::body_calls`]. One query per
 //! subprogram body keeps what the body adds itself; the set of a process
 //! follows the calls from there, each body once.
+//!
+//! The instances of a generic package share its bodies. What differs between
+//! them, a signal of the package or an index with a generic, is known where
+//! the call tells the instance ([`site`]), and so is the actual of a formal
+//! generic subprogram (4.9, 6.5.6.2).
 use super::process::{Analyser, Lsp, in_order};
 use crate::base::{FastMap, FastSet};
 use crate::db::{Db, Project, SourceFile};
-use crate::hir::{BodyId, BodyKey};
+use crate::hir::{BodyId, BodyKey, DeclKind, SubprogramForm};
 use crate::index::FileAstId;
-use crate::resolve::{Arena, DeclKey};
-use crate::validate::{Call, is_generic};
+use crate::resolve::{Arena, Container, DeclKey, Instance};
+use crate::ty::{Overload, Uninstantiated};
+use crate::validate::{BodyCalls, Callee, in_generic_subprogram, is_generic};
+use std::sync::Arc;
 
 /// A name in a sensitivity set, and the signal it names as a whole, if it is
 /// the name of one: one entry of the set does for all such names.
@@ -22,13 +29,27 @@ pub(super) type Read = (Lsp, Option<DeclKey>);
 /// What a process or the body of a subprogram reads and calls itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Reads {
-    /// The signals its statements add to the set, in the order of the text.
-    pub names: Vec<Read>,
-    /// The bodies it calls that can read a signal, in the order of the calls.
-    pub calls: Vec<BodyId>,
+    /// The signals its statements add to the set, in the order of the text,
+    /// each with whether it is the same in all instances.
+    pub names: Vec<(Read, bool)>,
+    /// What it calls that can read a signal, in the order of the calls.
+    pub calls: Vec<Called>,
     /// The first place where what it adds is not known.
     pub unknown: Option<Lsp>,
 }
+
+/// What a body calls.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Called {
+    /// A body, by the name of a subprogram that it is of; without one where
+    /// the call is in a package instance that the body declares.
+    Body(BodyId, Option<DeclKey>),
+    /// The actual of a formal generic subprogram, at a place.
+    Formal(DeclKey, Lsp),
+}
+
+/// A body in the package instance it is of, where that is known.
+type Node = (BodyId, Option<Arc<Instance>>);
 
 /// What a call adds, through any number of calls.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -43,25 +64,26 @@ pub struct Reached {
 /// be most of those of the next.
 const KEPT: usize = 8;
 
-/// The signals that the subprograms add that `calls` are the bodies of, and
-/// those they call, depth first in the order of the calls, and the first
-/// place where these are not known.
+/// The signals that the subprograms add that a process calls, and those they
+/// call, depth first in the order of the calls, and the first place where
+/// these are not known.
 pub(super) fn called(
     db: &dyn Db,
     project: Project,
-    calls: &[Call],
+    calls: &BodyCalls,
+    arena: Arena,
     names: &mut Vec<Read>,
 ) -> Option<Lsp> {
-    let calls = &bodies(calls);
+    let mut unknown = None;
+    let calls = nodes(db, project, &listed(calls, arena), None, &mut unknown);
     if calls.len() > KEPT {
         let all = follow(db, project, calls);
         names.extend(all.names);
-        return all.unknown;
+        return unknown.or(all.unknown);
     }
-    let mut unknown = None;
-    for b in calls {
-        if let (file, ast, Some(key)) = crate::infer::split(Arena::Body(*b)) {
-            let one = reached_query(db, project, file, ast, key);
+    for (b, site) in calls {
+        if let (file, ast, Some(key)) = crate::infer::split(Arena::Body(b)) {
+            let one = reached_query(db, project, file, ast, key, site);
             names.extend(one.names.iter().cloned());
             unknown = unknown.or_else(|| one.unknown.clone());
         }
@@ -69,7 +91,7 @@ pub(super) fn called(
     unknown
 }
 
-/// What a call of the subprogram body `key` adds.
+/// What a call of the subprogram body `key` adds, in the instance `site`.
 #[salsa::tracked(returns(ref))]
 pub fn reached_query(
     db: &dyn Db,
@@ -77,33 +99,147 @@ pub fn reached_query(
     file: SourceFile,
     unit_ast: FileAstId,
     key: BodyKey,
+    site: Option<Arc<Instance>>,
 ) -> Reached {
     match crate::infer::join(file, unit_ast, Some(key)) {
-        Arena::Body(id) => follow(db, project, &[id]),
+        Arena::Body(id) => follow(db, project, vec![(id, site)]),
         Arena::Unit(_) => Reached::default(),
     }
 }
 
-/// What the calls of the bodies `calls` add, each body once.
-fn follow(db: &dyn Db, project: Project, calls: &[BodyId]) -> Reached {
+/// What the calls of the bodies `calls` add, each body once in each instance.
+fn follow(db: &dyn Db, project: Project, calls: Vec<Node>) -> Reached {
     let mut out = Reached::default();
-    let mut seen: FastSet<BodyId> = FastSet::default();
-    let mut todo: Vec<BodyId> = calls.iter().rev().copied().collect();
-    while let Some(b) = todo.pop() {
-        if !seen.insert(b) {
+    let mut seen: FastSet<Node> = FastSet::default();
+    let mut todo = calls;
+    todo.reverse();
+    while let Some(node) = todo.pop() {
+        if seen.contains(&node) {
             continue;
         }
-        let (file, ast, Some(key)) = crate::infer::split(Arena::Body(b)) else {
+        let (b, site) = &node;
+        let (file, ast, Some(key)) = crate::infer::split(Arena::Body(*b)) else {
             continue;
         };
         let reads = reads_query(db, project, file, ast, key);
         db.note_steps("sensitivity of calls", 1 + reads.calls.len());
-        out.names.extend(reads.names.iter().cloned());
+        for ((name, object), same) in &reads.names {
+            match (same, site) {
+                (true, _) => out.names.push((name.clone(), object.clone())),
+                (false, Some(i)) => {
+                    let name = Lsp {
+                        site: Some(i.clone()),
+                        ..name.clone()
+                    };
+                    // A whole name that differs is of a signal of the package.
+                    let object = object.as_ref().map(|k| DeclKey {
+                        instance: Some(i.clone()),
+                        ..k.clone()
+                    });
+                    out.names.push((name, object));
+                }
+                (false, None) => {
+                    out.unknown.get_or_insert_with(|| name.clone());
+                }
+            }
+        }
         out.unknown = out.unknown.or_else(|| reads.unknown.clone());
-        todo.extend(reads.calls.iter().rev().filter(|c| !seen.contains(c)));
+        let next = nodes(db, project, &reads.calls, site.as_ref(), &mut out.unknown);
+        seen.insert(node);
+        todo.extend(next.into_iter().rev().filter(|c| !seen.contains(c)));
     }
     out.names = once(out.names);
     out
+}
+
+/// The bodies that the calls `calls` of a body in the instance `site` execute,
+/// each where it is first. One that is not known goes to `unknown`.
+fn nodes(
+    db: &dyn Db,
+    project: Project,
+    calls: &[Called],
+    site: Option<&Arc<Instance>>,
+    unknown: &mut Option<Lsp>,
+) -> Vec<Node> {
+    let mut seen: FastSet<Node> = FastSet::default();
+    let mut out = Vec::with_capacity(calls.len());
+    for c in calls {
+        let node = match c {
+            Called::Body(b, k) => {
+                let of = k.as_ref().and_then(|k| self::site(db, project, k, *b, site));
+                (*b, of)
+            }
+            Called::Formal(k, at) => match actual(db, project, k, site) {
+                Callee::None => continue,
+                Callee::Body(b, k) => (b, self::site(db, project, &k, b, None)),
+                Callee::Formal(_) | Callee::Unknown => {
+                    unknown.get_or_insert_with(|| at.clone());
+                    continue;
+                }
+            },
+        };
+        if seen.insert(node.clone()) {
+            out.push(node);
+        }
+    }
+    out
+}
+
+/// The package instance that a call of the subprogram `k` with the body `b` is
+/// of, in a body of the instance `around`: the one it is seen through, or that
+/// around it for another subprogram of the package (LRM 4.9). None where the
+/// body is of no instance, and where what it reads is not followed: through an
+/// alias, in a generic subprogram, and for a package or an instance that a
+/// generic package or a subprogram declares.
+fn site(
+    db: &dyn Db,
+    project: Project,
+    k: &DeclKey,
+    b: BodyId,
+    around: Option<&Arc<Instance>>,
+) -> Option<Arc<Instance>> {
+    let instance = k.instance.as_ref().or(around)?;
+    let own = |k: &DeclKey| crate::eval::by_uninstantiated(db, project, k, &|_| false);
+    let declared = |c: &Container| match c {
+        Container::Unit(_) => true,
+        Container::Decl(k) => {
+            k.instance.is_none() && matches!(k.arena, Arena::Unit(_)) && !own(k)
+        }
+    };
+    let subprogram = matches!(
+        crate::ty::decl_kind(db, &k.uninstantiated()),
+        Some(DeclKind::Subprogram {
+            form: SubprogramForm::Declaration | SubprogramForm::Body,
+            ..
+        })
+    );
+    if !subprogram || !own(&k.uninstantiated()) || in_generic_subprogram(db, b) {
+        return None;
+    }
+    let types = crate::ty::instance_types(db, project, instance.container.clone());
+    let of = match &types.of {
+        Some(Uninstantiated::Package(p)) => declared(p),
+        _ => false,
+    };
+    (of && declared(&instance.container)).then(|| instance.clone())
+}
+
+/// What a call of the formal generic subprogram `k` executes in the package
+/// instance `site`.
+fn actual(db: &dyn Db, project: Project, k: &DeclKey, site: Option<&Arc<Instance>>) -> Callee {
+    let Some(site) = site.filter(|_| k.instance.is_none()) else {
+        return Callee::Unknown;
+    };
+    let formal = Overload::Decl(DeclKey {
+        instance: Some(site.clone()),
+        ..k.clone()
+    });
+    let none = FastMap::default();
+    match super::denoted(db, project, &formal, None, &none, &|_, _| {}) {
+        Some(super::SubActual::Declared(k)) => crate::validate::callee(db, project, &k),
+        Some(super::SubActual::Predefined { .. }) => Callee::None,
+        None => Callee::Unknown,
+    }
 }
 
 /// Each name once, where it is first.
@@ -117,11 +253,20 @@ pub(super) fn once(names: Vec<Read>) -> Vec<Read> {
     names
 }
 
-/// The bodies that `calls` execute, each where it is first.
-fn bodies(calls: &[Call]) -> Vec<BodyId> {
-    let mut seen: FastSet<BodyId> = FastSet::default();
-    let bodies = calls.iter().map(|c| c.body);
-    bodies.filter(|b| seen.insert(*b)).collect()
+/// What the body `arena` calls, in the order of the calls.
+fn listed(calls: &BodyCalls, arena: Arena) -> Vec<Called> {
+    let mut formals = calls.formals.iter().peekable();
+    let mut out = Vec::with_capacity(calls.calls.len() + calls.formals.len());
+    for i in 0..=calls.calls.len() {
+        while let Some((_, k, at)) = formals.next_if(|f| f.0 == i) {
+            out.push(Called::Formal(k.clone(), Lsp::at(arena, *at)));
+        }
+        out.extend(calls.calls.get(i).map(|c| {
+            let key = c.within.is_none().then(|| c.key.clone());
+            Called::Body(c.body, key)
+        }));
+    }
+    out
 }
 
 /// What the subprogram body `key` reads and calls itself.
@@ -148,7 +293,7 @@ pub fn reads_query(
     let calls = crate::validate::body_calls(db, project, id);
     let mut out = Reads {
         names: Vec::new(),
-        calls: bodies(&calls.calls),
+        calls: listed(calls, arena),
         unknown: calls.unknown.map(|(arena, expr)| Lsp::at(arena, expr)),
     };
     out.unknown = out.unknown.or(an.unknown.take());
@@ -157,11 +302,7 @@ pub fn reads_query(
     let mut aliases = Aliases::default();
     for (_, name) in names {
         let (name, same) = aliases.follow(&mut an, name, generic);
-        if same {
-            out.names.push(name);
-        } else {
-            out.unknown.get_or_insert(name.0);
-        }
+        out.names.push((name, same));
     }
     out
 }

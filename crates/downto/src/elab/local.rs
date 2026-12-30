@@ -5,24 +5,35 @@
 //! name in the body can go by a constant, a subtype or an alias declared
 //! there, or in a process or subprogram around it. These are evaluated
 //! without the parameters, so what a parameter decides has no value and the
-//! name stays unknown.
+//! name stays unknown. A body of a package instance is evaluated with the
+//! generics and the declarations of that (4.9).
 use super::process::Lsp;
 use crate::base::{FastMap, FastSet};
 use crate::db::{Db, Project};
 use crate::eval::{Contexts, Env, Ev, SignalPlace};
 use crate::hir::{self, BodyId, DeclData};
-use crate::resolve::Arena;
+use crate::resolve::{Arena, Instance};
+use crate::ty::Subst;
 use std::rc::Rc;
+use std::sync::Arc;
+
+/// A body, and for that of a subprogram of a package instance where the names
+/// need it, the instance.
+type Key = (Arena, Option<Arc<Instance>>);
+
+/// What the declarations of the package are in the instance, for the design
+/// stage.
+type Seen<'a> = Option<Rc<Subst<'a>>>;
 
 /// The evaluators of the bodies that the names of one process are in.
 pub(super) struct Bodies<'a> {
     db: &'a dyn Db,
     project: Project,
-    pub evs: FastMap<Arena, Ev<'a>>,
+    pub evs: FastMap<Key, Ev<'a>>,
     /// The subprogram bodies whose declarative part is elaborated.
-    elaborated: FastSet<Arena>,
+    elaborated: FastSet<Key>,
     /// The environments of what these and the process declare.
-    kept: FastMap<Arena, Rc<Env>>,
+    kept: FastMap<Key, Rc<Env>>,
 }
 
 impl<'a> Bodies<'a> {
@@ -37,70 +48,100 @@ impl<'a> Bodies<'a> {
     }
 
     /// The evaluator for the name `l` in the block with the environment `env`.
-    pub fn ev(&mut self, l: &Lsp, env: &Rc<Env>, contexts: &mut Contexts) -> &mut Ev<'a> {
-        if l.local && !self.elaborated.contains(&l.arena) {
-            self.elaborate(l.arena, env, contexts);
+    /// None where evaluation does not follow the instance it is of.
+    pub fn ev(&mut self, l: &Lsp, env: &Rc<Env>, contexts: &mut Contexts) -> Option<&mut Ev<'a>> {
+        let key = (l.arena, l.site.clone());
+        if l.local || l.site.is_some() {
+            self.elaborate(&key, env, None, contexts);
+            return self.evs.get_mut(&key);
         }
         let (db, project) = (self.db, self.project);
         let new = || Ev::elaborating(db, project, l.arena, env.clone(), contexts);
-        self.evs.entry(l.arena).or_insert_with(new)
+        Some(self.evs.entry(key).or_insert_with(new))
     }
 
-    pub fn is_kept(&self, arena: Arena) -> bool {
-        self.kept.contains_key(&arena)
+    pub fn is_kept(&self, process: Arena) -> bool {
+        self.kept.contains_key(&(process, None))
     }
 
     /// Take `env` for what the process `arena` declares.
-    pub fn keep(&mut self, arena: Arena, env: Rc<Env>) {
-        self.kept.insert(arena, env);
+    pub fn keep(&mut self, process: Arena, env: Rc<Env>) {
+        self.kept.insert((process, None), env);
     }
 
-    /// The environment of the subprogram body `arena` in a process of the
-    /// block with the environment `env`, once elaborated.
-    pub fn enter(&mut self, arena: Arena, env: &Rc<Env>, contexts: &mut Contexts) -> Rc<Env> {
-        if !self.elaborated.contains(&arena) {
-            self.elaborate(arena, env, contexts);
-        }
-        let ev = self.evs.get(&arena);
-        ev.and_then(Ev::env_rc).unwrap_or_else(|| env.clone())
+    /// The environment of the body that the name `l` is in, in a process of
+    /// the block with the environment `env`, once elaborated.
+    pub fn enter(
+        &mut self,
+        l: &Lsp,
+        env: &Rc<Env>,
+        seen: Seen<'a>,
+        contexts: &mut Contexts,
+    ) -> Option<Rc<Env>> {
+        let key = (l.arena, l.site.clone());
+        self.elaborate(&key, env, seen, contexts);
+        self.evs.get(&key)?.env_rc()
     }
 
-    /// Elaborate the declarative part of the subprogram body `arena`, after
+    /// Elaborate the declarative part of the subprogram body `of`, after
     /// those of the subprograms around it.
-    fn elaborate(&mut self, arena: Arena, env: &Rc<Env>, contexts: &mut Contexts) {
+    fn elaborate(&mut self, of: &Key, env: &Rc<Env>, seen: Seen<'a>, contexts: &mut Contexts) {
+        if self.elaborated.contains(of) {
+            return;
+        }
         let mut todo = Vec::new();
         let mut env = env.clone();
-        let mut at = arena;
+        let mut at = of.0;
         while let Some(a) = body_around(self.db, at) {
-            if let Some(e) = self.kept.get(&a) {
+            let key = (a, of.1.clone());
+            if let Some(e) = self.kept.get(&key) {
                 env = e.clone();
                 break;
             }
-            todo.push(a);
+            todo.push(key);
             at = a;
         }
         while let Some(a) = todo.pop() {
-            self.open(a, &env, contexts);
+            self.open(&a, &env, seen.clone(), contexts);
             if let Some(ev) = self.evs.get_mut(&a) {
                 env = kept(ev);
                 self.kept.insert(a, env.clone());
             }
         }
-        self.open(arena, &env, contexts);
+        self.open(of, &env, seen, contexts);
     }
 
-    fn open(&mut self, arena: Arena, env: &Rc<Env>, contexts: &mut Contexts) {
+    fn open(&mut self, of: &Key, env: &Rc<Env>, seen: Seen<'a>, contexts: &mut Contexts) {
         // The process is elaborated already.
-        if matches!(arena, Arena::Body(BodyId::Subprogram(..))) && self.elaborated.insert(arena) {
-            let ev = body(self.db, self.project, arena, env.clone(), contexts);
-            self.evs.insert(arena, ev);
+        if !matches!(of.0, Arena::Body(BodyId::Subprogram(..)))
+            || !self.elaborated.insert(of.clone())
+        {
+            return;
+        }
+        self.evs.remove(of);
+        let (db, project) = (self.db, self.project);
+        let env = Rc::new(Env::inside(env.clone()));
+        let ev = match &of.1 {
+            None => Some(Ev::elaborating(db, project, of.0, env, contexts)),
+            Some(i) => Ev::in_instance(db, project, &i.container, of.0, &[], env, contexts),
+        };
+        if let Some(mut ev) = ev {
+            ev.seen = seen;
+            ev.views = true;
+            ev.forget_all();
+            super::block::process_part(db, project, of.0, &mut ev);
+            self.evs.insert(of.clone(), ev);
         }
     }
 
     /// The part `p` of a signal, where it is one of an alias that a
     /// subprogram declares, as the part of what the alias denotes (LRM 6.6.2).
     /// None where that is not known, or has no scalar.
-    pub fn denoted(&mut self, mut p: SignalPlace) -> Option<SignalPlace> {
+    pub fn denoted(
+        &mut self,
+        mut p: SignalPlace,
+        site: Option<&Arc<Instance>>,
+    ) -> Option<SignalPlace> {
         while let Arena::Body(b @ BodyId::Subprogram(..)) = p.key.arena {
             self.db.note_steps("signal root", 1);
             let (file, ast, key) = crate::infer::split(p.key.arena);
@@ -109,7 +150,8 @@ impl<'a> Bodies<'a> {
             let DeclData::Alias { target, .. } = body.decl_data.get(d.0 as usize)? else {
                 return None;
             };
-            let of = self.evs.get_mut(&p.key.arena)?.signal_place(*target)?;
+            let of = self.evs.get_mut(&(p.key.arena, site.cloned()))?;
+            let of = of.signal_place(*target)?;
             if of.hi - of.lo != p.whole.scalars()? || p.lo >= p.hi {
                 return None;
             }
@@ -133,22 +175,6 @@ pub(super) fn body_around(db: &dyn Db, arena: Arena) -> Option<Arena> {
         Arena::Body(BodyId::Process(..) | BodyId::Subprogram(..))
     );
     around.then_some(parent)
-}
-
-/// An evaluator of the subprogram body `arena`, whose declarative part is
-/// elaborated in the environment `env`.
-pub(super) fn body<'a>(
-    db: &'a dyn Db,
-    project: Project,
-    arena: Arena,
-    env: Rc<Env>,
-    contexts: &mut Contexts,
-) -> Ev<'a> {
-    let mut ev = Ev::elaborating(db, project, arena, Rc::new(Env::inside(env)), contexts);
-    ev.views = true;
-    ev.forget_all();
-    super::block::process_part(db, project, arena, &mut ev);
-    ev
 }
 
 /// The environment `ev` has with the values of the declarations of its arena,

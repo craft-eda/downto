@@ -563,9 +563,10 @@ pub(crate) struct Replay<'a> {
     /// environment.
     instance: Option<(Container, Arena, Rc<Env>, Ev<'a>)>,
     /// The subprograms the process entered is a parent of, as
-    /// [`Replay::enter_body`] elaborates them, and whether one is entered.
+    /// [`Replay::enter_body`] elaborates them, and the package instance of the
+    /// one entered, if one is.
     bodies: Bodies<'a>,
-    within: bool,
+    within: Option<Option<Arc<Instance>>>,
 }
 
 /// What [`Replay::leave`] needs to leave a block.
@@ -614,7 +615,7 @@ impl<'a> Replay<'a> {
             component: None,
             instance: None,
             bodies: Bodies::new(db, project),
-            within: false,
+            within: None,
         }
     }
 
@@ -708,12 +709,17 @@ impl<'a> Replay<'a> {
         })
     }
 
-    /// Enter the subprogram with the body `arena` from the process entered,
-    /// for the names in it that hold in every call: what it and the bodies
-    /// around it declare is evaluated without their parameters.
-    /// [`Replay::leave_body`] takes what this gives.
-    pub(crate) fn enter_body(&mut self, arena: Arena) -> Outer {
-        let mut at = arena;
+    /// Enter the subprogram body that the name `l` is in from the process
+    /// entered, for the names in it that hold in every call: what it and the
+    /// bodies around it declare is evaluated without their parameters. `seen`
+    /// is for the package instance it is of. [`Replay::leave_body`] takes what
+    /// this gives, which is none where evaluation does not follow the instance.
+    pub(crate) fn enter_body(
+        &mut self,
+        l: &super::process::Lsp,
+        seen: Option<Rc<ty::Subst<'a>>>,
+    ) -> Option<Outer> {
+        let mut at = l.arena;
         while let Some(a) = super::local::body_around(self.db, at) {
             at = a;
         }
@@ -723,17 +729,17 @@ impl<'a> Replay<'a> {
             let env = super::local::kept(ev);
             self.bodies.keep(at, env);
         }
-        let env = self.bodies.enter(arena, &self.env, &mut self.cxs);
-        self.within = true;
+        let env = (self.bodies).enter(l, &self.env, seen, &mut self.cxs)?;
+        self.within = Some(l.site.clone());
         let env = std::mem::replace(&mut self.env, env);
-        Outer {
+        Some(Outer {
             env,
             rel: self.rel.len(),
-        }
+        })
     }
 
     pub(crate) fn leave_body(&mut self, outer: Outer) {
-        self.within = false;
+        self.within = None;
         self.leave(outer);
     }
 
@@ -778,8 +784,8 @@ impl<'a> Replay<'a> {
 
     fn ev_in(&mut self, arena: Arena, env: Rc<Env>) -> &mut Ev<'a> {
         let (db, project) = (self.db, self.project);
-        if self.within
-            && let Some(ev) = self.bodies.evs.get_mut(&arena)
+        if let Some(site) = &self.within
+            && let Some(ev) = self.bodies.evs.get_mut(&(arena, site.clone()))
         {
             ev.global = false;
             return ev;

@@ -1019,7 +1019,7 @@ fn process<'a>(
                 .into_iter()
                 .map(|i| ElabIssue::of(arena, i)),
         );
-        bodies.evs.insert(arena, ev);
+        bodies.evs.insert((arena, None), ev);
     }
     // The part a name denotes, and when it has no scalar the name with
     // its steps evaluated, if `written`.
@@ -1029,7 +1029,10 @@ fn process<'a>(
             let ev = if l.arena == carena {
                 cev
             } else {
-                bodies.ev(l, &cx.env, cx.cxs)
+                match bodies.ev(l, &cx.env, cx.cxs) {
+                    Some(ev) => ev,
+                    None => return (None, None, String::new()),
+                }
             };
             // The implicit signals of the signal the name goes on with. No
             // target of a driver has any.
@@ -1046,7 +1049,7 @@ fn process<'a>(
             let suffix = implicit_parts(ev, cx.show, p.as_ref(), &implicit);
             match p {
                 Some(p) if matches!(p.key.arena, Arena::Body(hir::BodyId::Subprogram(..))) => {
-                    (bodies.denoted(p), None, suffix)
+                    (bodies.denoted(p, l.site.as_ref()), None, suffix)
                 }
                 p => (p, name, suffix),
             }
@@ -1177,7 +1180,7 @@ fn process<'a>(
         (all, v)
     });
     cx.ext.drain(cev, cx.rel, super::external::Role::Bind);
-    for (arena, mut ev) in bodies.evs {
+    for ((arena, _), mut ev) in bodies.evs {
         if arena != carena {
             cx.ext.drain(&mut ev, cx.rel, super::external::Role::Bind);
             issues.extend(

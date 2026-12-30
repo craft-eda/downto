@@ -27,7 +27,7 @@ use crate::hir::{
 use crate::index::{FileAstId, UnitSource};
 use crate::infer::{Classes, Denotes, Fact, ObjClass, Origin, StaticClass, Via, decl_denotes};
 use crate::ir::FastMap;
-use crate::resolve::{Arena, DeclKey, Def, Defer, Res};
+use crate::resolve::{Arena, DeclKey, Def, Defer, Instance, Res};
 use std::sync::Arc;
 
 /// The longest static prefix of a name in an arena, which can be, or be a
@@ -39,6 +39,9 @@ pub struct Lsp {
     /// Whether it is in a subprogram body and names a declaration of that or
     /// of a body around it, which only their elaboration gives a value.
     pub local: bool,
+    /// The package instance the subprogram is of, where the name differs
+    /// between the instances of its package.
+    pub site: Option<Arc<Instance>>,
 }
 
 /// The sensitivity of a process.
@@ -75,6 +78,7 @@ impl Lsp {
             arena,
             expr,
             local: false,
+            site: None,
         }
     }
 }
@@ -247,7 +251,7 @@ pub fn process_shape_query(
             }));
             // The process is a parent of the subprograms it calls (4.3).
             let calls = crate::validate::body_calls(db, project, id);
-            let unknown = super::reads::called(db, project, &calls.calls, &mut names);
+            let unknown = super::reads::called(db, project, calls, Arena::Body(id), &mut names);
             let open = calls.unknown.map(|(arena, expr)| Lsp::at(arena, expr));
             Sens::All {
                 names: super::reads::once(names).into_iter().map(|n| n.0).collect(),
@@ -579,6 +583,7 @@ impl<'a> Analyser<'a> {
             arena: self.arena,
             expr: best,
             local: self.is_local(best),
+            site: None,
         }
     }
 
