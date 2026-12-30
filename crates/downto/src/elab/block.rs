@@ -348,6 +348,8 @@ pub(super) struct Elab<'a> {
     pub(super) bindings: Vec<(Arena, crate::eval::Loc)>,
     /// The signals and ports of the block and the sources of each.
     pub(super) sigs: super::drivers::Signals,
+    /// The subprogram bodies that the processes of a block are parents of.
+    pub(super) shared: super::local::Shared<'a>,
     /// The path of the block being elaborated relative to the instance.
     pub(super) rel: String,
     /// The sequence number of the next process statement or equivalent
@@ -684,6 +686,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
             let earena = Arena::Body(BodyId::Concurrent(h.entity));
             let shapes = super::process::shapes(db, project, h.entity);
             let env = Rc::new(env.clone());
+            let mut bodies = super::local::Shared::default();
             db.note_steps("elab environment copy", 1);
             let mut ev = Ev::elaborating(db, project, earena, env.clone(), &mut cxs);
             for &s in &ebody.top {
@@ -701,6 +704,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
                     sigs: &mut sigs,
                     rel: "",
                     ext: &mut rec,
+                    bodies: &mut bodies,
                 };
                 processes.push(process(
                     &mut cx,
@@ -790,6 +794,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         cc_bound: FastMap::default(),
         bindings: Vec::new(),
         sigs,
+        shared: super::local::Shared::default(),
         rel: String::new(),
         next_process,
         shapes: super::process::shapes(db, project, arch),
@@ -857,6 +862,7 @@ pub(super) struct ProcCx<'c, 'a> {
     pub(super) rel: &'c str,
     /// The external names met and the objects declared.
     pub(super) ext: &'c mut super::external::Rec,
+    pub(super) bodies: &'c mut super::local::Shared<'a>,
 }
 
 /// The path of a statement relative to the instance, for messages:
@@ -887,7 +893,7 @@ fn process<'a>(
     let project = cx.project;
     cx.db.note_steps("elab process", 1);
     let mark = cx.sigs.mark();
-    let mut evs: FastMap<Arena, Ev<'a>> = FastMap::default();
+    let mut bodies = super::local::Bodies::new(db, project);
     let mut items = Vec::new();
     if let Some(b) = shape.body {
         let arena = Arena::Body(b);
@@ -1019,17 +1025,27 @@ fn process<'a>(
                 .into_iter()
                 .map(|i| ElabIssue::of(arena, i)),
         );
-        evs.insert(arena, ev);
+        bodies.evs.insert((arena, None), ev);
     }
     // The part a name denotes, and when it has no scalar the name with
     // its steps evaluated, if `written`.
     let mut place =
-        |arena: Arena, e: hir::ExprId, written: bool, cev: &mut Ev<'a>, cx: &mut ProcCx<'_, 'a>| {
-            let ev = if arena == carena {
+        |l: &super::process::Lsp, written: bool, cev: &mut Ev<'a>, cx: &mut ProcCx<'_, 'a>| {
+            let e = l.expr;
+            let shared = (l.local || l.site.is_some())
+                && super::local::process_around(db, l.arena).is_none();
+            let bodies = if shared {
+                cx.bodies.of(db, project, &cx.env)
+            } else {
+                &mut bodies
+            };
+            let ev = if l.arena == carena {
                 cev
             } else {
-                evs.entry(arena)
-                    .or_insert_with(|| Ev::elaborating(db, project, arena, cx.env.clone(), cx.cxs))
+                match bodies.ev(l, &cx.env, cx.cxs) {
+                    Some(ev) => ev,
+                    None => return (None, None, String::new()),
+                }
             };
             // The implicit signals of the signal the name goes on with. No
             // target of a driver has any.
@@ -1044,13 +1060,18 @@ fn process<'a>(
                 _ => None,
             };
             let suffix = implicit_parts(ev, cx.show, p.as_ref(), &implicit);
-            (p, name, suffix)
+            match p {
+                Some(p) if matches!(p.key.arena, Arena::Body(hir::BodyId::Subprogram(..))) => {
+                    (bodies.denoted(p, l.site.as_ref()), None, suffix)
+                }
+                p => (p, name, suffix),
+            }
         };
     let mut drives: Vec<super::drivers::Drive> = Vec::new();
     let mut remote: Vec<(std::sync::Arc<str>, u64, u64, Option<Sub>)> = Vec::new();
     for l in &shape.drivers {
         // A null slice drives no scalar (LRM 14.7.2).
-        let Some(p) = place(l.arena, l.expr, false, cev, cx).0 else {
+        let Some(p) = place(l, false, cev, cx).0 else {
             continue;
         };
         if p.lo >= p.hi {
@@ -1122,7 +1143,7 @@ fn process<'a>(
     // The names of the scalars, parts and implicit signals a static signal
     // name denotes.
     let mut render = |l: &super::process::Lsp, cev: &mut Ev<'a>, cx: &mut ProcCx<'_, 'a>| {
-        let (p, name, suffix) = place(l.arena, l.expr, true, cev, cx);
+        let (p, name, suffix) = place(l, true, cev, cx);
         match (p, name) {
             // A name of a part with no scalar is printed as written, with
             // its index values: the sensitivity list names it (LRM 11.3).
@@ -1172,7 +1193,7 @@ fn process<'a>(
         (all, v)
     });
     cx.ext.drain(cev, cx.rel, super::external::Role::Bind);
-    for (arena, mut ev) in evs {
+    for (arena, mut ev) in bodies.others() {
         if arena != carena {
             cx.ext.drain(&mut ev, cx.rel, super::external::Role::Bind);
             issues.extend(
@@ -1982,6 +2003,7 @@ impl<'a> Elab<'a> {
                     sigs: &mut self.sigs,
                     rel: &self.rel,
                     ext: &mut self.ext,
+                    bodies: &mut self.shared,
                 };
                 let p = process(
                     &mut cx,

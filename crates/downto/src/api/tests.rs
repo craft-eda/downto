@@ -8,6 +8,7 @@ use downto_testdata::pool;
 use std::collections::BTreeMap;
 
 mod ahead;
+mod statics;
 
 /// One input of a test over many: a name and its files, as path, library and
 /// text.

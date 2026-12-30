@@ -71,6 +71,9 @@ pub struct BodyCalls {
     /// What it calls that can read a signal, in the order of the calls, each
     /// declaration once.
     pub calls: Vec<Call>,
+    /// The calls of formal generic subprograms that can have an actual that
+    /// reads a signal, each with how many of `calls` are before it.
+    pub formals: Vec<(usize, DeclKey, ExprId)>,
     /// The first call of a subprogram that is not known.
     pub unknown: Option<Place>,
     /// For the body of a subprogram, where it first reads a signal that is
@@ -83,6 +86,7 @@ pub struct BodyCalls {
 pub(crate) fn body_calls(db: &dyn Db, project: Project, id: BodyId) -> &BodyCalls {
     static NONE: BodyCalls = BodyCalls {
         calls: Vec::new(),
+        formals: Vec::new(),
         unknown: None,
         reads: None,
     };
@@ -209,7 +213,7 @@ pub fn package_calls_query(db: &dyn Db, project: Project, package: Container) ->
             trees.sort_unstable();
             db.note_steps("process shape", data.len() + trees.len());
             let found = calls_in(db, project, arena, exprs, trees, data, BodyCalls::default());
-            out.unknown |= found.unknown.is_some();
+            out.unknown |= found.unknown.is_some() || !found.formals.is_empty();
             out.calls.extend(
                 found
                     .calls
@@ -382,11 +386,13 @@ struct Calls<'n> {
 
 /// What a call adds to the set besides its actuals.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Callee {
+pub(crate) enum Callee {
     /// Nothing.
     None,
     /// What this body reads, of the subprogram that is named.
     Body(BodyId, DeclKey),
+    /// What the actual of this formal generic subprogram reads.
+    Formal(DeclKey),
     Unknown,
 }
 
@@ -569,6 +575,7 @@ impl<'n> Calls<'n> {
                         self.out.calls.push(call);
                     }
                 }
+                Callee::Formal(k) => self.out.formals.push((self.out.calls.len(), k, at)),
                 Callee::Unknown => {
                     self.out.unknown.get_or_insert((self.arena, at));
                 }
@@ -662,41 +669,47 @@ impl<'n> Calls<'n> {
         }
     }
 
-    /// The body a call of `k` executes, where it can read a signal.
+    /// See [`callee`].
     fn callee(&self, k: &DeclKey) -> Callee {
-        let (db, project) = (self.db, self.project);
-        let named = k;
-        let k = match called_subprogram(db, project, k) {
-            Some(Overload::Decl(k)) => k,
-            Some(Overload::Implicit(..)) => return Callee::None,
-            None => return Callee::Unknown,
-        };
-        match kind_of(db, &k) {
-            Some(DeclKind::EnumLiteral) => return Callee::None,
-            Some(DeclKind::InterfaceSubprogram {
-                function: true,
-                impure: false,
-                ..
-            }) => return Callee::None,
-            Some(DeclKind::Subprogram {
-                function, purity, ..
-            }) => {
-                if function && purity != Some(Purity::Impure) {
-                    return Callee::None;
-                }
+        callee(self.db, self.project, k)
+    }
+}
+
+/// The body a call of `k` executes, where it can read a signal, or the formal
+/// generic subprogram it is of.
+pub(crate) fn callee(db: &dyn Db, project: Project, k: &DeclKey) -> Callee {
+    let named = k;
+    let k = match called_subprogram(db, project, k) {
+        Some(Overload::Decl(k)) => k,
+        Some(Overload::Implicit(..)) => return Callee::None,
+        None => return Callee::Unknown,
+    };
+    match kind_of(db, &k) {
+        Some(DeclKind::EnumLiteral) => return Callee::None,
+        Some(DeclKind::InterfaceSubprogram {
+            function: true,
+            impure: false,
+            ..
+        }) => return Callee::None,
+        Some(DeclKind::Subprogram {
+            function, purity, ..
+        }) => {
+            if function && purity != Some(Purity::Impure) {
+                return Callee::None;
             }
-            _ => return Callee::Unknown,
         }
-        if matches!(k.arena.unit().file.origin(db), Origin::Bundled(_)) {
-            return Callee::None;
-        }
-        if infer::is_foreign(db, project, &k) {
-            return Callee::Unknown;
-        }
-        match crate::ir::subprogram_body_query(db, project, k) {
-            Some(b) => Callee::Body(b, named.clone()),
-            None => Callee::Unknown,
-        }
+        Some(DeclKind::InterfaceSubprogram { .. }) => return Callee::Formal(k),
+        _ => return Callee::Unknown,
+    }
+    if matches!(k.arena.unit().file.origin(db), Origin::Bundled(_)) {
+        return Callee::None;
+    }
+    if infer::is_foreign(db, project, &k) {
+        return Callee::Unknown;
+    }
+    match crate::ir::subprogram_body_query(db, project, k) {
+        Some(b) => Callee::Body(b, named.clone()),
+        None => Callee::Unknown,
     }
 }
 
@@ -779,6 +792,24 @@ pub(crate) fn is_generic(db: &dyn Db, project: Project, id: BodyId) -> bool {
             Some(DeclKind::Subprogram { generic: true, .. })
         ) || crate::eval::by_uninstantiated(db, project, k, &|_| false)
         {
+            return true;
+        }
+        at = scope.parent;
+    }
+    false
+}
+
+/// Whether the subprogram body `id` is of an uninstantiated subprogram, or in
+/// one.
+pub(crate) fn in_generic_subprogram(db: &dyn Db, id: BodyId) -> bool {
+    let mut at = Some(id);
+    while let Some(b) = at {
+        let scope = hir::body_scope(db, b);
+        let arena = scope.parent.map_or(Arena::Unit(b.unit()), Arena::Body);
+        let (file, ast, key) = infer::split(arena);
+        let table = crate::resolve::table_query(db, file, ast, key);
+        let kind = scope.decl.and_then(|d| kind_of(db, table.key(d)?));
+        if let Some(DeclKind::Subprogram { generic: true, .. }) = kind {
             return true;
         }
         at = scope.parent;

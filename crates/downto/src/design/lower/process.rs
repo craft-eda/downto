@@ -246,8 +246,13 @@ impl Build<'_> {
 
     /// The unknown for what a process is sensitive to besides the names that
     /// are known, where it is for the reason `why` at `unknown`.
-    fn more(&mut self, unknown: Option<&Lsp>, why: &'static str, span: SpanId) -> Option<ExprId> {
-        let Lsp { arena, expr } = unknown?;
+    pub(super) fn more(
+        &mut self,
+        unknown: Option<&Lsp>,
+        why: &'static str,
+        span: SpanId,
+    ) -> Option<ExprId> {
+        let Lsp { arena, expr, .. } = unknown?;
         let gap = Gap::Read {
             at: vec![(*arena, Loc::Expr(*expr))],
             around: None,
@@ -317,10 +322,26 @@ impl Build<'_> {
     ) -> R<Vec<ExprId>> {
         let mut seen = FastSet::default();
         let mut out = Vec::with_capacity(names.len() + 1);
-        for Lsp { arena, expr } in names {
+        for l in names {
             let before = self.mark();
-            let at = self.at_expr(*arena, *expr, span);
-            let e = self.tree(*arena, *expr, None, "a name of the sensitivity list", at)?;
+            let at = self.at_expr(l.arena, l.expr, span);
+            // In a callee what it declares is there.
+            let entered = match (l.local || l.site.is_some()) && !self.is_inside() {
+                true => {
+                    let site = l.site.as_ref().and_then(|i| self.subst(&i.container));
+                    self.replay()?.enter_body(l, site)
+                }
+                false => None,
+            };
+            if entered.is_none() && l.site.is_some() {
+                let why = "is of a package instance that is not followed here";
+                out.extend(self.more(Some(l), why, span));
+                continue;
+            }
+            let e = self.tree(l.arena, l.expr, None, "a name of the sensitivity list", at)?;
+            if let Some(outer) = entered {
+                self.replay()?.leave_body(outer);
+            }
             if self.key(e).is_none_or(|k| seen.insert(k)) {
                 out.push(e);
             } else {

@@ -1,9 +1,10 @@
 -- Where a process with `all` calls a subprogram whose reads are not known, its
--- set has an unknown after the names: for a foreign subprogram, for a formal
--- generic subprogram that is not a pure function, and for a signal that the
--- instances of a generic package or subprogram do not share. A pure function
--- reads no signal declared outside it (LRM 4.3) and has no impure actual where
--- it is a generic (6.5.7.2), so it leaves the set known.
+-- set has an unknown after the names: for a foreign subprogram, and for a
+-- signal that the instances of a generic subprogram do not share. A pure
+-- function reads no signal declared outside it (LRM 4.3) and has no impure
+-- actual where it is a generic (6.5.7.2), so it leaves the set known. So does a
+-- formal generic subprogram and a signal of a generic package where the call is
+-- in an instance of that, which gives the actual (4.9, 6.5.6.2).
 -- RUN: downto elab --top work.e t.vhd 2>&1 | FileCheck %s
 -- CHECK-NOT: error
 -- CHECK:   foreign_procedure: process
@@ -12,15 +13,17 @@
 -- CHECK-NEXT:     sensitivity all: a
 -- CHECK-NEXT:     drives
 -- CHECK:   formal: process
--- CHECK-NEXT:     sensitivity all: ?
+-- CHECK-NEXT:     sensitivity all:
+-- CHECK-NOT: ?
 -- CHECK:   formal_pure: process
 -- CHECK-NEXT:     sensitivity all: a
 -- CHECK-NEXT:     drives
 -- CHECK:   formal_impure: process
--- CHECK-NEXT:     sensitivity all: a, ?
+-- CHECK-NEXT:     sensitivity all: a
+-- CHECK-NEXT:     drives
 -- CHECK:   own_signal: process
--- CHECK-NEXT:     sensitivity all: s, ?
--- CHECK:   index: process
+-- CHECK-NEXT:     sensitivity all: inside, s
+-- CHECK-NEXT:   index: process
 -- CHECK-NEXT:     sensitivity all: v(1), ?
 -- CHECK-NOT: sensitivity
 -- FILE: t.vhd

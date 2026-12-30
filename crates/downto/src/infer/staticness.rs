@@ -31,7 +31,12 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+#[cfg(test)]
+pub(crate) mod agree;
+mod call;
 mod instance;
+pub(crate) use call::Statics;
+pub use call::{attribute_value_query, specified_query};
 pub(crate) use instance::instance_static_query;
 
 /// The static class of an expression, range or subtype. The order is that
@@ -427,6 +432,23 @@ pub fn stat_decl_step_query(db: &dyn Db, project: Project, key: DeclKey) -> Decl
     classify_decl(db, project, key, Reading::SecondStep)
 }
 
+/// [`stat_decl_query`] where the value of a user-defined attribute and the
+/// actual of a generic in the header that maps it are followed
+/// ([`Reading::Followed`]).
+#[salsa::tracked(returns(clone), cycle_result = stat_decl_lit_cycle)]
+pub fn stat_decl_followed_query(db: &dyn Db, project: Project, key: DeclKey) -> DeclStatic {
+    db.note_execution("stat_decl_followed");
+    classify_decl(db, project, key, Reading::Followed)
+}
+
+/// [`stat_decl_followed_query`] for what the instances of a generic package or
+/// subprogram share ([`Reading::Shared`]).
+#[salsa::tracked(returns(clone), cycle_result = stat_decl_lit_cycle)]
+pub fn stat_decl_shared_query(db: &dyn Db, project: Project, key: DeclKey) -> DeclStatic {
+    db.note_execution("stat_decl_shared");
+    classify_decl(db, project, key, Reading::Shared)
+}
+
 /// The class of declaration `key` under `reading`.
 fn decl_query_of(db: &dyn Db, project: Project, key: DeclKey, reading: Reading) -> DeclStatic {
     match reading {
@@ -434,13 +456,16 @@ fn decl_query_of(db: &dyn Db, project: Project, key: DeclKey, reading: Reading) 
         Reading::Marks => stat_decl_lit_query(db, project, key),
         Reading::External => stat_decl_ext_query(db, project, key),
         Reading::SecondStep => stat_decl_step_query(db, project, key),
+        Reading::Followed => stat_decl_followed_query(db, project, key),
+        Reading::Shared => stat_decl_shared_query(db, project, key),
     }
 }
 
-/// Which reading of LRM 9.4 a classifier follows: downto's own, or one
-/// of the literal readings that strict mode checks (decision 0033).
+/// Which reading of LRM 9.4 a classifier follows: downto's own, one of the
+/// literal readings that strict mode checks (decision 0033), or its own with
+/// what elaboration needs beyond typing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub(crate) enum Reading {
+pub enum Reading {
     #[default]
     Default,
     /// A qualified expression or a conversion with a type mark that is not
@@ -454,6 +479,15 @@ pub(crate) enum Reading {
     /// over a mark that gives the index ranges or a record constraint over
     /// a record subtype that has one, forms none (DT0913).
     SecondStep,
+    /// A user-defined attribute has the class of the expression that gives its
+    /// value (LRM 9.4.2 h, 9.4.3 m), a generic of a package or subprogram whose
+    /// header maps it that of its actual (LRM 9.4.2 c). It reads the typing of
+    /// the arena of the attribute, so only what comes after typing asks.
+    Followed,
+    /// [`Self::Followed`], with each generic of an uninstantiated package or
+    /// subprogram as static as an instance can make it (LRM 9.4.2 c), so that
+    /// only a class below `Local` holds in every instance.
+    Shared,
 }
 
 impl Reading {
@@ -463,7 +497,14 @@ impl Reading {
             Self::Marks => 1,
             Self::External => 2,
             Self::SecondStep => 3,
+            Self::Followed => 4,
+            Self::Shared => 5,
         }
+    }
+
+    /// Whether what typing leaves open is followed.
+    fn follows(self) -> bool {
+        matches!(self, Self::Followed | Self::Shared)
     }
 }
 
@@ -504,21 +545,32 @@ fn classify_decl(db: &dyn Db, project: Project, key: DeclKey, literal: Reading) 
     let Some(d) = crate::resolve::table_query(db, file, ast, body).find(&base) else {
         return DeclStatic::default();
     };
-    // Nested classifications that no preparation ordered are bounded, so
-    // that a chain the preparation misses cannot exhaust the stack.
-    let depth = NESTING.with(|n| n.get());
-    if depth > MAX_NESTING {
+    let out = nested(|| {
+        let mut s = Stat::lazy(db, project, base.arena);
+        s.query = true;
+        s.literal = literal;
+        s.inst = inst;
+        s.own(d)
+    });
+    let Some(out) = out else {
         return DeclStatic::default();
-    }
-    NESTING.with(|n| n.set(depth + 1));
-    let mut s = Stat::lazy(db, project, base.arena);
-    s.query = true;
-    s.literal = literal;
-    s.inst = inst;
-    let out = s.own(d);
-    NESTING.with(|n| n.set(depth));
+    };
     mark_done(db, &key, literal);
     out
+}
+
+/// What `f` gives, a classification within others. Those that no preparation
+/// ordered are bounded, so that a chain the preparation misses cannot exhaust
+/// the stack: None past the bound.
+fn nested<T>(f: impl FnOnce() -> T) -> Option<T> {
+    let depth = NESTING.with(|n| n.get());
+    if depth > MAX_NESTING {
+        return None;
+    }
+    NESTING.with(|n| n.set(depth + 1));
+    let out = f();
+    NESTING.with(|n| n.set(depth));
+    Some(out)
 }
 
 /// How many classifications of declarations deep [`stat_decl_query`] may
@@ -531,14 +583,14 @@ thread_local! {
     /// The declarations [`stat_decl_query`] has classified on this thread,
     /// for one database and revision, whose class the query returns from
     /// its memo.
-    /// The second, third and fourth sets hold those of
-    /// [`stat_decl_lit_query`], [`stat_decl_ext_query`] and
-    /// [`stat_decl_step_query`].
+    /// The other sets hold those of [`stat_decl_lit_query`],
+    /// [`stat_decl_ext_query`], [`stat_decl_step_query`],
+    /// [`stat_decl_followed_query`] and [`stat_decl_shared_query`].
     static DONE: std::cell::RefCell<Done> =
         std::cell::RefCell::new((0, None, Default::default()));
 }
 
-type Done = (u64, Option<salsa::Revision>, [FastSet<DeclKey>; 4]);
+type Done = (u64, Option<salsa::Revision>, [FastSet<DeclKey>; 6]);
 
 /// The tag of the database and revision `DONE` holds entries for. The
 /// database is told by its identity, not its address, which a later
@@ -1469,7 +1521,7 @@ impl<'a> Stat<'a> {
             Static::Unknown if matches!(self.src.expr(target), Expr::Attribute { .. }) => {
                 Static::Unknown
             }
-            _ => Static::Global,
+            _ => prefix_of(seen, self.literal),
         }
     }
 
@@ -2021,8 +2073,11 @@ impl<'a> Stat<'a> {
         };
         if !matches!(self.res(a), Some(Res::PredefinedAttribute)) {
             // A user-defined attribute: its specification's value decides
-            // (LRM 9.4.2 h, 9.4.3 m), which is not followed here.
-            return Static::Unknown;
+            // (LRM 9.4.2 h, 9.4.3 m), which only elaboration follows.
+            return match self.literal.follows() {
+                true => self.attribute_value(a, prefix),
+                false => Static::Unknown,
+            };
         }
         let Some(name) = designator else {
             return Static::Unknown;
@@ -2115,11 +2170,15 @@ impl<'a> Stat<'a> {
             return self.decl_query(k.clone());
         }
         if let Some(i) = &self.inst {
-            if let Some(g) = i.generic(k) {
+            if let Some(mut g) = i.generic(k) {
+                g.prefix = g.prefix.min(prefix_of(g.subtype, self.literal));
                 return g;
             }
             if let Some(l) = i.lift(k) {
                 return self.decl_query(l);
+            }
+            if self.literal.follows() && k.arena != self.arena && is_body(k.arena) {
+                return self.around(k);
             }
         }
         if k.arena == self.arena {
@@ -2129,6 +2188,26 @@ impl<'a> Stat<'a> {
             };
         }
         self.decl_query(k.clone())
+    }
+
+    /// The class of `k`, a declaration of a body around this one of an
+    /// instance. It is classified as one of no instance, so only what holds in
+    /// all of them is known.
+    fn around(&self, k: &DeclKey) -> DeclStatic {
+        let of = |r| decl_query_of(self.db, self.project, k.clone(), r);
+        let (one, all) = (of(Reading::Followed), of(Reading::Shared));
+        let holds = |one: Static, all: Static| match (one, all) {
+            (Static::Local, _) => one,
+            (_, Static::Local) => Static::Unknown,
+            _ => all,
+        };
+        DeclStatic {
+            value: holds(one.value, all.value),
+            subtype: holds(one.subtype, all.subtype),
+            prefix: holds(one.prefix, all.prefix),
+            elements: Elements::default(),
+            ..one
+        }
     }
 
     fn decl_query(&self, k: DeclKey) -> DeclStatic {
@@ -2440,14 +2519,9 @@ impl<'a> Stat<'a> {
         };
         let (sub, open, els) = (shape.class, shape.open, shape.elements);
         let unknown = Static::Unknown;
+        let reading = self.literal;
         // The prefix class of an object of subtype class `s`.
-        let object = |s: Static| {
-            if s == Static::Local {
-                s
-            } else {
-                Static::Global
-            }
-        };
+        let object = |s: Static| prefix_of(s, reading);
         match &decl.kind {
             // A constant explicitly declared (LRM 9.4.2 b, 9.4.3 e).
             DeclKind::Constant { deferred } => {
@@ -2505,6 +2579,15 @@ impl<'a> Stat<'a> {
                 let generic = *list == ListKind::Generic && *class == ObjectClass::Constant;
                 let value = if !generic {
                     Static::None
+                } else if self.literal.follows() && open == Open::Closed && self.mapped(d) {
+                    self.mapped_value(d, have)
+                } else if self.literal == Reading::Shared && self.is_shared(d) {
+                    // One whose declared subtype is not fully constrained has
+                    // no static subtype.
+                    match open {
+                        Open::Closed => have,
+                        _ => Static::None,
+                    }
                 } else if self.dynamic || self.mapped(d) || open != Open::Closed {
                     // A generic of a subprogram, or of a package or
                     // subprogram whose header maps it, has the class of its
@@ -2520,8 +2603,10 @@ impl<'a> Stat<'a> {
                     || (*class == ObjectClass::Variable && self.access(d))
                 {
                     unknown
-                } else {
+                } else if open == Open::Closed {
                     object(have)
+                } else {
+                    Static::Global
                 };
                 DeclStatic {
                     cyclic: false,
@@ -2626,8 +2711,12 @@ impl<'a> Stat<'a> {
                     Static::None
                 } else if self.dynamic {
                     // Declared in a subprogram, so elaborated dynamically
-                    // (LRM 9.4.3, 14.6).
-                    unknown
+                    // (LRM 9.4.3, 14.6). [`Statics`] tells what that means for
+                    // a call and for an operator.
+                    match self.literal.follows() {
+                        true => Static::Global,
+                        false => unknown,
+                    }
                 } else {
                     Static::Global
                 };
@@ -2694,6 +2783,12 @@ impl<'a> Stat<'a> {
                 open,
                 prefix: unknown,
                 elements: els,
+            },
+            // The actual of a generic type can be a locally static subtype.
+            DeclKind::InterfaceType if self.literal == Reading::Shared => DeclStatic {
+                subtype: Static::Local,
+                prefix: Static::Local,
+                ..DeclStatic::default()
             },
             DeclKind::Subtype | DeclKind::Type(_) => {
                 let s = match &data {
@@ -2992,6 +3087,18 @@ fn actual(a: &crate::hir::Actual) -> Option<ExprId> {
     }
 }
 
+/// The class of an object of a subtype of class `s` as the prefix of an
+/// attribute: locally static, or else appropriate for a globally static one
+/// (LRM 9.4.2 f, 9.4.3). [`Reading::Followed`] tells it from one of a subtype
+/// that can be locally static.
+fn prefix_of(s: Static, reading: Reading) -> Static {
+    match s {
+        Static::Local => s,
+        Static::Unknown if reading.follows() => s,
+        _ => Static::Global,
+    }
+}
+
 /// The operands and parts of an expression whose class combines into its
 /// own.
 fn stat_children(src: &Src, e: ExprId) -> Vec<ExprId> {
@@ -3043,20 +3150,9 @@ fn dynamic(db: &dyn Db, arena: Arena) -> bool {
     false
 }
 
-/// Whether `k` is an object that a call of a subprogram elaborates (LRM 14.6):
-/// a parameter, or one that the subprogram declares.
-pub(crate) fn is_object_of_a_call(db: &dyn Db, k: &DeclKey) -> bool {
-    let kind = crate::resolve::decl_kind_query(db, k.arena.unit().file, k.uninstantiated());
-    match kind {
-        Some(DeclKind::InterfaceObject {
-            list: ListKind::Parameter,
-            ..
-        }) => true,
-        Some(DeclKind::Constant { .. } | DeclKind::Variable { .. } | DeclKind::Alias { .. }) => {
-            dynamic(db, k.arena)
-        }
-        _ => false,
-    }
+/// Whether `arena` is that of a subprogram body.
+fn is_body(arena: Arena) -> bool {
+    matches!(arena, Arena::Body(BodyId::Subprogram(..)))
 }
 
 /// Whether `arena` is the package STD.STANDARD.
