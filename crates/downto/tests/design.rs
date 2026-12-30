@@ -1537,6 +1537,116 @@ fn check_mutations(mutate: Mutate) {
     assert!(total >= inputs.len());
 }
 
+/// Every form of expression as the actual of a generic type is one DT0350
+/// at the actual (LRM 6.5.7.2), and all that a package, subprogram or entity
+/// instance has of that type is unknown because of it: with no DT0600 beside
+/// it and no DT0601 (DS-12).
+#[test]
+fn an_expression_as_type_actual_is_the_cause_of_what_is_unknown() {
+    const FORMS: &[&str] = &[
+        "(bit)",
+        "((bit))",
+        "(w'subtype)",
+        "(bit_vector(1 downto 0))",
+        "5",
+        "5.0",
+        "'0'",
+        "\"01\"",
+        "x\"0f\"",
+        "\"and\"",
+        "5 ns",
+        "-1",
+        "abs 1",
+        "not w",
+        "?? w",
+        "c + 1",
+        "bit + 1",
+        "c ** 2",
+        "c = 1",
+        "w and w",
+        "w & w",
+        "bit'('0')",
+        "bit'(others => '0')",
+        "(others => '0')",
+        "('0', '1')",
+        "(0 => '0')",
+        "1 to 3",
+        "c downto 1",
+        "null",
+        "new bit",
+        "new bit'('0')",
+        "<<signal .top.w : bit>>",
+        "(c)",
+        "(c + 1)",
+    ];
+    const UNITS: &str = "package gp is
+  generic (type t);
+  subtype st is t;
+  type pair is array (0 to 1) of t;
+end package;
+entity leaf is
+  generic (type t);
+  port (z : in t);
+end entity;
+architecture a of leaf is
+  signal s : t;
+begin
+end architecture;
+entity top is
+end entity;
+architecture a of top is
+  constant c : integer := 1;
+  signal w : bit;
+";
+    let instances = |form: &str| {
+        [
+            format!(
+                "  package p is new work.gp generic map (t => {form});
+  package q is new work.gp generic map (t => p.t);
+  signal s0 : p.t;
+  signal s1 : p.st;
+  signal s2 : p.pair;
+  signal s3 : q.t;
+begin
+"
+            ),
+            format!(
+                "  procedure h generic (type t) is
+    variable v : t;
+  begin
+  end procedure;
+  procedure k is new h generic map (t => {form});
+begin
+  k;
+"
+            ),
+            format!(
+                "begin
+  u : entity work.leaf generic map (t => {form}) port map (z => w);
+"
+            ),
+        ]
+    };
+    let mut wrong = Vec::new();
+    for form in FORMS {
+        for part in instances(form) {
+            let text = format!("{UNITS}{part}end architecture;\n");
+            let s = session(&[("t.vhd", "work", &text)]);
+            let report = s.design(&ElabRequest::new("work", "top")).unwrap();
+            check_report(&report, [text.as_str()]);
+            let found: Vec<_> = report
+                .diagnostics
+                .iter()
+                .map(|(_, d)| (d.code, &text[d.span.range.clone()]))
+                .collect();
+            if found != [("DT0350", *form)] {
+                wrong.push(format!("{form}: {found:?}\n{text}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 const TOP: &str = "entity top is
   generic (n : natural := 4);
   port (d : in bit_vector(n - 1 downto 0); q : out bit_vector);

@@ -706,22 +706,16 @@ impl Engine<'_> {
         sub
     }
 
-    /// Report the type mark `mark` of the actual of a generic type when it has
-    /// not the form of one: a type mark is a name (LRM 6.3), so an expression,
-    /// a type mark in parentheses included, is no subtype indication (LRM
-    /// 6.5.7.2). A name that denotes nothing is reported where it is resolved,
+    /// Report the type mark `mark` of the actual of a generic type when it is
+    /// an expression ([`Expr::is_no_type_mark`]), for the actual is a subtype
+    /// indication (LRM 6.5.7.2). A name that denotes nothing is reported where it is resolved,
     /// and a missing expression by the parser.
     fn no_type_mark(&mut self, mark: ExprId) {
         let mut inner = mark;
         while let Expr::Paren(x) = self.expr(inner) {
             inner = x;
         }
-        if matches!(self.expr(inner), Expr::Missing)
-            || matches!(
-                self.expr(mark),
-                Expr::Name(_) | Expr::Selected { .. } | Expr::Attribute { .. } | Expr::Apply { .. }
-            )
-        {
+        if matches!(self.expr(inner), Expr::Missing) || !self.expr(mark).is_no_type_mark() {
             return;
         }
         self.issue(

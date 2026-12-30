@@ -77,6 +77,23 @@ pub enum Expr {
     Subtype(SubtypeIndication),
 }
 
+impl Expr {
+    /// Whether this, in the place of a type mark, is an expression and so no
+    /// type mark, which is a name (LRM 6.3): a type mark in parentheses, a
+    /// literal, an operation. A missing expression is none.
+    pub fn is_no_type_mark(&self) -> bool {
+        !matches!(
+            self,
+            Expr::Missing
+                | Expr::Name(_)
+                | Expr::Selected { .. }
+                | Expr::Attribute { .. }
+                | Expr::Apply { .. }
+                | Expr::Subtype(_)
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Direction {
     To,
