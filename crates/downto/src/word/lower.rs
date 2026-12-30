@@ -11,6 +11,7 @@ mod calls;
 mod cases;
 mod edges;
 mod flow;
+mod impedance;
 mod owners;
 mod parts;
 mod process;
@@ -469,7 +470,7 @@ impl<'a> Lower<'a> {
                 let mut keeps = false;
                 let plan = self.plan(p, &mut keeps, &mut faults);
                 if keeps {
-                    // It can be a latch, whatever else was found.
+                    // It can be a latch or a three-state driver, whatever else was found.
                     faults.first = None;
                     let waits = self.waits(p, &mut faults);
                     done = waits.and_then(|w| self.run(id, &w, &mut faults));
@@ -736,7 +737,7 @@ impl<'a> Lower<'a> {
 
     /// Execute the process, if it is of a form that has items. None where it
     /// drives nothing, or where there is a fault. `keeps` tells that the
-    /// assignment can give its target what it has.
+    /// assignment can give its target what it has, or is `'Z'` in part.
     fn plan(
         &mut self,
         p: &'a design::Process,
@@ -793,8 +794,8 @@ impl<'a> Lower<'a> {
             self.check(l.value, Some(&mut reads), false, faults);
         }
         self.numeric(&paths, faults);
-        *keeps = !p.postponed && self.kept(target, &pieces, &paths).is_some();
-        self.switched_off(&paths, faults);
+        *keeps = !p.postponed
+            && (self.is_off_in_part(&paths) || self.kept(target, &pieces, &paths).is_some());
         if let Sensitivity::List(on) | Sensitivity::Inferred(on) = &p.sensitivity {
             self.waits_for(on, reads, faults);
         }
@@ -1713,15 +1714,22 @@ impl<'a> Lower<'a> {
         out
     }
 
-    /// Look for a driver that is `'Z'` on some paths or in some elements
-    /// alone. One that is so everywhere has that value like any other.
-    fn switched_off(&mut self, paths: &Paths<'_>, faults: &mut Faults<'_>) {
+    /// Whether the assignment gives `'Z'` on some paths or to some elements
+    /// alone. One that does so everywhere has that value like any other.
+    fn is_off_in_part(&mut self, paths: &Paths<'_>) -> bool {
         let mut all = Off::default();
-        let mut first = None;
         for l in &paths.leaves {
             for (e, _, _) in self.elements(l.value) {
-                let x = &self.unit.exprs[e.index()];
-                let of = match (&x.kind, x.ty) {
+                // A part of a constant with 'Z' in it can be either.
+                let (mut root, mut is_part) = (e, false);
+                while let design::ExprKind::Index { prefix, .. }
+                | design::ExprKind::Slice { prefix, .. }
+                | design::ExprKind::Field { prefix, .. } = &self.unit.exprs[root.index()].kind
+                {
+                    (root, is_part) = (*prefix, true);
+                }
+                let x = &self.unit.exprs[root.index()];
+                let mut of = match (&x.kind, x.ty) {
                     (design::ExprKind::Value(v), Known::Known(t)) => self.off_in(v, t),
                     (design::ExprKind::Object(o), _) => {
                         let o = &self.unit.objects[o.index()];
@@ -1736,16 +1744,12 @@ impl<'a> Lower<'a> {
                         other: true,
                     },
                 };
+                of.other |= is_part;
                 all.some |= of.some;
                 all.other |= of.other;
-                if of.some && first.is_none() {
-                    first = Some(x.span);
-                }
             }
         }
-        if let (true, true, Some(span)) = (all.some, all.other, first) {
-            later(faults, span, "a driver that is 'Z' in part");
-        }
+        all.some && all.other
     }
 
     /// Whether the elements of a constant are `'Z'`, looked at once.
@@ -1778,12 +1782,14 @@ impl<'a> Lower<'a> {
         o
     }
 
+    /// Whether a type is STD_ULOGIC.
+    fn is_logic_type(&self, t: TypeId) -> bool {
+        matches!(self.types.get(t).base, BaseType::Declared(d) if Some(d) == self.logic)
+    }
+
     fn off_in(&self, v: &Value, ty: TypeId) -> Off {
         let mut out = Off::default();
-        let is_logic = |t: TypeId| match self.types.get(t).base {
-            BaseType::Declared(d) => Some(d) == self.logic,
-            _ => false,
-        };
+        let is_logic = |t: TypeId| self.is_logic_type(t);
         let mut todo = vec![(v, ty)];
         while let Some((v, t)) = todo.pop() {
             let mut one = |high: bool| {

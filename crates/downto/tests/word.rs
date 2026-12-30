@@ -29,6 +29,8 @@ mod processes;
 mod registers;
 #[path = "word/guards.rs"]
 mod guards;
+#[path = "word/impedance.rs"]
+mod impedance;
 #[path = "word/signals.rs"]
 pub mod signals;
 
@@ -169,10 +171,7 @@ pub fn check_report(report: &WordReport) -> Counts<'static> {
                         }
                     }
                     ItemKind::Latch { data, .. } => values.push(*data),
-                    ItemKind::Tristate { data, off, .. } => {
-                        assert_eq!(*off, Off::Null, "an off value that this version has not");
-                        values.push(*data);
-                    }
+                    ItemKind::Tristate { data, .. } => values.push(*data),
                 }
                 // What is stored is read in the values that are stored alone,
                 // and a variable reads itself by it.
@@ -1309,6 +1308,40 @@ fn scalars(v: &V) -> Vec<i64> {
 }
 
 impl Eval<'_> {
+    /// What an item without a store gives its target, a driver that is `'Z'`
+    /// also where it is off. None with an error.
+    fn given(&self, item: &downto::word::Item) -> Option<V> {
+        match &item.kind {
+            ItemKind::Assign { data } => self.expr(*data),
+            ItemKind::Tristate { enable, data, off } => {
+                assert_eq!(*off, Off::HighImpedance);
+                match self.expr(*enable)?.int() {
+                    1 => self.expr(*data),
+                    _ => {
+                        let range = match item.target.part.last() {
+                            Some(Selector::Slice(r)) => Some(*r),
+                            _ => None,
+                        };
+                        Some(self.high(item.ty, range))
+                    }
+                }
+            }
+            k => panic!("it stores a value: {k:?}"),
+        }
+    }
+
+    /// The value with `'Z'` in each element.
+    fn high(&self, t: TypeId, range: Option<Range>) -> V {
+        match &self.w.ty(self.d, t).kind {
+            TypeKind::Array { element, .. } => {
+                let range = range.or(static_range(self.d, self.w, t)).unwrap();
+                V::List(vec![self.high(*element, None); values(&range).len()])
+            }
+            TypeKind::Record { fields } => V::List(fields.iter().map(|f| self.high(f.ty, None)).collect()),
+            _ => V::Int(4),
+        }
+    }
+
     /// The scalars of the target of `item`, by name, with those of its value
     /// `v`: the elements match from the left (LRM 9.2.3, 10.5.2.2).
     fn driven(&self, item: &downto::word::Item, v: &V, out: &mut HashMap<String, i64>) {
@@ -1470,24 +1503,22 @@ fn items_have_the_values_of_the_source() {
                     continue;
                 };
                 let data = |i: &downto::word::ItemId| match &w.items[i.index()].kind {
-                    ItemKind::Assign { data } => *data,
-                    k => unreachable!("this version has no {k:?}"),
+                    ItemKind::Assign { data } | ItemKind::Tristate { data, .. } => *data,
+                    k => unreachable!("nothing stores a value: {k:?}"),
                 };
-                let [whole] = b.as_slice() else {
-                    panic!("one signal is assigned: {b:?}");
-                };
-                let whole = data(whole);
-                folded += usize::from(!of.calls(whole));
+                folded += usize::from(!b.iter().any(|i| of.calls(data(i))));
                 compared += 1;
                 let mut parts = Some(HashMap::new());
-                for i in a {
-                    match (&mut parts, of.expr(data(i))) {
-                        (Some(parts), Some(v)) => of.driven(&w.items[i.index()], &v, parts),
+                for item in a.iter().map(|i| &w.items[i.index()]) {
+                    match (&mut parts, of.given(item)) {
+                        (Some(parts), Some(v)) => of.driven(item, &v, parts),
                         _ => parts = None,
                     }
                 }
-                let expected = of.expr(whole).map(|v| {
-                    let v = scalars(&v);
+                // The items of one signal come from the left.
+                let whole = b.iter().map(|i| of.given(&w.items[i.index()]));
+                let expected = whole.collect::<Option<Vec<V>>>().map(|v| {
+                    let v: Vec<i64> = v.iter().flat_map(scalars).collect();
                     assert_eq!(v.len(), layouts[k].len());
                     layouts[k].iter().cloned().zip(v).collect()
                 });
@@ -1549,8 +1580,8 @@ const SHAPES: &[(&str, Gives)] = {
         ("y <= a when rising_edge(c) else c;", Refused(Clock)),
         ("y <= '0' when a = '1' else c when rising_edge(c);", Items(1)),
         ("z <= v when rising_edge(c) and n > 2;", Items(1)),
-        ("y <= 'Z' when c = '1' else a;", Refused(Unknown)),
-        ("z <= (0 => 'Z', others => a);", Refused(Unknown)),
+        ("y <= 'Z' when c = '1' else a;", Items(1)),
+        ("z <= (0 => 'Z', others => a);", Items(2)),
         ("process (a) begin y <= a; end process;", Items(1)),
         ("assert a = '1' report \"a\";", Items(0)),
         ("postponed assert a = '1' report \"a\";", Refused(Postponed)),
@@ -2421,6 +2452,52 @@ fn registers_are_linear_and_need_no_stack() {
             assert_eq!(counts, Counts::from([("items", 4)]), "{:?}", report.diagnostics.last());
             let w = &report.units[0];
             assert_eq!(w.items.len(), n + 4);
+            w.exprs.len() + w.items.len() + dump::word(&report).len() / 40
+        };
+        let (a, b) = (count(n), count(4 * n));
+        assert!(a > 6 * n && b < 5 * a, "{a} entries and {b}");
+    };
+    let thread = std::thread::Builder::new().stack_size(2 << 20);
+    thread.spawn(run).unwrap().join().unwrap();
+}
+
+/// A driver that is `'Z'` in every other element of a long concatenation or
+/// aggregate, and long lists of conditions and statements that give `'Z'` give
+/// entries that grow with the source and not faster (WS-10, WS-15).
+#[test]
+fn three_state_drivers_are_linear_and_need_no_stack() {
+    let n = if cfg!(debug_assertions) { 100 } else { 2_000 };
+    let run = move || {
+        let count = |n: usize| {
+            let mut list = [(); 5].map(|()| String::new());
+            for k in 0..n {
+                let to = ["", ", "][usize::from(k > 0)];
+                let _ = write!(list[0], "{}'Z' & s({})", ["", " & "][usize::from(k > 0)], k + 1);
+                let _ = write!(list[1], "{to}s({}), 'Z'", k + 1);
+                let word = ["elsif", "if"][usize::from(k == 0)];
+                let _ = writeln!(list[2], "{word} i = {k} then y <= {};", ["a", "'Z'"][k % 2]);
+                let _ = writeln!(list[3], "if i = {k} then x := {}; end if;", ["a", "'Z'"][k % 2]);
+                let _ = writeln!(list[4], "if i = {k} then u({}) <= a; end if;", k + 1);
+            }
+            let [joined, listed, chain, values, parts] = list;
+            let text = format!(
+                "library ieee; use ieee.std_logic_1164.all;\n\
+                 entity top is port (a, c : in std_logic; i : in natural; \
+                 s : in std_logic_vector(1 to {n})); end entity;\narchitecture rtl of top is\n\
+                 signal y, z : std_logic; signal u : std_logic_vector(1 to {n}); \
+                 signal v, w : std_logic_vector(1 to {});\nbegin\n\
+                 v <= {joined} when c = '1' else (others => 'Z');\n\
+                 w <= ({listed}) when c = '1' else (others => a);\n\
+                 process (all) begin\n{chain}else y <= 'Z'; end if;\nend process;\n\
+                 process (all) variable x : std_logic; begin\nx := 'Z';\n{values}z <= x;\nend process;\n\
+                 process (all) begin\nu <= (others => 'Z');\n{parts}end process;\nend architecture;\n",
+                2 * n
+            );
+            let report = words(&text);
+            let counts = check_report(&report);
+            assert_eq!(counts, Counts::from([("items", 5)]), "{:?}", report.diagnostics.last());
+            let w = &report.units[0];
+            assert_eq!(w.items.len(), 5 * n + 2);
             w.exprs.len() + w.items.len() + dump::word(&report).len() / 40
         };
         let (a, b) = (count(n), count(4 * n));

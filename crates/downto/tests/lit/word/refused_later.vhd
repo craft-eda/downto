@@ -42,28 +42,32 @@
 -- CHECK-NEXT: data: ieee.std_logic_1164."not"[ieee.std_logic_1164.std_ulogic return ieee.std_logic_1164.std_ulogic](a)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a target with an index that is not static is not lowered by this version of the stage
 -- CHECK-NEXT: without item: t
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a driver that is 'Z' in part is not lowered by this version of the stage
--- CHECK-NEXT: without item: s(9)
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a driver that is 'Z' in part is not lowered by this version of the stage
--- CHECK-NEXT: without item: u(2 to 3)
--- CHECK-NEXT: process in block 1 at t.vhd:{{[0-9.]+}}: items 5
--- CHECK-NEXT: item 5: latch s(10) : type 3, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 5
+-- CHECK-NEXT: item 5: tristate s(9) : type 3, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: enable: (c = '1')
+-- CHECK-NEXT: data: a
+-- CHECK-NEXT: off: 'Z'
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 6, 7
+-- CHECK-NEXT: item 6: assign u(2) : type 3, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: 'Z'
+-- CHECK-NEXT: item 7: assign u(3) : type 3, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: '0'
+-- CHECK-NEXT: process in block 1 at t.vhd:{{[0-9.]+}}: items 8
+-- CHECK-NEXT: item 8: latch s(10) : type 3, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: enable: (c = '1')
 -- CHECK-NEXT: data: a
 -- CHECK-NEXT: initial: 0, default
--- CHECK-NEXT: process in block 1 at t.vhd:{{[0-9.]+}}: items 6
--- CHECK-NEXT: item 6: assign s(11) : type 3, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: process in block 1 at t.vhd:{{[0-9.]+}}: items 9
+-- CHECK-NEXT: item 9: assign s(11) : type 3, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: select (c = '1'): '1', else '0'
--- CHECK-NEXT: sources of s: item 0, item 1, item 2, item 3, item 4, item 5, item 6, process 0, process 6, process 7, process 8, process 11; elements resolved
+-- CHECK-NEXT: sources of s: item 0, item 1, item 2, item 3, item 4, item 5, item 8, item 9, process 0, process 6, process 7, process 8; elements resolved
 -- CHECK-NEXT: sources of t: process 10; elements resolved
--- CHECK-NEXT: sources of u: process 0, process 12; elements resolved
+-- CHECK-NEXT: sources of u: item 6, item 7, process 0; elements resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0713]: the drivers of s(0) and other signals have no items: the process does not wait for b (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0712]: the driver of s(5) has no item: s(5) is assigned without an edge on every path, and another value with one (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0712]: the driver of s(6) has no item: an event is used without the level that the signal has after it, which gives an edge its direction (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0705]: the driver of s(7) has no item: the attribute last_value reads an earlier value outside an edge (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of t has no item: a target with an index that is not static is not lowered by this version of the stage (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(9) has no item: a driver that is 'Z' in part is not lowered by this version of the stage (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of u(2 to 3) has no item: a driver that is 'Z' in part is not lowered by this version of the stage (in work.top(rtl))
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;
