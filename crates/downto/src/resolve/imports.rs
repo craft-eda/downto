@@ -4,8 +4,8 @@ use super::data::{decl_target, instance_target, items, unit_kind};
 use super::scope::{Frame, chain};
 use super::table::{ItemDef, Table, table};
 use super::visible::{
-    Selected, alias_members, container_of, decl_kind, item_def_in, lookup, resolve_path, select,
-    what,
+    Selected, alias_members, container_of, decl_kind, enclosed_frames, item_def_in, lookup,
+    resolve_path, select, what,
 };
 use super::{Arena, Def, Issue, NameUse, Pos, Res, ScopeId, Site, code};
 use crate::base::{FastMap, FastSet, Name};
@@ -945,12 +945,13 @@ impl UseClause<'_> {
                         Some(Def::Library(lib)) => self.push(ImportKind::LibraryAll(lib.clone())),
                         Some(def) => match container_of(self.db, self.project, def) {
                             Some(c) => {
-                                if self.names_own_package(&c, site(0)) || self.on_cycle(&c) {
+                                let prefix = site(k as u32 - 1);
+                                if self.names_own_package(&c, site(0), prefix.clone())
+                                    || self.on_cycle(&c)
+                                {
                                     return;
                                 }
-                                if !self.self_import(&c, site(0)) {
-                                    self.uninstantiated(&c, site(k as u32 - 1));
-                                }
+                                self.uninstantiated(&c, prefix);
                                 if exports(self.db, self.project, c.clone()).broken {
                                     self.push(ImportKind::Unknown(None));
                                 } else {
@@ -1001,11 +1002,11 @@ impl UseClause<'_> {
                         self.record(s, suffix, Res::Unresolved);
                         return;
                     }
-                    // The package's own declaration of the suffix, if
-                    // visible here; the clause itself is the error.
+                    // The library package's own declaration of the suffix,
+                    // if visible here; the clause itself is the error.
                     if !self.context
                         && k == last
-                        && let Some(c) = &container
+                        && let Some(c @ Container::Unit(_)) = &container
                         && self.own_container(c)
                     {
                         let res = match select(self.db, self.project, self.frames, &defs, suffix) {
@@ -1016,7 +1017,19 @@ impl UseClause<'_> {
                             _ => Res::Unresolved,
                         };
                         self.record(s, suffix, res);
-                        self.names_own_package(c, site(0));
+                        self.names_own_package(c, site(0), site(k as u32 - 1));
+                        return;
+                    }
+                    // A package that an uninstantiated one declares is not
+                    // visible outside that (LRM 4.7, 12.3 f).
+                    if k != last
+                        && let Some(c) = &container
+                        && uninstantiated_package(self.db, c)
+                        && enclosed_frames(self.db, self.project, self.frames, &c.clone().into())
+                            .is_empty()
+                    {
+                        self.record(s, suffix, Res::Unresolved);
+                        self.uninstantiated(c, site(k as u32 - 1));
                         return;
                     }
                     let selected = select(self.db, self.project, self.frames, &defs, suffix);
@@ -1035,9 +1048,11 @@ impl UseClause<'_> {
                                         }
                                     }
                                     (_, Some(c)) => {
-                                        if !self.self_import(c, site(0)) {
-                                            self.uninstantiated(c, site(k as u32 - 1));
+                                        let prefix = site(k as u32 - 1);
+                                        if self.names_own_package(c, site(0), prefix.clone()) {
+                                            return;
                                         }
+                                        self.uninstantiated(c, prefix);
                                         self.push(ImportKind::Item(c.clone(), suffix.clone()));
                                     }
                                     _ => {}
@@ -1113,63 +1128,16 @@ impl UseClause<'_> {
         });
     }
 
-    /// A use clause naming an uninstantiated package from outside it
-    /// (LRM 12.4): only package instances may be used.
+    /// A use clause naming an uninstantiated package, at any place, its own
+    /// body included (LRM 12.4): only package instances may be used.
     fn uninstantiated(&mut self, c: &Container, site: Site) {
-        // A package whose header has a generic map is an instance of itself
-        // (LRM 4.7): only a generic package without one is uninstantiated.
-        let generic = match c {
-            Container::Unit(u) => {
-                let it = items(self.db, Arena::Unit(*u));
-                let tree = it.tree();
-                unit_kind(self.db, *u) == Some(UnitKind::Package)
-                    && !tree.has_generic_map(ItemTree::ROOT)
-                    && tree.regions.first().is_some_and(|root| {
-                        root.entries.iter().any(|e| {
-                            matches!(e.kind, EntryKind::Interface(l)
-                                if tree.region(l).owner
-                                    == crate::hir::Owner::Interface(crate::hir::ListKind::Generic))
-                        })
-                    })
-            }
-            Container::Decl(k) => {
-                let t = table(self.db, k.arena);
-                let it = items(self.db, k.arena);
-                t.find(k).is_some_and(|d| {
-                    let decl = it.tree().decl(d);
-                    matches!(decl.kind, DeclKind::Package { generic: true })
-                        && !decl.region.is_some_and(|r| it.tree().has_generic_map(r))
-                })
-            }
-        };
-        if generic {
+        if uninstantiated_package(self.db, c) {
             self.issue(
                 code::NOT_SELECTABLE,
                 site,
                 "an uninstantiated package cannot be named in a use clause".to_owned(),
             );
         }
-    }
-
-    /// A package naming itself in its own declarative part (DT0209).
-    /// Whether it does.
-    fn self_import(&mut self, c: &Container, site: Site) -> bool {
-        let Arena::Unit(u) = self.scope.arena else {
-            return false;
-        };
-        if self.context {
-            return false;
-        }
-        let own = self.own_container(c);
-        if own && unit_kind(self.db, u) != Some(UnitKind::PackageBody) {
-            self.issue(
-                code::SELF_IMPORT,
-                site,
-                "a package cannot use itself".to_owned(),
-            );
-        }
-        // Inside the package or its body, its own items are visible anyway.
-        own || self.within(c)
     }
 
     /// Whether `c` is the package the use clause is declared in, or a
@@ -1230,39 +1198,31 @@ impl UseClause<'_> {
     /// In the unit's own context clause the unit is not yet in its library:
     /// it would have to be analysed before itself (LRM 13.5), which the
     /// index reports, and the clause selects nothing from it (LRM 12.3).
-    /// In the package's declarative part (DT0209, reported here) its
-    /// declarations are directly visible already, each from its end on
-    /// (LRM 12.3), and the clause adds none. Either way nothing the package
+    /// In the package's declarative part its declarations are directly
+    /// visible already, each from its end on (LRM 12.3), and the clause adds
+    /// none. There a library package is not in its library yet (DT0209,
+    /// reported here; LRM 13.5), but a nested one that is no uninstantiated
+    /// package may be named (LRM 12.3 f, 12.4). Either way nothing the package
     /// exports is read while resolving the package itself: those exports
     /// depend on that resolution, through the aliases it declares.
-    fn names_own_package(&mut self, c: &Container, site: Site) -> bool {
+    fn names_own_package(&mut self, c: &Container, site: Site, prefix: Site) -> bool {
         if self.context {
             return self.own_unit(c);
         }
         if !self.own_container(c) {
             return false;
         }
-        self.self_import(c, site);
+        if matches!(c, Container::Unit(_)) {
+            self.issue(
+                code::SELF_IMPORT,
+                site,
+                "a package cannot use itself".to_owned(),
+            );
+        } else {
+            self.uninstantiated(c, prefix);
+        }
         self.own = true;
         true
-    }
-
-    /// Whether the use clause is inside the package `c` or its body.
-    fn within(&self, c: &Container) -> bool {
-        match (c, self.scope.arena) {
-            (Container::Unit(p), Arena::Unit(u)) => {
-                *p == u
-                    || (unit_kind(self.db, u) == Some(UnitKind::PackageBody)
-                        && super::scope::extended_unit(
-                            self.db,
-                            self.project,
-                            u,
-                            UnitKind::PackageBody,
-                        ) == Some(*p))
-            }
-            (Container::Decl(k), arena) => k.arena == arena,
-            _ => false,
-        }
     }
 
     fn context_reference(&mut self, segs: &[Seg], site: &dyn Fn(u32) -> Site) {
