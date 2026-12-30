@@ -27,6 +27,10 @@ pub struct Visible {
     pub via_use: Vec<Def>,
     /// Types whose implicitly declared operations have this designator.
     pub implicit_from: Vec<Def>,
+    /// The literals and units among `direct` that the alias of a type
+    /// declares, each with the depth of the region of the innermost such
+    /// alias: the implicit alias is declared right after it (LRM 6.6.3 c, d).
+    pub aliased: Vec<(Def, u32)>,
     /// Use clauses make different declarations visible that are not all
     /// overloadable, so none of them is (LRM 12.4).
     pub conflict: bool,
@@ -365,8 +369,9 @@ pub(crate) fn resolve_name_in(
 
 /// The candidates of a simple name at a place, direct first, each with how
 /// it became visible: declarations of the regions around the place are
-/// direct, ranked by [`super::decl_depth`]; declarations use clauses make visible
-/// are imported. The predefined operations of a type are direct when the
+/// direct, ranked by [`super::decl_depth`], or where the alias of a type
+/// declares them by the region of the alias; declarations use clauses make
+/// visible are imported. The predefined operations of a type are direct when the
 /// type is declared in a region around the place, or at the root of the
 /// unit the place's unit extends, and imported otherwise. Empty when the
 /// name is not visible or use clauses conflict.
@@ -379,7 +384,9 @@ pub fn candidates_at(
 ) -> Vec<super::Candidate> {
     use super::{Candidate, Visibility};
     let v = resolve_name_query(db, project, scope, pos, name.clone());
+    let aliased: FastMap<&Def, u32> = v.aliased.iter().map(|(d, x)| (d, *x)).collect();
     let direct = |d: &Def| match d {
+        _ if aliased.contains_key(d) => Visibility::Direct(aliased[d]),
         Def::Decl(k) | Def::Implicit(k) => Visibility::Direct(super::decl_depth(db, k)),
         _ => Visibility::Direct(0),
     };
@@ -1039,7 +1046,9 @@ fn alias_index_cycle(
 }
 
 /// Whether a declaration of `name` in the frame's region has begun but not
-/// ended at the frame's position.
+/// ended at the frame's position. A unit's own name begins its scope after
+/// the context clause (LRM 12.2), so no place there is within its
+/// declaration.
 fn declaring(held: &Held, frame: &Frame, name: &Name) -> bool {
     let t = held.table();
     t.region(held.lookup(frame.scope.region))
@@ -1048,7 +1057,8 @@ fn declaring(held: &Held, frame: &Frame, name: &Name) -> bool {
         .is_some_and(|items| {
             items
                 .iter()
-                .any(|i| !i.overloadable && i.start <= frame.pos && i.pos >= frame.pos)
+                .filter(|i| !i.overloadable && !matches!(i.def, ItemDef::Unit))
+                .any(|i| i.start <= frame.pos && i.pos >= frame.pos)
         })
 }
 
@@ -1205,7 +1215,18 @@ pub(crate) fn lookup(
         if overloads.is_empty() {
             plain.extend(unit);
         }
-        for (pos, def) in frame_alias_members(db, project, here, frame, name) {
+        let members = frame_alias_members(db, project, here, frame, name);
+        if !members.is_empty() {
+            let mut seen: FastSet<&Def> = v.direct.iter().collect();
+            let region = here.lookup(frame.scope.region);
+            let depth = super::scope::region_depth(db, frame.scope.arena, region);
+            v.aliased.extend(
+                (members.iter())
+                    .filter(|(_, d)| matches!(d, Def::Decl(_)) && seen.insert(d))
+                    .map(|(_, d)| (d.clone(), depth)),
+            );
+        }
+        for (pos, def) in members {
             match &def {
                 Def::Implicit(_) => implicit.push(def),
                 _ if is_overloadable(db, &def) => overloads.push(def),
@@ -1731,12 +1752,17 @@ pub(super) fn resolve_overloads(
 
 /// The frames of `frames` that belong to the construct `def` names: an
 /// enclosing entity, architecture, subprogram, process, block, generate or
-/// loop.
+/// loop. A place in a context clause is in the root region of a unit but
+/// outside the unit itself (LRM 12.1, 13.1), which does not enclose it.
 fn enclosed_frames(db: &dyn Db, frames: &[Frame], def: &Def) -> Vec<Frame> {
     match def {
         Def::Unit(u) => frames
             .iter()
-            .filter(|f| f.scope.arena == Arena::Unit(*u) && f.scope.region == ItemTree::ROOT)
+            .filter(|f| {
+                f.scope.arena == Arena::Unit(*u)
+                    && f.scope.region == ItemTree::ROOT
+                    && f.pos > table(db, f.scope.arena).context_end
+            })
             .copied()
             .collect(),
         Def::Decl(k) => {
