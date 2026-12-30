@@ -3,6 +3,7 @@
 -- 8.3, 12.3, 12.2 note 2).
 -- RUN: downto bind e.vhd 2>&1 | FileCheck %s
 -- CHECK: work.e(a) architecture e.vhd
+-- CHECK-NEXT: e -> work.e@entity
 -- CHECK: e -> work.e@entity
 -- CHECK-NEXT: k -> work.e(a).k@constant
 -- CHECK: work -> work@library
