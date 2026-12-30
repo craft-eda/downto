@@ -1812,6 +1812,23 @@ fn enclosed_frames(db: &dyn Db, frames: &[Frame], def: &Def) -> Vec<Frame> {
     }
 }
 
+/// The regions an expanded name whose prefix denotes the design unit `def`
+/// selects from at a place: those of the unit around the place, and for an
+/// entity, at a place in one of its architectures, that of the architecture
+/// too (LRM 8.3, 12.3). The two are one declarative region (LRM 12.1).
+fn unit_frames(db: &dyn Db, frames: &[Frame], def: &Def) -> Vec<Frame> {
+    let mut regions = enclosed_frames(db, frames, def);
+    if !regions.is_empty()
+        && let Def::Unit(u) = def
+        && unit_kind(db, *u) == Some(UnitKind::Entity)
+        && let Some(place) = frames.first().map(|f| f.scope.arena.unit())
+        && unit_kind(db, place) == Some(UnitKind::Architecture)
+    {
+        regions.extend(enclosed_frames(db, frames, &Def::Unit(place)));
+    }
+    regions
+}
+
 /// Look a suffix up among the declarations immediately within the regions
 /// of an enclosing construct (an expanded name).
 fn within(db: &dyn Db, project: Project, regions: &[Frame], suffix: &Name) -> Vec<Def> {
@@ -1966,7 +1983,7 @@ fn select_depth(
                     found(e.to_vec(), what(db, def))
                 }
                 Some(UnitKind::Entity | UnitKind::Architecture | UnitKind::Configuration) => {
-                    let regions = enclosed_frames(db, frames, def);
+                    let regions = unit_frames(db, frames, def);
                     if regions.is_empty() {
                         Selected::NotSelectable(format!(
                             "{} does not enclose this place",

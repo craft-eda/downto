@@ -931,6 +931,8 @@ impl UseClause<'_> {
         let from_library = matches!(defs.as_slice(), [Def::Library(_)]);
         self.first_library = from_library;
         let index_checks = self.context && (from_library || self.checked);
+        // The segment after the name of that unit, which must be a package.
+        let after_unit = if from_library { 2 } else { 1 };
         let last = segs.len() - 1;
         for (k, seg) in segs.iter().enumerate().skip(1) {
             let single = (defs.len() == 1).then(|| defs[0].clone());
@@ -956,7 +958,7 @@ impl UseClause<'_> {
                                 }
                             }
                             // A context clause's unit is checked by the index.
-                            None if index_checks && k == if from_library { 2 } else { 1 } => {}
+                            None if index_checks && k == after_unit => {}
                             None => {
                                 let message =
                                     format!("{} is not a package or library", what(self.db, def));
@@ -969,16 +971,20 @@ impl UseClause<'_> {
                 }
                 Seg::Name(suffix) => {
                     let s = site(k as u32);
-                    // A context clause's unit name is checked by the index.
-                    let quiet = index_checks && k == 1;
+                    // The index checks the unit selected from a library in a
+                    // context clause, but no member of a unit.
+                    let quiet = self.context && from_library && k == 1;
                     let container = single
                         .as_ref()
                         .and_then(|d| container_of(self.db, self.project, d));
                     let library = matches!(single, Some(Def::Library(_)));
-                    if !library && container.is_none() {
+                    if !library
+                        && container.is_none()
+                        && (k == last || !self.names_construct(&defs, suffix))
+                    {
                         self.record(s.clone(), suffix, Res::Unresolved);
                         if let Some(def) = &single
-                            && !quiet
+                            && !(index_checks && k == after_unit)
                         {
                             let message =
                                 format!("{} is not a package or library", what(self.db, def));
@@ -1067,6 +1073,22 @@ impl UseClause<'_> {
                 }
             }
         }
+    }
+
+    /// Whether `suffix` is selected from a construct around the clause that
+    /// is no package: an entity, architecture, subprogram or labelled
+    /// statement, which may declare the package the whole prefix of the use
+    /// clause has to denote (LRM 8.3, 12.3, 12.4). A context clause stands
+    /// outside its unit (LRM 13.1). In a configuration declaration 12.3
+    /// extends the visibility by selection, but 8.3 does not allow this form
+    /// of expanded name, and nothing is selected.
+    fn names_construct(&self, prefix: &[Def], suffix: &Name) -> bool {
+        !self.context
+            && unit_kind(self.db, self.scope.arena.unit()) != Some(UnitKind::Configuration)
+            && matches!(
+                select(self.db, self.project, self.frames, prefix, suffix),
+                Selected::Defs(_) | Selected::Missing(_)
+            )
     }
 
     fn push(&mut self, kind: ImportKind) {
