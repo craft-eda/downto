@@ -32,6 +32,7 @@ use crate::db::{Db, Project};
 use crate::design::{Design, DesignReport, DesignUnit, SourceSpan};
 use crate::elab::ElabRequest;
 use activity::Observed;
+use implicit::Own;
 use resolution::Functions;
 use sources::{Drivers, Sources};
 use std::sync::Arc;
@@ -85,21 +86,21 @@ pub(crate) fn report(
         false => outside(&design),
     };
     let mut expansion = implicit::expand(&mut design, &lowered, &without);
-    let named = expansion.objects(&design);
+    let own = expansion.own(&design);
     let hidden = Drivers::new(db, project, &design);
     let functions = Functions::new(db, project, &design, limits.max_steps);
     let observed = match failed {
         true => Observed::default(),
         false => Observed::new(&design, Sources::new(db, project, &design)),
     };
-    let mut units = units(
-        &design, &named, &observed, &hidden, &functions, without, limits,
+    let (mut units, types) = units(
+        &design, &own, &observed, &hidden, &functions, without, limits,
     );
     for (w, refusals) in units.iter_mut().zip(&mut expansion.refusals) {
         w.refusals.append(refusals);
     }
     diagnostics.extend(warnings(&design, &units));
-    implicit::restore(&mut design, expansion, &mut units);
+    implicit::restore(&mut design, expansion, &mut units, &types);
     crate::design::sort(&mut diagnostics);
     Ok(WordReport {
         design,
@@ -111,22 +112,23 @@ pub(crate) fn report(
 /// Why no statement of a unit has items, if that is so.
 type Without = Option<(Reason, &'static str)>;
 
-/// The words of each unit of `design`, but for those that are `without`.
+/// The words of each unit of `design`, but for those that are `without`, and
+/// how many of its types the processes of the source have.
 fn units(
     design: &Design,
-    named: &[u32],
+    own: &[Own],
     observed: &Observed,
     hidden: &Drivers<'_>,
     functions: &Functions<'_>,
     without: Vec<Without>,
     limits: WordLimits,
-) -> Vec<WordUnit> {
+) -> (Vec<WordUnit>, Vec<usize>) {
     let units = without.into_iter().enumerate();
-    let mut units: Vec<WordUnit> = units
+    let (mut units, types): (Vec<WordUnit>, Vec<usize>) = units
         .map(|(i, without)| {
             lower::unit(
                 design,
-                (i, named[i]),
+                (i, own[i]),
                 observed,
                 hidden,
                 functions,
@@ -134,9 +136,9 @@ fn units(
                 limits.max_steps,
             )
         })
-        .collect();
+        .unzip();
     activity::mark_driven(design, &mut units);
-    units
+    (units, types)
 }
 
 /// Why the statements of each unit are not elaborated, if they are not: its

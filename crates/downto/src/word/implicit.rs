@@ -39,12 +39,26 @@ pub(super) struct Expansion {
     pub refusals: Vec<Vec<Refusal>>,
 }
 
+/// How many entries the source gives a unit: those after them are anonymous
+/// signals, with their types and assignments.
+#[derive(Clone, Copy)]
+pub(super) struct Own {
+    pub objects: usize,
+    pub types: usize,
+    pub processes: usize,
+}
+
 impl Expansion {
-    /// How many objects each unit had before.
-    pub fn objects(&self, design: &Design) -> Vec<u32> {
+    /// What each unit had before.
+    pub fn own(&self, design: &Design) -> Vec<Own> {
         let units = design.units.iter().zip(&self.added);
         let of = units.map(|(d, a)| a.as_ref().map_or(&d.unit, |a| &a.original));
-        of.map(|u| u.objects.len() as u32).collect()
+        let own = of.map(|u| Own {
+            objects: u.objects.len(),
+            types: u.types.len(),
+            processes: u.processes.len(),
+        });
+        own.collect()
     }
 }
 
@@ -78,12 +92,19 @@ pub(super) fn expand(
 }
 
 /// Take what [`expand`] added out of `design`, and give it to the words of the
-/// units.
-pub(super) fn restore(design: &mut Design, expansion: Expansion, units: &mut [WordUnit]) {
-    for ((d, w), added) in design.units.iter_mut().zip(units).zip(expansion.added) {
-        let Some(added) = added else { continue };
+/// units, of whose types the first `types` are those of the source.
+pub(super) fn restore(
+    design: &mut Design,
+    expansion: Expansion,
+    units: &mut [WordUnit],
+    types: &[usize],
+) {
+    let all = design.units.iter_mut().zip(units).zip(types);
+    for (((d, w), types), added) in all.zip(expansion.added) {
+        let Some(mut added) = added else { continue };
         d.unit = added.original;
-        w.types.splice(0..0, added.types);
+        let objects = added.anonymous.iter_mut().map(|a| &mut a.1);
+        append(d.unit.types.len(), w, *types, added.types, objects);
         let (processes, objects) = (d.unit.processes.len(), d.unit.objects.len());
         // The items of a process stand after those of the ones before it.
         let outcomes = w.processes.split_off(processes);
@@ -114,6 +135,61 @@ pub(super) fn restore(design: &mut Design, expansion: Expansion, units: &mut [Wo
                 r.of = Refused::Anonymous(AnonymousId(i as u32));
                 r.drivers.clear();
             }
+        }
+    }
+}
+
+/// Put the types `added` of the anonymous signals `objects`, which have the
+/// numbers from `own` on, after the first `first` ones of `w`, so that those of
+/// the source have the numbers that they have without anonymous signals. A type
+/// that the source has too is one entry.
+fn append<'a>(
+    own: usize,
+    w: &mut WordUnit,
+    first: usize,
+    added: Vec<Type>,
+    objects: impl Iterator<Item = &'a mut Object>,
+) {
+    if added.is_empty() {
+        return;
+    }
+    let id = |i: usize| TypeId((own + i) as u32);
+    let mut known: FastMap<Type, TypeId> = FastMap::default();
+    known.extend(w.types[..first].iter().cloned().zip((0..).map(id)));
+    let rest = w.types.split_off(first);
+    // The new number of each, by the one so far.
+    let mut place: Vec<TypeId> = vec![id(0); added.len()];
+    place.extend((0..first).map(id));
+    let to = |place: &[TypeId], t: TypeId| match t.index().checked_sub(own) {
+        Some(i) => place[i],
+        None => t,
+    };
+    // Each stands after those it is made of.
+    let from = (0..added.len()).chain(place.len()..);
+    for (i, mut t) in from.zip(added.into_iter().chain(rest)) {
+        match &mut t.kind {
+            TypeKind::Array { element, .. } => *element = to(&place, *element),
+            TypeKind::Record { fields } => {
+                fields.iter_mut().for_each(|f| f.ty = to(&place, f.ty));
+            }
+            _ => {}
+        }
+        let next = id(w.types.len());
+        let new = *known.entry(t).or_insert_with_key(|t| {
+            w.types.push(t.clone());
+            next
+        });
+        match place.get_mut(i) {
+            Some(p) => *p = new,
+            None => place.push(new),
+        }
+    }
+    w.exprs.iter_mut().for_each(|x| x.ty = to(&place, x.ty));
+    w.items.iter_mut().for_each(|x| x.ty = to(&place, x.ty));
+    w.states.iter_mut().for_each(|x| x.ty = to(&place, x.ty));
+    for o in objects {
+        if let Known::Known(t) = &mut o.ty {
+            *t = to(&place, *t);
         }
     }
 }
