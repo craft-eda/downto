@@ -604,6 +604,15 @@ pub(crate) fn imports_before(db: &dyn Db, scope: ScopeId, pos: Pos) -> u32 {
     imports_before_in(&table(db, scope.arena), scope.region, pos)
 }
 
+/// Whether an alias without a signature stands in the region of `scope`
+/// before `pos`.
+pub(crate) fn alias_before(db: &dyn Db, scope: ScopeId, pos: Pos) -> bool {
+    let t = table(db, scope.arena);
+    let lookup = t.lookup.get(scope.region.0 as usize).copied();
+    let aliases = &t.region(lookup.unwrap_or(scope.region)).aliases;
+    aliases.first().is_some_and(|(p, _)| *p < pos)
+}
+
 /// [`imports_before`] with the table of the region's arena at hand.
 pub(crate) fn imports_before_in(t: &Table, region: RegionId, pos: Pos) -> u32 {
     let uses = &t.region(region).uses;

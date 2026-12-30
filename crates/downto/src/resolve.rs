@@ -65,8 +65,8 @@ pub use imports::{
     exported_query, exports_query, generic_unit_query, region_imports_query,
 };
 pub(crate) use imports::{
-    imports_before, is_uninstantiated_subprogram, no_type_mark, undenoted, uninstantiated_package,
-    uninstantiated_unit,
+    alias_before, imports_before, is_uninstantiated_subprogram, no_type_mark, undenoted,
+    uninstantiated_package, uninstantiated_unit,
 };
 pub use instances::{holding_cycles_query, instance_cycles_query, instantiated_packages_query};
 pub use report::{

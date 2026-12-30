@@ -311,6 +311,11 @@ pub fn arena_depth(db: &dyn Db, arena: Arena) -> u32 {
     depth
 }
 
+/// How deeply `region` of `arena` is nested, as [`decl_depth`] counts.
+pub(crate) fn region_depth(db: &dyn Db, arena: Arena, region: RegionId) -> u32 {
+    arena_depth(db, arena) + region_path(db, arena, region).len() as u32
+}
+
 /// How deeply the region declaring `key` is nested: the depth of its
 /// arena and its region path. A declaration of a deeper region hides a
 /// homograph of an enclosing one (LRM 12.3); an architecture or package
