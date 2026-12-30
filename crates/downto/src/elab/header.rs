@@ -667,7 +667,7 @@ pub(super) fn elaborate(
                 Some((sub, res, ty)) => {
                     ev.bind_instance(k.clone(), DeclVal::Subtype(Ok(sub.clone())));
                     out_generics.push((k.clone(), Generic::Type { sub, res }));
-                    out_types.types.extend(ty.map(|t| (k.clone(), t)));
+                    out_types.types.push((k.clone(), ty));
                 }
                 None => out_generics.push((k.clone(), Generic::Other)),
             }
@@ -1605,13 +1605,15 @@ fn default_subprogram(
 /// The subtype the actual of a generic type denotes, how it is resolved
 /// and how typing names it: from an actual subtype indication of the map,
 /// evaluated in the enclosing block, or from the local generic type of a
-/// component.
+/// component. None where typing names none, as for a type mark in
+/// parentheses, whatever evaluation makes of it: an actual denotes a subtype
+/// to every stage or to none.
 fn type_actual(
     db: &dyn Db,
     project: Project,
     slot: &Slot,
     actuals: &mut Actuals<'_, '_>,
-) -> Option<(Sub, super::drivers::Res, Option<TypeActual>)> {
+) -> Option<(Sub, super::drivers::Res, TypeActual)> {
     match (slot, actuals) {
         (
             Slot::Whole(x),
@@ -1626,17 +1628,16 @@ fn type_actual(
             },
         ) => {
             let sub = ev.indication(*x).ok()?;
+            let named = crate::ty::type_actual(db, project, *arena, *x).0?;
+            let named = super::typed::type_actual(db, named, scope.types);
             let r = super::drivers::actual_resolution(db, project, types, exprs, res, *x);
-            let named = crate::ty::type_actual(db, project, *arena, *x).0;
-            let named = named.map(|s| super::typed::type_actual(db, s, scope.types));
             Some((sub, r, named))
         }
         (Slot::Local(i), Actuals::Bound { locals, .. }) => {
             match &locals.generics.get(*i)?.generic {
                 Some(Generic::Type { sub, res }) => {
-                    let named = locals.types.as_ref();
-                    let named = named.and_then(|t| t.get(&locals.generics[*i].key));
-                    Some((sub.clone(), res.clone(), named.cloned()))
+                    let named = locals.types.as_ref()?.get(&locals.generics[*i].key)?;
+                    Some((sub.clone(), res.clone(), named.clone()))
                 }
                 _ => None,
             }
