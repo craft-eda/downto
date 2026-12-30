@@ -1668,9 +1668,14 @@ impl<'a> Ev<'a> {
                 _ => break,
             };
         }
-        // Only an object has elements and slices (LRM 8.4, 8.5): those of a type
-        // are an error.
-        if !parts.is_empty() && self.names_subtype(at) {
+        // Only an object has elements and slices (LRM 8.3 to 8.5): those of a
+        // type are an error, also where an attribute denotes it, as in
+        // `o'subtype(1)'subtype`.
+        let attribute = matches!(
+            self.expr(at),
+            Expr::Attribute { designator: Some(d), .. } if SubtypeOf::named(d.as_str()).is_some()
+        );
+        if !parts.is_empty() && (attribute || self.names_subtype(at)) {
             return Err(Stop::NotStatic(Why::Typing));
         }
         let mut s = self.whole_object(at)?;
