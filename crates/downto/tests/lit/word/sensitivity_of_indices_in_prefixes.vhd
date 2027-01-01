@@ -30,16 +30,19 @@
 -- CHECK: process both in block 0 at t.vhd:{{[0-9.]+}}: items 8
 -- CHECK: item 8: assign q(6) : type 1, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK: data: select (i = 1): ((mem(i).d and expr 48.d) and expr 48.s(0)), else c
+-- CHECK: process external in block 0 at t.vhd:{{[0-9.]+}}: items 9
+-- CHECK: item 9: assign q(7) : type 1, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK: data: mem(k).d
 -- CHECK: process target in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a target with an index that is not static is not lowered by this version of the stage
 -- CHECK: without item: z
--- CHECK: sources of q: item 0, item 1, item 2, item 4, item 5, item 6, item 8; unresolved
+-- CHECK: sources of q: item 0, item 1, item 2, item 4, item 5, item 6, item 8, item 9; unresolved
 -- CHECK: sources of y: item 3; unresolved
 -- CHECK: sources of n: item 7; unresolved
--- CHECK: sources of z: process 10; unresolved
+-- CHECK: sources of z: process 11; unresolved
 -- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0700]: process target has no items: a target with an index that is not static is not lowered by this version of the stage (in work.top(rtl))
 -- FILE: t.vhd
 entity top is
-  port (i, j, k, l : in integer range 0 to 3; c : in bit; q : out bit_vector(0 to 6);
+  port (i, j, k, l : in integer range 0 to 3; c : in bit; q : out bit_vector(0 to 7);
         y : out bit_vector(3 downto 0); n : out integer; z : out bit_vector(0 to 1));
 end entity;
 architecture rtl of top is
@@ -65,5 +68,6 @@ begin
   length : n <= mem(i).s'length;
   -- The set has i by the condition, and j once.
   both : q(6) <= mem(i).d and mem(j).d and mem(j).s(0) when i = 1 else c;
+  external : q(7) <= << signal mem : recs >>(k).d;
   target : z(mem(l).k mod 2) <= c;
 end architecture;
