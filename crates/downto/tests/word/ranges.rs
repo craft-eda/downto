@@ -4,33 +4,122 @@
 use super::{Counts, check_report, words};
 use downto::SourceId;
 use downto::api::{ElabRequest, Intrinsics, Session, WordLimits};
-use downto::design::{self, DesignUnit, ExprId, IndexRange, Init, Known, TypeKind, Value};
+use downto::design::{
+    self, Bounds, DesignUnit, DynamicRange, ExprId, IndexRange, Init, Known, Range, TypeKind, Value,
+};
 use downto::word::{ExprKind, ItemKind, Outcome, WordUnit};
 use std::fmt::Write as _;
 
-/// Check that no index or slice is one of a choice whose subtype leaves the
-/// index range open: its values can have different ones.
-pub fn check(d: &DesignUnit, w: &WordUnit) {
-    let is_choice = |mut x: ExprId| loop {
-        let e = &w.exprs[x.index()];
-        let TypeKind::Array { indexes, .. } = &w.ty(d, e.ty).kind else {
-            return false;
-        };
-        if indexes.iter().all(|i| i.range != IndexRange::Open) {
-            return false;
-        }
-        x = match &e.kind {
-            ExprKind::Select { .. } | ExprKind::Case { .. } => return true,
-            ExprKind::Design(design::ExprKind::Convert(y) | design::ExprKind::Qualify(y)) => *y,
-            _ => return false,
+/// A level into a composite value: an element of an array, or a field.
+#[derive(Clone, Copy, PartialEq)]
+enum Level {
+    Element,
+    Field(u32),
+}
+
+fn is_open(d: &DesignUnit, w: &WordUnit, x: ExprId) -> bool {
+    matches!(&w.ty(d, w.exprs[x.index()].ty).kind, TypeKind::Array { indexes, .. }
+        if indexes.iter().any(|i| !matches!(i.range, IndexRange::Static(_))))
+}
+
+/// The index ranges that the array at `way` in the value `x` can have, as far
+/// as the subtypes and literals in it tell. The first level of `way` is its
+/// last entry.
+fn ranges_of(d: &DesignUnit, w: &WordUnit, x: ExprId, mut way: Vec<Level>, out: &mut Vec<Range>) {
+    let e = &w.exprs[x.index()];
+    let mut ty = w.ty(d, e.ty);
+    let mut levels = way.iter().rev();
+    let array = loop {
+        ty = match (&ty.kind, levels.next()) {
+            (TypeKind::Array { element, .. }, Some(Level::Element)) => w.ty(d, *element),
+            (TypeKind::Record { fields }, Some(Level::Field(f))) => w.ty(d, fields[*f as usize].ty),
+            (k, _) => break k,
         };
     };
-    for e in &w.exprs {
-        if let ExprKind::Design(
-            design::ExprKind::Index { prefix, .. } | design::ExprKind::Slice { prefix, .. },
-        ) = &e.kind
-        {
-            assert!(!is_choice(*prefix), "an index into {:?}", w.exprs[prefix.index()]);
+    if let TypeKind::Array { indexes, .. } = array
+        && let [i] = indexes.as_slice()
+        && let IndexRange::Static(r) = i.range
+    {
+        return out.push(r);
+    }
+    let own = |x: ExprId| w.ty(d, w.exprs[x.index()].ty).base == w.ty(d, e.ty).base;
+    match &e.kind {
+        ExprKind::Select { arms, otherwise } => {
+            for x in arms.iter().map(|a| a.value).chain([*otherwise]) {
+                ranges_of(d, w, x, way.clone(), out);
+            }
+        }
+        ExprKind::Case { alternatives, .. } => {
+            for a in alternatives {
+                ranges_of(d, w, a.value, way.clone(), out);
+            }
+        }
+        ExprKind::Update { base, .. } => ranges_of(d, w, *base, way, out),
+        ExprKind::Design(k) => match k {
+            design::ExprKind::Qualify(x) | design::ExprKind::Convert(x) => ranges_of(d, w, *x, way, out),
+            design::ExprKind::Field { prefix, field } => {
+                way.push(Level::Field(*field));
+                ranges_of(d, w, *prefix, way, out);
+            }
+            design::ExprKind::Index { prefix, .. } => {
+                way.push(Level::Element);
+                ranges_of(d, w, *prefix, way, out);
+            }
+            design::ExprKind::Aggregate(list) => {
+                let Some(level) = way.pop() else { return };
+                for (i, a) in list.iter().enumerate() {
+                    let is_it = match (level, a.choices.as_slice()) {
+                        (Level::Field(f), []) => i == f as usize,
+                        (Level::Field(f), list) => list.contains(&design::Choice::Field(f)),
+                        _ => true,
+                    };
+                    let mut way = way.clone();
+                    if level == Level::Element && own(a.value) {
+                        way.push(level);
+                    }
+                    if is_it {
+                        ranges_of(d, w, a.value, way, out);
+                    }
+                }
+            }
+            design::ExprKind::Value(Value::Array(a)) if way.is_empty() => out.extend(a.ranges.first()),
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+/// Check that an index or slice has a prefix whose index range the item tells:
+/// in a subtype, in a literal or as the bounds of a slice. It is never an array
+/// that has one of several index ranges, also where that is an element of a
+/// composite value.
+pub fn check(d: &DesignUnit, w: &WordUnit) {
+    let is_told = |mut x: ExprId| {
+        while is_open(d, w, x) {
+            x = match &w.exprs[x.index()].kind {
+                ExprKind::Design(k) => match k {
+                    design::ExprKind::Qualify(x) | design::ExprKind::Convert(x) => *x,
+                    design::ExprKind::Value(_)
+                    | design::ExprKind::Slice { range: Bounds::Dynamic(DynamicRange::Bounds { .. }), .. } => return true,
+                    _ => return false,
+                },
+                _ => return false,
+            };
+        }
+        true
+    };
+    for (i, e) in w.exprs.iter().enumerate() {
+        let ExprKind::Design(k) = &e.kind else { continue };
+        if let design::ExprKind::Index { prefix, .. } | design::ExprKind::Slice { prefix, .. } = k {
+            assert!(is_told(*prefix), "an index into {:?}", w.exprs[prefix.index()]);
+        }
+        if let design::ExprKind::Index { .. } | design::ExprKind::Field { .. } = k {
+            let x = ExprId(i as u32);
+            if is_open(d, w, x) {
+                let mut list = Vec::new();
+                ranges_of(d, w, x, Vec::new(), &mut list);
+                assert!(list.iter().all(|r| *r == list[0]), "{e:?} has the index ranges {list:?}");
+            }
         }
     }
 }

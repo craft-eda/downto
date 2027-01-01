@@ -257,8 +257,11 @@ pub(super) struct Lower<'a> {
     logic: Option<DeclarationId>,
     /// Whether each expression has an edge in it; empty where none has.
     edges: Vec<bool>,
-    /// The same with an attribute of an index range.
+    /// The same with an attribute of an index range, or an index where a
+    /// subtype leaves it open.
     measures: Vec<bool>,
+    /// Whether each type of the design leaves an index range open.
+    open: Vec<bool>,
     /// Whether the unit has a loop.
     loops: bool,
     /// The mode of each port.
@@ -308,7 +311,7 @@ struct Entries {
     /// By expression of the design.
     copied: FastMap<ExprId, ExprId>,
     /// The index ranges that have been looked for.
-    extents: RefCell<FastMap<ExprId, ranges::Extent>>,
+    extents: RefCell<ranges::Extents>,
     /// The innermost call that is executed.
     call: Option<SpanId>,
 }
@@ -323,11 +326,7 @@ impl Entries {
         if self.copied.capacity() > 256 {
             self.copied = FastMap::default();
         }
-        let extents = self.extents.get_mut();
-        if extents.capacity() > 256 {
-            *extents = FastMap::default();
-        }
-        extents.clear();
+        self.extents.get_mut().clear();
         self.known.clear();
         self.copied.clear();
         self.call = None;
@@ -377,6 +376,7 @@ pub(super) fn unit(
         logic: logic(unit),
         edges: edges::with_edges(unit, &guards),
         measures: ranges::with_measures(unit),
+        open: ranges::open(&unit.types),
         loops: (unit.stmts.iter()).any(|s| matches!(s.kind, StmtKind::Loop { .. })),
         modes,
         guards,
