@@ -15,6 +15,8 @@ const PACKAGED: &str =
     "is an external name of an object of a package in a block, which is not lowered";
 const LONGER: &str =
     "is an external name with more elements than its object has, which is not lowered";
+const UNSETTLED: &str =
+    "is an external name of a signal of the unit whose subtype or resolution is not known";
 
 /// The entries of the objects that external names denote.
 #[derive(Default)]
@@ -153,6 +155,10 @@ impl Build<'_> {
         if packaged || key.instance.is_some() {
             return Ok(Err(PACKAGED));
         }
+        if let Some(n) = self.entered(path, span) {
+            return Ok(Ok(n));
+        }
+        let unknowns = self.unknowns.len();
         // As its declaration says, unless a generic type of another unit is there.
         let of = self.indication(key).filter(|d| d.base == *ty);
         let of = of.unwrap_or_else(|| Subtype::of(ty.clone()));
@@ -172,6 +178,11 @@ impl Build<'_> {
         };
         let own = bind.local.as_ref().filter(|l| l.hops.is_empty());
         let own = own.map(|l| (l.rel.clone(), l.name.clone()));
+        // The entry of an object of the unit does not stay, and nothing else
+        // would name what is not known of it.
+        if own.is_some() && self.unknowns.len() > unknowns {
+            return Ok(Err(UNSETTLED));
+        }
         Ok(Ok(self.outside_unit(path, own, (kind, t, None), span)))
     }
 
@@ -184,21 +195,28 @@ impl Build<'_> {
         (kind, ty, init): (ObjectKind, Known<TypeId>, Option<Init>),
         span: SpanId,
     ) -> Named {
-        let next = GlobalId(self.globals.len() as u32);
-        let known = &mut self.externals.known;
-        let (id, _) = *known.entry(path.clone()).or_insert((next, own));
-        if id == next {
-            self.globals.push(Global {
-                origin: GlobalOrigin::External(Known::Known(path.clone())),
-                kind,
-                ty,
-                init,
-                span,
-            });
+        if let Some(n) = self.entered(path, span) {
+            return n;
         }
-        let ty = self.globals[id.index()].ty;
+        let id = GlobalId(self.globals.len() as u32);
+        self.externals.known.insert(path.clone(), (id, own));
+        self.globals.push(Global {
+            origin: GlobalOrigin::External(Known::Known(path.clone())),
+            kind,
+            ty,
+            init,
+            span,
+        });
         let expr = self.expr(ty, ExprKind::Global(id), span);
         Named { expr, ty }
+    }
+
+    /// The name of the object at `path`, if it has an entry.
+    fn entered(&mut self, path: &str, span: SpanId) -> Option<Named> {
+        let id = self.externals.known.get(path)?.0;
+        let ty = self.globals[id.index()].ty;
+        let expr = self.expr(ty, ExprKind::Global(id), span);
+        Some(Named { expr, ty })
     }
 
     /// How the type `seen` of a name compares with the type `own` of its
