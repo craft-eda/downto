@@ -3205,6 +3205,11 @@ impl<'a> Walker<'a> {
                 Den::Silent
             }
             Den::Value => {
+                if want == Want::Type {
+                    self.record(site.clone(), s, Res::Unresolved);
+                    self.issue(code::WRONG_KIND, site, element_is_no_type(s, "a value"));
+                    return Den::Silent;
+                }
                 self.record(site, s, Res::Deferred(Defer::Field));
                 Den::Value
             }
@@ -3235,6 +3240,22 @@ impl<'a> Walker<'a> {
                             self.record(site, s, Res::Overloaded(found.clone().into()));
                         }
                         Den::Defs(found)
+                    }
+                    Selected::Deferred if want == Want::Type => {
+                        self.record(site.clone(), s, Res::Unresolved);
+                        // An alias in error is reported where it is declared.
+                        let reported = matches!(defs.as_slice(), [Def::Decl(k)]
+                            if matches!(super::visible::decl_kind(self.db, &defs[0]),
+                                Some(DeclKind::Alias { signature: false, .. }))
+                                && super::visible::alias_reported(self.db, self.project, k));
+                        if !reported {
+                            let prefix = match defs.as_slice() {
+                                [def] => super::visible::what(self.db, def),
+                                _ => "a call".to_owned(),
+                            };
+                            self.issue(code::WRONG_KIND, site, element_is_no_type(s, &prefix));
+                        }
+                        Den::Silent
                     }
                     Selected::Deferred => {
                         self.record(site, s, Res::Deferred(Defer::Field));
@@ -4151,6 +4172,13 @@ fn class_word(c: crate::hir::EntityClass) -> &'static str {
         C::Property => "property",
         C::Sequence => "sequence",
     }
+}
+
+/// The message for a type mark that selects `suffix` from the value or the
+/// call that `prefix` describes: such a name denotes an element of a record or
+/// of what an access value designates (LRM 8.3), never a type.
+fn element_is_no_type(suffix: &Name, prefix: &str) -> String {
+    format!("{suffix} is selected from {prefix}, so the name denotes no type or subtype (LRM 8.3)")
 }
 
 /// Whether two specifications are the same sequence of lexical elements
