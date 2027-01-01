@@ -7,18 +7,88 @@
 //! are equivalent to a process (11.4 to 11.6), of an actual that is an
 //! expression (6.5.6.3) and of a wait statement with a condition and no
 //! sensitivity clause. Each signal that one of them leaves out is an issue.
-use super::calls::{Call, body_calls};
-use super::parents;
-use crate::base::{FastMap, FastSet, strict};
-use crate::db::{Db, Project};
-use crate::elab::process::{self, Also, Lsp, Rule, Sens};
-use crate::elab::reads;
+use super::process::{self, Also, Lsp, Rule, Sens};
+use super::reads;
+use crate::base::{Diagnostic, FastMap, FastSet, strict};
+use crate::db::{Db, Origin, Project, SourceFile};
 use crate::eval::{Issue, Loc, Severity};
 use crate::hir::{self, Actual, BodyId, Expr, ExprId, StmtKind};
-use crate::resolve::Arena;
+use crate::index::{FileAstId, UnitSource, file_units};
+use crate::resolve::{self, Arena};
+use crate::validate::{self, Call, EvalReport, body_calls};
+use std::sync::Arc;
+
+/// [`validate::report`] with the signals that the sets leave out, which are
+/// looked for in strict mode only.
+pub fn eval_report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
+    let mut out = validate::report(db, project, bundled);
+    if !project.strict(db) {
+        return out;
+    }
+    let types = &mut out.exprs.types;
+    for &file in project.files(db).iter() {
+        let list = match file.origin(db) {
+            Origin::Bundled(_) if !bundled => continue,
+            Origin::Bundled(_) => &mut types.bundled,
+            _ => &mut types.diagnostics,
+        };
+        let path = file.path(db);
+        let own = of_file(db, project, file).into_iter();
+        list.extend(own.map(|d| (path.clone(), d)));
+    }
+    validate::sort_by_path(&mut types.diagnostics);
+    validate::sort_by_path(&mut types.bundled);
+    out
+}
+
+/// [`validate::file_diagnostics_query`] with the same, equal to what
+/// [`eval_report`] gives for the file.
+#[salsa::tracked(returns(clone))]
+pub fn file_report_query(db: &dyn Db, project: Project, file: SourceFile) -> Arc<Vec<Diagnostic>> {
+    let out = validate::file_diagnostics_query(db, project, file);
+    if !project.strict(db) || matches!(file.origin(db), Origin::Bundled(_)) {
+        return out;
+    }
+    let path = file.path(db);
+    let own = of_file(db, project, file).into_iter();
+    let mut own: Vec<(Arc<str>, Diagnostic)> = own.map(|d| (path.clone(), d)).collect();
+    if own.is_empty() {
+        return out;
+    }
+    strict::apply(&mut own, true);
+    own.extend(out.iter().map(|d| (path.clone(), d.clone())));
+    validate::sort_by_path(&mut own);
+    Arc::new(own.into_iter().map(|(_, d)| d).collect())
+}
+
+fn of_file(db: &dyn Db, project: Project, file: SourceFile) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for s in file_units(db, file).units() {
+        if resolve::unit_id(db, UnitSource { file, ast: s.ast }).is_some() {
+            out.extend(unit_query(db, project, file, s.ast).iter().cloned());
+        }
+    }
+    out
+}
+
+/// The diagnostics of the unit `ast` of `file`.
+#[salsa::tracked(returns(clone))]
+pub fn unit_query(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+    ast: FileAstId,
+) -> Arc<Vec<Diagnostic>> {
+    let mut out = Vec::new();
+    for arena in validate::arenas(db, UnitSource { file, ast }) {
+        let own = issues(db, project, arena).into_iter();
+        out.extend(own.map(|i| validate::issue_diagnostic(db, arena, i)));
+    }
+    Arc::new(out)
+}
 
 /// The issues of the statements of `arena`.
-pub(super) fn issues(db: &dyn Db, project: Project, arena: Arena) -> Vec<Issue> {
+fn issues(db: &dyn Db, project: Project, arena: Arena) -> Vec<Issue> {
     let Arena::Body(id) = arena else {
         return Vec::new();
     };
@@ -95,9 +165,9 @@ fn leaves_out(db: &dyn Db, project: Project, id: BodyId) -> bool {
 #[salsa::tracked(returns(ref))]
 pub fn left_out_query(db: &dyn Db, project: Project) -> FastSet<BodyId> {
     db.note_execution("left out of sensitivity");
-    let calls = parents::calls_of_processes(db, project);
+    let calls = validate::calls_of_processes(db, project);
     let calls: Vec<&Call> = calls.iter().flat_map(|c| c.iter()).collect();
-    parents::leading(db, project, &calls, |b| has_left_out(db, project, b))
+    validate::leading(db, project, &calls, |b| has_left_out(db, project, b))
 }
 
 /// Whether the body `id` itself can have a read that the rule leaves out. A

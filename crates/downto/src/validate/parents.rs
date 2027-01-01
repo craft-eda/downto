@@ -121,7 +121,7 @@ pub fn readers_query(db: &dyn Db, project: Project) -> Readers {
 
 /// The calls of the processes with `all` of each unit that is not of a library
 /// that comes with the tool.
-pub(super) fn calls_of_processes(db: &dyn Db, project: Project) -> Vec<Arc<[Call]>> {
+pub(crate) fn calls_of_processes(db: &dyn Db, project: Project) -> Vec<Arc<[Call]>> {
     let mut calls: Vec<Arc<[Call]>> = Vec::new();
     for &file in project.files(db).iter() {
         if matches!(file.origin(db), Origin::Bundled(_)) {
@@ -138,7 +138,7 @@ pub(super) fn calls_of_processes(db: &dyn Db, project: Project) -> Vec<Arc<[Call
 
 /// The bodies that are `wanted` or call one of these, of those that `calls`
 /// lead to.
-pub(super) fn leading(
+pub(crate) fn leading(
     db: &dyn Db,
     project: Project,
     calls: &[&Call],

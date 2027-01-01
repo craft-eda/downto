@@ -51,10 +51,11 @@ mod drivers;
 mod external;
 mod generate;
 mod header;
+mod left_out;
 mod local;
 mod parts;
 pub(crate) mod process;
-pub(crate) mod reads;
+mod reads;
 mod show;
 
 pub use block::elab_block_query;
@@ -66,6 +67,7 @@ pub use external::{
 };
 pub(crate) use header::converted_object;
 pub(crate) use header::{Slot, interface};
+pub use left_out::{eval_report, file_report_query, left_out_query, unit_query};
 pub(crate) use parts::{At, ByFormal, Piece};
 pub use process::{process_shape_query, shapes_query};
 pub use reads::{reached_query, reads_query};
@@ -365,7 +367,7 @@ pub(crate) fn report_with(
     nodes: bool,
 ) -> Result<ElabReport, String> {
     let root = root_unit(db, project, req)?;
-    let eval = crate::validate::report(db, project, false);
+    let eval = eval_report(db, project, false);
     let meter = eval::Meter::new(project.max_work(db).unwrap_or(u64::MAX));
     // The hierarchy is walked once, and again while binding its external
     // names changes what an instance's header holds: the value of an

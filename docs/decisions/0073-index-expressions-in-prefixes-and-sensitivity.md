@@ -39,6 +39,8 @@ Consequences:
 - An event on `i` runs such a process by default. This can be seen where the process has another effect than its value, as a report, or an assignment that drops a pending transaction.
 - A procedure call has only the actuals of mode `in` and `inout` in the set of `all` (LRM 11.3), so an index in an actual of mode `out` is in neither list.
 - Limit: strict mode compares names by their form to find that the set has a signal already. Where one is a part with an index that is an operation or the name of a constant in one place and a literal in another, as `idx(0)` and `idx(zero)`, or is named through an alias, it can report a signal that the set has.
+- The signals are looked for in strict mode only, so the default mode has no cost. The check is in the module of elaboration, which has the rule, and adds to the reports of evaluation.
+- Limit: the check follows the calls of a process only if one of them leads to a read of this form. Then it follows all of them for each such process, as elaboration does for its set.
 - Revert path: nothing is stored outside a session. Reverting the commit gives version 5 back.
 
 This record supersedes the statement of 0061 that the signals in the index expressions of the prefix of a selected name or slice name are left out without a diagnostic, and nothing else of it.
