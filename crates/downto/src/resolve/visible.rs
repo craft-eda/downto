@@ -1682,7 +1682,7 @@ pub(super) fn needs_signature(db: &dyn Db, def: &Def) -> bool {
 /// Whether the alias `key`, which has no signature, is in error where it is
 /// declared: its name does not resolve, as opposed to one that denotes part
 /// of an object, or denotes only what needs a signature.
-pub(super) fn alias_reported(db: &dyn Db, project: Project, key: &DeclKey) -> bool {
+fn alias_reported(db: &dyn Db, project: Project, key: &DeclKey) -> bool {
     let Some((_, d)) = decl_of(db, key) else {
         return true;
     };

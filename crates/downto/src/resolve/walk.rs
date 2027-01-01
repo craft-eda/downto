@@ -3205,11 +3205,6 @@ impl<'a> Walker<'a> {
                 Den::Silent
             }
             Den::Value => {
-                if want == Want::Type {
-                    self.record(site.clone(), s, Res::Unresolved);
-                    self.issue(code::WRONG_KIND, site, element_is_no_type(s, "a value"));
-                    return Den::Silent;
-                }
                 self.record(site, s, Res::Deferred(Defer::Field));
                 Den::Value
             }
@@ -3241,20 +3236,15 @@ impl<'a> Walker<'a> {
                         }
                         Den::Defs(found)
                     }
-                    Selected::Deferred if want == Want::Type => {
+                    Selected::Deferred
+                        if want == Want::Type && defs.iter().all(|d| is_value(self.db, d)) =>
+                    {
                         self.record(site.clone(), s, Res::Unresolved);
-                        // An alias in error is reported where it is declared.
-                        let reported = matches!(defs.as_slice(), [Def::Decl(k)]
-                            if matches!(super::visible::decl_kind(self.db, &defs[0]),
-                                Some(DeclKind::Alias { signature: false, .. }))
-                                && super::visible::alias_reported(self.db, self.project, k));
-                        if !reported {
-                            let prefix = match defs.as_slice() {
-                                [def] => super::visible::what(self.db, def),
-                                _ => "a call".to_owned(),
-                            };
-                            self.issue(code::WRONG_KIND, site, element_is_no_type(s, &prefix));
-                        }
+                        let prefix = super::visible::what(self.db, &defs[0]);
+                        let message = format!(
+                            "{s} is selected from {prefix}, so the name denotes no type or subtype (LRM 8.3)"
+                        );
+                        self.issue(code::WRONG_KIND, site, message);
                         Den::Silent
                     }
                     Selected::Deferred => {
@@ -4174,11 +4164,23 @@ fn class_word(c: crate::hir::EntityClass) -> &'static str {
     }
 }
 
-/// The message for a type mark that selects `suffix` from the value or the
-/// call that `prefix` describes: such a name denotes an element of a record or
-/// of what an access value designates (LRM 8.3), never a type.
-fn element_is_no_type(suffix: &Name, prefix: &str) -> String {
-    format!("{suffix} is selected from {prefix}, so the name denotes no type or subtype (LRM 8.3)")
+/// Whether `def` is an object or a subprogram, so that a name which selects from
+/// it, and is no expanded name, denotes an element or a method (LRM 8.3). Not
+/// so for an alias, which can denote a construct around the place or something
+/// that is not known.
+fn is_value(db: &dyn Db, def: &Def) -> bool {
+    matches!(
+        super::visible::decl_kind(db, def),
+        Some(
+            DeclKind::Subprogram { .. }
+                | DeclKind::InterfaceSubprogram { .. }
+                | DeclKind::Constant { .. }
+                | DeclKind::Signal(_)
+                | DeclKind::Variable { .. }
+                | DeclKind::File
+                | DeclKind::InterfaceObject { .. }
+        )
+    )
 }
 
 /// Whether two specifications are the same sequence of lexical elements
