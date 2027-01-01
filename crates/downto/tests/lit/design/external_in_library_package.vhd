@@ -1,6 +1,6 @@
 -- An external name in a library package is unknown, by an alias and in a
--- subprogram. One in a package of the design entity is the object (DS-5, DS-12, LRM
--- 8.7).
+-- subprogram. One in a subprogram of a package of the design entity is the object
+-- (DS-5, DS-12, LRM 8.7).
 -- RUN: downto design --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: unit 0: work.leaf(rtl)
 -- CHECK: signal s : type 0, unresolved at t.vhd:{{[0-9.]+}}
