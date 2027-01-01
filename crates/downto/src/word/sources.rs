@@ -177,7 +177,8 @@ fn has_external(db: &dyn Db, project: Project) -> bool {
     let files = project.files(db);
     files.iter().any(|&f| {
         f.text(db).contains("<<") && {
-            let mut tokens = crate::db::parse(db, f).tree.tokens();
+            let parsed = crate::db::parse(db, f);
+            let mut tokens = parsed.tree.tokens();
             tokens.any(|t| t.kind() == TokenKind::DoubleLess)
         }
     })
