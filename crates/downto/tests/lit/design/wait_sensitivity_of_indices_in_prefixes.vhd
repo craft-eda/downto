@@ -4,9 +4,9 @@
 -- decision 0073).
 -- RUN: downto design --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: process in block 0: process at t.vhd:{{[0-9.]+}}
--- CHECK: wait on mem; also i; until (mem(i).d = '1') : type 5
+-- CHECK-NEXT: wait on mem; also i; until (mem(i).d = '1') : type 5
 -- CHECK: process in block 0: process at t.vhd:{{[0-9.]+}}
--- CHECK: wait on mem until (mem(i).d = '1') : type 5
+-- CHECK-NEXT: wait on mem until (mem(i).d = '1') : type 5
 -- CHECK: process in block 0: process on mem; also k at t.vhd:{{[0-9.]+}}
 -- FILE: t.vhd
 entity top is

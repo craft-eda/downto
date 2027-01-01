@@ -19,7 +19,7 @@
 -- CHECK-NEXT: sensitivity mem, q(5); also i
 -- CHECK: asserted: assertion
 -- CHECK-NEXT: sensitivity mem; also i
--- CHECK: length: assignment
+-- CHECK-NEXT: length: assignment
 -- CHECK-NEXT: sensitivity mem
 -- CHECK-NOT: also
 -- CHECK: both: assignment

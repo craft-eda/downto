@@ -14,13 +14,13 @@
 -- CHECK: process both in block 0: assignment on mem, j, i, c at t.vhd:{{[0-9.]+}}
 -- CHECK: process target in block 0: assignment on mem, c; also l at t.vhd:{{[0-9.]+}}
 -- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
--- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
--- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
--- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
--- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal j, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
--- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
--- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
--- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal l, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal j, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal l, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
 -- FILE: t.vhd
 entity top is
   port (i, j, k, l : in integer range 0 to 3; c : in bit; q : out bit_vector(0 to 6);

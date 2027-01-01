@@ -3,18 +3,18 @@
 -- names alone (WS-5, LRM 10.2, decision 0073).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: items 0
--- CHECK: item 0: latch q : type 1, start wait on mem, i, from t.vhd:{{[0-9.]+}}
--- CHECK: enable: (expr 2.d = '1')
--- CHECK: data: expr 2.e
+-- CHECK-NEXT: item 0: latch q : type 1, start wait on mem, i, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: enable: (expr 2.d = '1')
+-- CHECK-NEXT: data: expr 2.e
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (sensitivity) at t.vhd:{{[0-9.]+}}: the process does not wait for i
--- CHECK: without item: r
--- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: items 1
--- CHECK: item 1: assign t : type 1, start run, from t.vhd:{{[0-9.]+}}
--- CHECK: data: mem(k).e
--- CHECK: sources of q: item 0; unresolved
--- CHECK: sources of r: process 1; unresolved
--- CHECK: sources of t: item 1; unresolved
--- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0713]: the driver of r has no item: the process does not wait for i (in work.top(rtl))
+-- CHECK-NEXT: without item: r
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 1
+-- CHECK-NEXT: item 1: assign t : type 1, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: mem(k).e
+-- CHECK-NEXT: sources of q: item 0; unresolved
+-- CHECK-NEXT: sources of r: process 1; unresolved
+-- CHECK-NEXT: sources of t: item 1; unresolved
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0713]: the driver of r has no item: the process does not wait for i (in work.top(rtl))
 -- FILE: t.vhd
 entity top is
   port (i, k : in integer range 0 to 3; q, r, t : out bit);

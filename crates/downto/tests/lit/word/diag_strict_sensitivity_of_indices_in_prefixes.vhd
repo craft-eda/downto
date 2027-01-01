@@ -3,46 +3,46 @@
 -- DT0921).
 -- RUN: not downto word --strict --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: process element in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
--- CHECK: without item: q(0)
--- CHECK: process every in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
--- CHECK: without item: q(1)
--- CHECK: process indexed in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
--- CHECK: without item: q(2)
--- CHECK: process slice in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
--- CHECK: without item: y
--- CHECK: process nested in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
--- CHECK: without item: q(3)
--- CHECK: process actual in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
--- CHECK: without item: q(4)
--- CHECK: process called in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
--- CHECK: without item: q(5)
--- CHECK: process asserted in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
--- CHECK: process length in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
--- CHECK: without item: n
--- CHECK: process both in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
--- CHECK: without item: q(6)
--- CHECK: process target in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
--- CHECK: without item: z
--- CHECK: not yet emitted: sources of signals (WS-10)
--- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0700]: process element has no items: the run has an error, and only a design without one has items (in work.top(rtl))
--- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
--- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0700]: process every has no items: the run has an error, and only a design without one has items (in work.top(rtl))
--- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
--- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0700]: process indexed has no items: the run has an error, and only a design without one has items (in work.top(rtl))
--- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0700]: process slice has no items: the run has an error, and only a design without one has items (in work.top(rtl))
--- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
--- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0700]: process nested has no items: the run has an error, and only a design without one has items (in work.top(rtl))
--- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
--- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0700]: process actual has no items: the run has an error, and only a design without one has items (in work.top(rtl))
--- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal j, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
--- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0700]: process called has no items: the run has an error, and only a design without one has items (in work.top(rtl))
--- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
--- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0700]: process asserted has no items: the run has an error, and only a design without one has items (in work.top(rtl))
--- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
--- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0700]: process length has no items: the run has an error, and only a design without one has items (in work.top(rtl))
--- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0700]: process both has no items: the run has an error, and only a design without one has items (in work.top(rtl))
--- CHECK: t.vhd:{{[0-9.]+}}: warning[DT0700]: process target has no items: the run has an error, and only a design without one has items (in work.top(rtl))
--- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal l, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
+-- CHECK-NEXT: without item: q(0)
+-- CHECK-NEXT: process every in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
+-- CHECK-NEXT: without item: q(1)
+-- CHECK-NEXT: process indexed in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
+-- CHECK-NEXT: without item: q(2)
+-- CHECK-NEXT: process slice in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
+-- CHECK-NEXT: without item: y
+-- CHECK-NEXT: process nested in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
+-- CHECK-NEXT: without item: q(3)
+-- CHECK-NEXT: process actual in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
+-- CHECK-NEXT: without item: q(4)
+-- CHECK-NEXT: process called in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
+-- CHECK-NEXT: without item: q(5)
+-- CHECK-NEXT: process asserted in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
+-- CHECK-NEXT: process length in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
+-- CHECK-NEXT: without item: n
+-- CHECK-NEXT: process both in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
+-- CHECK-NEXT: without item: q(6)
+-- CHECK-NEXT: process target in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
+-- CHECK-NEXT: without item: z
+-- CHECK-NEXT: not yet emitted: sources of signals (WS-10)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process element has no items: the run has an error, and only a design without one has items (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process every has no items: the run has an error, and only a design without one has items (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process indexed has no items: the run has an error, and only a design without one has items (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process slice has no items: the run has an error, and only a design without one has items (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process nested has no items: the run has an error, and only a design without one has items (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process actual has no items: the run has an error, and only a design without one has items (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal j, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process called has no items: the run has an error, and only a design without one has items (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process asserted has no items: the run has an error, and only a design without one has items (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process length has no items: the run has an error, and only a design without one has items (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process both has no items: the run has an error, and only a design without one has items (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process target has no items: the run has an error, and only a design without one has items (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal l, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
 -- FILE: t.vhd
 entity top is
   port (i, j, k, l : in integer range 0 to 3; c : in bit; q : out bit_vector(0 to 6);
