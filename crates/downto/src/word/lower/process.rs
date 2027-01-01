@@ -24,7 +24,7 @@ use super::cases::{Cases, Test};
 use super::edges::{Edges, Truth};
 use super::flow::{self, End, Goal, Jump, Loop, Names, Written};
 use super::parts::{Assigned, Atoms, Part, joined};
-use super::ranges::{VARIES, is_measure};
+use super::ranges::{Extent, VARIES, is_measure};
 use super::register::Kept;
 use super::stored::{HOLD, STATE};
 use super::{
@@ -1124,25 +1124,23 @@ impl<'a> Lower<'a> {
             true if !self.is_stored(run, atom) => Held::Mixed,
             _ => {
                 let hold = kept.then(|| self.hold(run, atom));
-                let kind = select(conditions, slots, hold);
                 let ty = self.types.of(run.atoms.list[atom].shape);
                 // Only a call leaves values with index ranges of their own.
-                let ty = match run.has_call {
-                    true => self.joined_type(ty, slots),
-                    false => Some(ty),
+                let joined = match run.has_call && self.is_open(ty) {
+                    true => self.joined_values(&mut run.entries, ty, slots),
+                    false => Ok((ty, None)),
                 };
-                match ty {
-                    None => {
-                        later(
-                            faults,
-                            span,
-                            "a function that returns values with different index ranges",
-                        );
+                match joined {
+                    Err(what) => {
+                        later(faults, span, what);
                         Held::Fault
                     }
-                    Some(ty) => kind.map_or(Held::Fault, |kind| {
-                        Held::Value(self.entry(&mut run.entries, ty, kind, span))
-                    }),
+                    Ok((ty, own)) => {
+                        let kind = select(conditions, own.as_deref().unwrap_or(slots), hold);
+                        kind.map_or(Held::Fault, |kind| {
+                            Held::Value(self.entry(&mut run.entries, ty, kind, span))
+                        })
+                    }
                 }
             }
         };
@@ -1158,19 +1156,67 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The type of one of the values `slots` of an object with the subtype `ty`.
-    /// Where that leaves an index range open, the values have to agree on it.
-    fn joined_type(&self, ty: TypeId, slots: &[Slot]) -> Option<TypeId> {
-        if !self.is_open(ty) {
-            return Some(ty);
+    /// The subtype of one of the values `slots` of an object with the subtype
+    /// `ty`, which leaves the index range open, and the slots to join. Where the
+    /// values have the same index range it is that, and where they only have the
+    /// same length it stays open.
+    fn joined_values(
+        &mut self,
+        entries: &mut Entries,
+        ty: TypeId,
+        slots: &[Slot],
+    ) -> Result<(TypeId, Option<Vec<Slot>>), &'static str> {
+        let values = || {
+            slots.iter().filter_map(|s| match s.held {
+                Held::Value(x) => Some(x),
+                _ => None,
+            })
+        };
+        let Some(first) = values().next() else {
+            return Ok((ty, None));
+        };
+        let first = self.out.exprs[first.index()].ty;
+        let extents = values().map(|x| self.extent(entries, x));
+        let to = match Extent::any(extents, true) {
+            Extent::Range(r) => self.types.of(Shape {
+                ty: first,
+                range: Some(r),
+            }),
+            Extent::Length(_) | Extent::Varies(_) => ty,
+            Extent::Unknown => {
+                let mut lengths = values().map(|x| self.extent(entries, x).length());
+                return Err(match lengths.all(|n| n.is_some()) {
+                    true => "a function that returns values with different lengths",
+                    false => {
+                        "a function that returns a value with an index range that is not known"
+                    }
+                });
+            }
+        };
+        // The subtypes of the elements have to be those of the whole.
+        let has_others = |x: ExprId| {
+            let own = self.out.exprs[x.index()].ty;
+            [(to, own), (own, to)]
+                .iter()
+                .any(|(a, b)| self.types.difference(*a, *b) == Difference::Inner)
+        };
+        if values().any(has_others) {
+            return Err("a function that returns values with elements of different index ranges");
         }
-        let mut types = slots.iter().filter_map(|s| match s.held {
-            Held::Value(x) => Some(self.out.exprs[x.index()].ty),
-            _ => None,
-        });
-        let first = types.next()?;
-        let is_same = |t| self.types.difference(first, t) == Difference::None;
-        (!self.is_open(first) && types.all(is_same)).then_some(first)
+        if to == ty || values().all(|x| self.out.exprs[x.index()].ty == to) {
+            return Ok((to, None));
+        }
+        let fit = |s: &Slot| match s.held {
+            Held::Value(x) => {
+                let span = self.out.exprs[x.index()].span;
+                Slot {
+                    held: Held::Value(self.fitted(entries, x, to, span)),
+                    ..*s
+                }
+            }
+            _ => *s,
+        };
+        Ok((to, Some(slots.iter().map(fit).collect())))
     }
 
     /// Whether an item could store what the atom has.
@@ -1306,7 +1352,7 @@ impl<'a> Lower<'a> {
                     );
                     operands(kind, &mut below);
                     if below.is_empty() {
-                        self.build_value::<CALLS>(run, e, &below);
+                        self.build_value::<CALLS>(run, e, &below, faults);
                         continue;
                     }
                     todo.push(Eval::Build(e));
@@ -1316,7 +1362,7 @@ impl<'a> Lower<'a> {
                 Eval::Build(e) => {
                     below.clear();
                     operands(&self.unit.exprs[e.index()].kind, &mut below);
-                    self.build_value::<CALLS>(run, e, &below);
+                    self.build_value::<CALLS>(run, e, &below, faults);
                 }
                 Eval::Short(e) => self.after_left(run, e, &mut todo),
                 Eval::Guard(e, c) => {
@@ -1387,7 +1433,13 @@ impl<'a> Lower<'a> {
     }
 
     /// Give `e` its value, once its operands `below` have theirs.
-    fn build_value<const CALLS: bool>(&mut self, run: &mut Run<'a>, e: ExprId, below: &[ExprId]) {
+    fn build_value<const CALLS: bool>(
+        &mut self,
+        run: &mut Run<'a>,
+        e: ExprId,
+        below: &[ExprId],
+        faults: &mut Faults<'_>,
+    ) {
         let x = &self.unit.exprs[e.index()];
         if CALLS
             && let design::ExprKind::Object(o) = &x.kind
@@ -1397,6 +1449,13 @@ impl<'a> Lower<'a> {
             return run.put(e, value);
         }
         let known = below.iter().all(|b| run.value(*b).is_some());
+        if CALLS
+            && known
+            && let Known::Known(t) = x.ty
+        {
+            let own = (t, &x.kind);
+            self.check_observed(&run.entries, own, |x| run.value(x), x.span, faults);
+        }
         let value = match x.ty {
             Known::Known(ty) if known => {
                 let mut kind = super::renamed(&x.kind, &|x| run.value(x).unwrap_or(x));
@@ -1547,12 +1606,14 @@ impl<'a> Lower<'a> {
             if indexes.iter().any(|i| run.value(*i).is_none()) {
                 return None;
             }
-            let kind = super::renamed(&l.kind, &|x| match x == *prefix {
-                true => value,
-                false => run.value(x).unwrap_or(x),
-            });
-            let mut kind = kind;
-            let ty = self.fixed_ranges(&run.entries, &mut kind, *l.ty.known()?);
+            let of = |x: ExprId| match x == *prefix {
+                true => Some(value),
+                false => run.value(x),
+            };
+            let ty = *l.ty.known()?;
+            self.check_observed(&run.entries, (ty, &l.kind), of, l.span, faults);
+            let mut kind = super::renamed(&l.kind, &|x| of(x).unwrap_or(x));
+            let ty = self.fixed_ranges(&run.entries, &mut kind, ty);
             value = self.entry(&mut run.entries, ty, ExprKind::Design(kind), l.span);
         }
         Some(value)
@@ -1819,13 +1880,22 @@ impl<'a> Lower<'a> {
         if let Some(t) = &mut ty
             && run.has_call
             && self.is_open(*t)
-            && let [p] = pieces.as_slice()
-            && p.path.is_empty()
-            && p.name.end.is_none()
         {
-            match self.range_of_target(run, &p.name) {
-                Some(own) => *t = own,
-                None => later(faults, x.span, "a target without a static index range"),
+            match pieces.as_slice() {
+                [p] if p.path.is_empty() && p.name.end.is_none() => {
+                    match self.range_of_target(run, &p.name) {
+                        Some(own) => *t = own,
+                        None => later(faults, x.span, "a target without a static index range"),
+                    }
+                }
+                // The places in an aggregate are index values.
+                list => {
+                    if list.iter().any(|p| !p.path.is_empty())
+                        && data.is_some_and(|x| self.varies(&run.entries, x))
+                    {
+                        later(faults, x.span, VARIES);
+                    }
+                }
             }
         }
         for p in &pieces {

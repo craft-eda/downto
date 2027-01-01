@@ -5,7 +5,12 @@
 //! index range by those of the operands: LRM 9.2 for the operators, 9.3 for the
 //! other operations, and the bodies of the IEEE packages for what their
 //! functions return.
-use super::{Call, Callee, Entries, Lower};
+//!
+//! The values that one function can return can have different index ranges.
+//! Where they have the same length the result is a choice whose subtype leaves
+//! the index range open. An implicit subtype conversion and the operators take
+//! its elements by position. What would look at its index range is refused.
+use super::{Call, Callee, Entries, Faults, Lower, later};
 use crate::base::FastMap;
 use crate::design::{
     self, Association, BinaryOp, Bounds, Choice, DeclarationId, Direction, DynamicRange, ExprId,
@@ -65,7 +70,7 @@ impl Extent {
 
     /// That of one of several values, which has to have the same length as the
     /// others. `varies` if a function returns them.
-    fn any(list: impl IntoIterator<Item = Self>, varies: bool) -> Self {
+    pub fn any(list: impl IntoIterator<Item = Self>, varies: bool) -> Self {
         let mut out: Option<Self> = None;
         for e in list {
             out = Some(match (out, e) {
@@ -609,6 +614,85 @@ impl<'a> Lower<'a> {
             "ascending" => i64::from(is_up),
             _ => i64::try_from(length(&r)).ok()?,
         })
+    }
+
+    /// Look at an expression whose operands have the values `of` for one that
+    /// looks at the index range of a value that has several.
+    pub(super) fn check_observed(
+        &self,
+        entries: &Entries,
+        (ty, kind): (TypeId, &design::ExprKind),
+        of: impl Fn(ExprId) -> Option<ExprId>,
+        span: SpanId,
+        faults: &mut Faults<'_>,
+    ) {
+        let varies = |x: ExprId| of(x).is_some_and(|x| self.varies(entries, x));
+        let in_range = |r: &DynamicRange| match r {
+            DynamicRange::Attribute { prefix, .. } => varies(*prefix),
+            DynamicRange::Bounds { .. } => false,
+        };
+        let is_observed = match kind {
+            design::ExprKind::Index { prefix, .. } => varies(*prefix),
+            design::ExprKind::Slice { prefix, range } => {
+                varies(*prefix) || matches!(range, Bounds::Dynamic(r) if in_range(r))
+            }
+            design::ExprKind::Aggregate(list) => list.iter().enumerate().any(|(i, a)| {
+                let is_choice = |c: &Choice| matches!(c, Choice::Dynamic(r) if in_range(r));
+                a.choices.iter().any(is_choice) || varies(a.value) && self.keeps_range(ty, i, a)
+            }),
+            design::ExprKind::Call(Call {
+                callee: Callee::Operation(o),
+                arguments,
+                ..
+            }) => !self.is_by_position(o) && arguments.iter().flatten().any(|x| varies(*x)),
+            _ => false,
+        };
+        if is_observed {
+            later(faults, span, VARIES);
+        }
+    }
+
+    /// Whether the element that the association `a` gives an aggregate of the
+    /// type `ty`, as the one with the number `i`, has the index range of the value.
+    fn keeps_range(&self, ty: TypeId, i: usize, a: &Association) -> bool {
+        match &self.types.get(ty).kind {
+            TypeKind::Record { fields } => {
+                let i = match a.choices.first() {
+                    Some(Choice::Field(f)) => *f as usize,
+                    _ => i,
+                };
+                fields.get(i).is_none_or(|f| self.is_open(f.ty))
+            }
+            // A value of the type itself gives several elements.
+            TypeKind::Array { element, .. } => {
+                let own = self.unit.exprs[a.value.index()].ty;
+                let base = own.known().map(|t| self.types.get(*t).base);
+                base != Some(self.types.get(ty).base) && self.is_open(*element)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether an operation takes the elements of its operands by position, or
+    /// gives its result the index range of one. Of a function of a package that
+    /// is not looked at here this is not known.
+    fn is_by_position(&self, o: &Operation) -> bool {
+        let Operation::Package { declaration, .. } = o else {
+            return true;
+        };
+        let Some((package, name)) = self.packaged(*declaration) else {
+            return false;
+        };
+        // These give an index value of their argument.
+        !matches!(name, "find_leftmost" | "find_rightmost")
+            && matches!(
+                package,
+                "std_logic_1164"
+                    | "numeric_std"
+                    | "numeric_bit"
+                    | "numeric_std_unsigned"
+                    | "numeric_bit_unsigned"
+            )
     }
 
     /// Whether the value `x` has one of several index ranges.

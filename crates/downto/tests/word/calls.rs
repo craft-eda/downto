@@ -15,7 +15,9 @@ use std::fmt::Write as _;
 /// The subtypes that the functions return.
 pub const TYPES: &str = "subtype bits1 is std_logic;\n\
      subtype bits2 is std_logic_vector(0 to 1);\nsubtype bits3 is std_logic_vector(5 downto 3);\n\
-     subtype bits4 is std_logic_vector(4 to 7);\n";
+     subtype bits4 is std_logic_vector(4 to 7);\n\
+     subtype turned2 is std_logic_vector(8 downto 7);\nsubtype turned3 is std_logic_vector(1 to 3);\n\
+     subtype turned4 is std_logic_vector(3 downto 0);\n";
 
 /// The signals that have edges.
 const CLOCKS: [&str; 5] = ["c", "k", "b", "t", "v"];
@@ -206,6 +208,17 @@ impl Outline<'_> {
             return text.to_owned();
         }
         let (name, head, call) = self.head(Class::Function, text, at, decls);
+        if ["bits2", "bits3", "bits4"].contains(&ty) && self.rng.below(3) == 0 {
+            // One value with either of two index ranges.
+            let turned = ty.replace("bits", "turned");
+            let _ = write!(
+                decls,
+                "impure function {name}{head} return std_logic_vector is\n\
+                 constant here : {ty} := {text};\nconstant there : {turned} := {text};\nbegin\n\
+                 if here(here'left) = '1' then\nreturn here;\nend if;\nreturn there;\nend function;\n"
+            );
+            return format!("{name}{call}");
+        }
         let body = match (ty, self.rng.below(3)) {
             ("boolean", 0) => format!("if {text} then\nreturn true;\nend if;\nreturn false;\n"),
             ("boolean", _) => format!("return {text};\n"),

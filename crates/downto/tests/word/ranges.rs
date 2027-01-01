@@ -4,9 +4,36 @@
 use super::{Counts, check_report, words};
 use downto::SourceId;
 use downto::api::{ElabRequest, Intrinsics, Session, WordLimits};
-use downto::design::{self, DesignUnit, Init, Known, Value};
+use downto::design::{self, DesignUnit, ExprId, IndexRange, Init, Known, TypeKind, Value};
 use downto::word::{ExprKind, ItemKind, Outcome, WordUnit};
 use std::fmt::Write as _;
+
+/// Check that no index or slice is one of a choice whose subtype leaves the
+/// index range open: its values can have different ones.
+pub fn check(d: &DesignUnit, w: &WordUnit) {
+    let is_choice = |mut x: ExprId| loop {
+        let e = &w.exprs[x.index()];
+        let TypeKind::Array { indexes, .. } = &w.ty(d, e.ty).kind else {
+            return false;
+        };
+        if indexes.iter().all(|i| i.range != IndexRange::Open) {
+            return false;
+        }
+        x = match &e.kind {
+            ExprKind::Select { .. } | ExprKind::Case { .. } => return true,
+            ExprKind::Design(design::ExprKind::Convert(y) | design::ExprKind::Qualify(y)) => *y,
+            _ => return false,
+        };
+    };
+    for e in &w.exprs {
+        if let ExprKind::Design(
+            design::ExprKind::Index { prefix, .. } | design::ExprKind::Slice { prefix, .. },
+        ) = &e.kind
+        {
+            assert!(!is_choice(*prefix), "an index into {:?}", w.exprs[prefix.index()]);
+        }
+    }
+}
 
 /// The types of the operands with their elements and the package with their
 /// numeric operations. In an operation `a` and `b` are vectors, `s` is an
@@ -147,22 +174,73 @@ fn operations_have_the_index_ranges_of_their_bodies() {
     }
 }
 
+/// What the results of a function with two index ranges have in common is
+/// their length. What depends on more is refused, in every place.
+#[test]
+fn results_with_two_index_ranges_are_taken_by_position() {
+    let uses = [
+        ("bit_vector(3 downto 0)", "f(c, a)", true),
+        ("bit_vector(1 to 4)", "f(c, a) and a", true),
+        ("bit_vector(1 to 4)", "not f(c, a)", true),
+        ("bit_vector(1 to 5)", "f(c, a) & c", true),
+        ("bit_vector(1 to 4)", "f(c, f(c, a))", true),
+        ("bit_vector(1 to 4)", "f(c, a) sll 1", true),
+        ("integer", "f(c, a)'length", true),
+        ("boolean", "f(c, a) = a", true),
+        ("boolean", "f(c, a) < f(not c, a)", true),
+        ("bit", "xor f(c, a)", true),
+        ("bit", "last(f(c, a) & c)", true),
+        ("bit", "f(c, a)(1)", false),
+        ("bit_vector(1 to 2)", "f(c, a)(1 to 2)", false),
+        ("integer", "f(c, a)'left", false),
+        ("boolean", "f(c, a)'ascending", false),
+        ("bit", "last(f(c, a))", false),
+        ("bit", "last(not f(c, a))", false),
+        ("bit", "last(f(c, a) and a)", false),
+        ("bit", "last(f(c, a) rol 1)", false),
+        ("bit", "last(minimum(a, f(c, a)))", false),
+    ];
+    for (ty, e, is_lowered) in uses {
+        let text = format!(
+            "entity top is port (a : in bit_vector(3 downto 0); c : in bit; y : out {ty}); end entity;\n\
+             architecture rtl of top is\n\
+             function f(c : bit; d : bit_vector(3 downto 0)) return bit_vector is\n\
+             constant e : bit_vector(0 to 3) := d;\nbegin\n\
+             if c = '1' then return d; end if;\nreturn e;\nend function;\n\
+             function last(d : bit_vector) return bit is\nbegin\nreturn d(d'right);\nend function;\n\
+             begin\ny <= {e};\nend architecture;\n"
+        );
+        let report = words(&text);
+        let word = if is_lowered { "items" } else { "unknown" };
+        assert_eq!(check_report(&report), Counts::from([(word, 1)]), "{e}: {:?}", report.diagnostics.last());
+        if !is_lowered {
+            let message = &report.units[0].refusals[0].message;
+            assert!(message.contains("different index ranges"), "{e}: {message}");
+        }
+    }
+}
+
 /// Chains of operations that leave the index range open are as long as the
 /// source has them. Each is looked at once, on a small stack.
 #[test]
 fn long_chains_take_linear_work_and_no_stack() {
     let design = |n: usize| {
+        let chain = vec!["f(c, a)"; n].join(" xor ");
         format!(
-            "entity top is port (a : in bit_vector(3 downto 0); z : out bit); end entity;\narchitecture rtl of top is\n\
+            "entity top is port (a : in bit_vector(3 downto 0); c : in bit; y : out bit_vector(3 downto 0);\n\
+             z : out bit); end entity;\narchitecture rtl of top is\n\
+             function f(c : bit; d : bit_vector) return bit_vector is\n\
+             constant e : bit_vector(1 to d'length) := d;\nbegin\n\
+             if c = '1' then return d; end if;\nreturn e;\nend function;\n\
              function r(d : bit_vector) return bit is\nvariable v : bit := '0';\nbegin\n\
              for i in d'range loop v := v xor d(i); end loop;\nreturn v;\nend function;\n\
-             begin\nz <= r(a{});\nend architecture;\n",
+             begin\ny <= {chain};\nz <= r(a{});\nend architecture;\n",
             " xor a".repeat(n)
         )
     };
     let work = move |n: usize| {
         let report = words(&design(n));
-        assert_eq!(check_report(&report), Counts::from([("items", 1)]), "{:?}", report.diagnostics);
+        assert_eq!(check_report(&report), Counts::from([("items", 2)]), "{:?}", report.diagnostics);
         report.units[0].exprs.len()
     };
     let small = std::thread::Builder::new().stack_size(2 << 20);
