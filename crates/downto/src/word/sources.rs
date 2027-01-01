@@ -2,6 +2,7 @@
 //! hierarchy that is missing is one of the texts, and the texts say what it can
 //! hold at most (WS-2).
 use super::activity;
+use crate::Kind as TokenKind;
 use crate::base::{FastMap, FileId};
 use crate::db::{Db, Origin, Project, SourceFile};
 use crate::design::{Design, SourceSpan};
@@ -15,9 +16,9 @@ use crate::ty::{DeclTy, decl_kind, decl_type};
 
 /// What can observe signals without being in the design.
 pub(super) struct Sources {
-    /// Something is unknown and a text can have an external name (LRM 8.7).
+    /// Something is unknown and a source has an external name (LRM 8.7).
     pub external: bool,
-    /// A text can have an external name.
+    /// A source has an external name.
     pub named: bool,
     /// A part of the hierarchy is missing and an architecture has the attribute
     /// FOREIGN of package STANDARD (LRM 16.3).
@@ -170,10 +171,16 @@ fn can_drive(kind: SyntaxKind) -> bool {
     )
 }
 
-/// Whether a text can have an external name, which begins with `<<`.
+/// Whether a source has an external name. Nothing else has the delimiter `<<`
+/// (LRM 15.3), so one with an error counts too, and a comment does not.
 fn has_external(db: &dyn Db, project: Project) -> bool {
     let files = project.files(db);
-    files.iter().any(|f| f.text(db).contains("<<"))
+    files.iter().any(|&f| {
+        f.text(db).contains("<<") && {
+            let mut tokens = crate::db::parse(db, f).tree.tokens();
+            tokens.any(|t| t.kind() == TokenKind::DoubleLess)
+        }
+    })
 }
 
 /// Whether a source has a verification unit. The design has none of them, and
