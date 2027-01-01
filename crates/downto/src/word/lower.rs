@@ -463,7 +463,7 @@ pub(super) fn incoming(of: &Of<'_>, without: &[Option<(Reason, &'static str)>]) 
 }
 
 impl<'a> Lower<'a> {
-     fn new(of: &Of<'a>, number: usize, without: Option<(Reason, &'static str)>) -> Self {
+    fn new(of: &Of<'a>, number: usize, without: Option<(Reason, &'static str)>) -> Self {
         let Of {
             design,
             own,
