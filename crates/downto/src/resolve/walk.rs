@@ -3236,6 +3236,17 @@ impl<'a> Walker<'a> {
                         }
                         Den::Defs(found)
                     }
+                    Selected::Deferred
+                        if want == Want::Type && defs.iter().all(|d| is_value(self.db, d)) =>
+                    {
+                        self.record(site.clone(), s, Res::Unresolved);
+                        let prefix = super::visible::what(self.db, &defs[0]);
+                        let message = format!(
+                            "{s} is selected from {prefix}, so the name denotes no type or subtype (LRM 8.3)"
+                        );
+                        self.issue(code::WRONG_KIND, site, message);
+                        Den::Silent
+                    }
                     Selected::Deferred => {
                         self.record(site, s, Res::Deferred(Defer::Field));
                         Den::Value
@@ -4151,6 +4162,25 @@ fn class_word(c: crate::hir::EntityClass) -> &'static str {
         C::Property => "property",
         C::Sequence => "sequence",
     }
+}
+
+/// Whether `def` is an object or a subprogram, so that a name which selects from
+/// it, and is no expanded name, denotes an element or a method (LRM 8.3). Not
+/// so for an alias, which can denote a construct around the place or something
+/// that is not known.
+fn is_value(db: &dyn Db, def: &Def) -> bool {
+    matches!(
+        super::visible::decl_kind(db, def),
+        Some(
+            DeclKind::Subprogram { .. }
+                | DeclKind::InterfaceSubprogram { .. }
+                | DeclKind::Constant { .. }
+                | DeclKind::Signal(_)
+                | DeclKind::Variable { .. }
+                | DeclKind::File
+                | DeclKind::InterfaceObject { .. }
+        )
+    )
 }
 
 /// Whether two specifications are the same sequence of lexical elements

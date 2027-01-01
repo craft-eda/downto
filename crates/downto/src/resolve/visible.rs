@@ -1753,7 +1753,10 @@ pub(super) fn resolve_overloads(
 /// The subprogram body among those around a place that completes the
 /// subprogram declaration `spec` of the kind `kind`: one declared in the same
 /// region, or in the region that this one completes (LRM 4.2, 4.3), with
-/// parameters and a result of the same types. None where `spec` is a body.
+/// parameters and a result of the same types. None where `spec` is a body, and
+/// where the place is within the specification of the body: every declaration
+/// with its designator is hidden there (LRM 12.3), and comparing its type marks
+/// would resolve the name at the place again.
 fn body_around(
     db: &dyn Db,
     project: Project,
@@ -1787,6 +1790,12 @@ fn body_around(
         let same = matches!(&decl.kind, DeclKind::Subprogram { form: F::Body, function: g, .. } if g == function)
             && decl.name.as_ref() == Some(&spec.name);
         if !same {
+            return None;
+        }
+        // A place past the specification has the region of the body's own
+        // declarations around it.
+        let within = |p: &Frame| matches!((p.scope.arena, decl.src), (Arena::Body(BodyId::Subprogram(_, a)), Src::Ast(ast)) if a == ast);
+        if !frames[..i].iter().any(within) {
             return None;
         }
         // The region that declares the body, and the one it completes.
