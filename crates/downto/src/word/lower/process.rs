@@ -24,7 +24,7 @@ use super::cases::{Cases, Test};
 use super::edges::{Edges, Truth};
 use super::flow::{self, End, Goal, Jump, Loop, Names, Written};
 use super::parts::{Assigned, Atoms, Part, joined};
-use super::ranges::{Extent, VARIES, is_measure};
+use super::ranges::{Extent, NOT_KNOWN, VARIES, is_measure};
 use super::register::Kept;
 use super::stored::{HOLD, STATE};
 use super::{
@@ -1120,7 +1120,8 @@ impl<'a> Lower<'a> {
                 let hold = kept.then(|| self.hold(run, atom));
                 let ty = self.types.of(run.atoms.list[atom].shape);
                 // Only a call leaves values with index ranges of their own.
-                let joined = match run.has_call && self.is_open(ty) {
+                let is_open = self.is_open(ty) || self.is_open_inside(ty);
+                let joined = match run.has_call && is_open {
                     true => self.joined_values(&mut run.entries, ty, slots),
                     false => Ok((ty, None)),
                 };
@@ -1151,35 +1152,41 @@ impl<'a> Lower<'a> {
     }
 
     /// The subtype of one of the values `slots` of an object with the subtype
-    /// `ty`, which leaves the index range open, and the slots to join. Where the
+    /// `ty`, which leaves an index range open, and the slots to join. Where the
     /// values have the same index range it is that, and where they only have the
-    /// same length it stays open.
+    /// same length it stays open. Arrays in the values have to have the same one.
     fn joined_values(
         &mut self,
         entries: &mut Entries,
         ty: TypeId,
         slots: &[Slot],
     ) -> Result<(TypeId, Option<Vec<Slot>>), &'static str> {
-        let values = || {
-            slots.iter().filter_map(|s| match s.held {
-                Held::Value(x) => Some(x),
-                _ => None,
-            })
-        };
-        let Some(first) = values().next() else {
+        let values = slots.iter().filter_map(|s| match s.held {
+            Held::Value(x) => Some(x),
+            _ => None,
+        });
+        let values: Vec<ExprId> = values.collect();
+        let Some(first) = values.first() else {
             return Ok((ty, None));
         };
+        self.agree_inside(entries, ty, &values)?;
         let first = self.out.exprs[first.index()].ty;
-        let extents = values().map(|x| self.extent(entries, x));
-        let to = match Extent::any(extents, true) {
+        let are = |t: TypeId| values.iter().all(|x| self.out.exprs[x.index()].ty == t);
+        if !self.is_open(first) && are(first) {
+            return Ok((first, None));
+        }
+        if !self.is_open(ty) {
+            return Ok((ty, None));
+        }
+        let extents: Vec<Extent> = values.iter().map(|x| self.extent(entries, *x)).collect();
+        let to = match Extent::any(extents.iter().copied(), true) {
             Extent::Range(r) => self.types.of(Shape {
                 ty: first,
                 range: Some(r),
             }),
-            Extent::Length(_) | Extent::Varies(_) => ty,
+            Extent::Length(_) | Extent::Varies(_) => return Ok((ty, None)),
             Extent::Unknown => {
-                let mut lengths = values().map(|x| self.extent(entries, x).length());
-                return Err(match lengths.all(|n| n.is_some()) {
+                return Err(match extents.iter().all(|e| e.length().is_some()) {
                     true => "a function that returns values with different lengths",
                     false => {
                         "a function that returns a value with an index range that is not known"
@@ -1187,19 +1194,6 @@ impl<'a> Lower<'a> {
                 });
             }
         };
-        // The subtypes of the elements have to be those of the whole.
-        let has_others = |x: ExprId| {
-            let own = self.out.exprs[x.index()].ty;
-            [(to, own), (own, to)]
-                .iter()
-                .any(|(a, b)| self.types.difference(*a, *b) == Difference::Inner)
-        };
-        if values().any(has_others) {
-            return Err("a function that returns values with elements of different index ranges");
-        }
-        if to == ty || values().all(|x| self.out.exprs[x.index()].ty == to) {
-            return Ok((to, None));
-        }
         let fit = |s: &Slot| match s.held {
             Held::Value(x) => {
                 let span = self.out.exprs[x.index()].span;
@@ -1249,7 +1243,13 @@ impl<'a> Lower<'a> {
         if !run.has_loop || run.checked.insert(e) {
             self.check(e, None, Alone::Measures, faults);
         }
-        self.value_of(run, e, faults)
+        let value = self.value_of(run, e, faults);
+        if value.is_none() && faults.first.is_none() {
+            // Without a fault its assignment would be lost without a word.
+            let span = self.unit.exprs[e.index()].span;
+            later(faults, span, "an expression without a known value");
+        }
+        value
     }
 
     /// Look at the expression `e` of an assertion or report. It has no result,
@@ -1443,20 +1443,14 @@ impl<'a> Lower<'a> {
             return run.put(e, value);
         }
         let known = below.iter().all(|b| run.value(*b).is_some());
-        if CALLS
-            && known
-            && let Known::Known(t) = x.ty
-        {
-            let own = (t, &x.kind);
-            self.check_observed(&run.entries, own, |x| run.value(x), x.span, faults);
-        }
         let value = match x.ty {
             Known::Known(ty) if known => {
                 let mut kind = super::renamed(&x.kind, &|x| run.value(x).unwrap_or(x));
+                let ty = self.fixed_ranges(&run.entries, &mut kind, ty);
+                self.with_ranges(&mut run.entries, ty, &mut kind, x.span, faults);
                 match run.has_loop {
                     true => self.computed_entry(run, ty, kind, x.span),
                     false => {
-                        let ty = self.fixed_ranges(&run.entries, &mut kind, ty);
                         let kind = ExprKind::Design(kind);
                         Some(self.entry(&mut run.entries, ty, kind, x.span))
                     }
@@ -1484,7 +1478,14 @@ impl<'a> Lower<'a> {
         else {
             return None;
         };
-        let prefix = run.value(*prefix)?;
+        let Some(prefix) = run.value(*prefix) else {
+            // What is not known in the prefix has no fault of its own, as the
+            // prefix is not read. A call in an assertion is not executed.
+            if faults.first.is_none() && !run.calls.asserts {
+                self.check_attribute(attribute.as_str(), false, x.span, faults);
+            }
+            return None;
+        };
         let dimension = match argument {
             Some(a) => self
                 .unit
@@ -1605,9 +1606,9 @@ impl<'a> Lower<'a> {
                 false => run.value(x),
             };
             let ty = *l.ty.known()?;
-            self.check_observed(&run.entries, (ty, &l.kind), of, l.span, faults);
             let mut kind = super::renamed(&l.kind, &|x| of(x).unwrap_or(x));
             let ty = self.fixed_ranges(&run.entries, &mut kind, ty);
+            self.with_ranges(&mut run.entries, ty, &mut kind, l.span, faults);
             value = self.entry(&mut run.entries, ty, ExprKind::Design(kind), l.span);
         }
         Some(value)
@@ -1873,23 +1874,10 @@ impl<'a> Lower<'a> {
         }
         if let Some(t) = &mut ty
             && run.has_call
-            && self.is_open(*t)
         {
-            match pieces.as_slice() {
-                [p] if p.path.is_empty() && p.name.end.is_none() => {
-                    match self.range_of_target(run, &p.name) {
-                        Some(own) => *t = own,
-                        None => later(faults, x.span, "a target without a static index range"),
-                    }
-                }
-                // The places in an aggregate are index values.
-                list => {
-                    if list.iter().any(|p| !p.path.is_empty())
-                        && data.is_some_and(|x| self.varies(&run.entries, x))
-                    {
-                        later(faults, x.span, VARIES);
-                    }
-                }
+            match self.target_type(run, *t, &pieces, data) {
+                Ok(own) => *t = own,
+                Err(what) => later(faults, x.span, what),
             }
         }
         for p in &pieces {
@@ -1929,22 +1917,57 @@ impl<'a> Lower<'a> {
         pieces.iter().all(|p| self.write(run, p, &new, faults))
     }
 
-    /// The subtype of a target that leaves its index range open: that of the
+    /// The subtype of a target with the subtype `ty` that the value `data` is
+    /// assigned to. Where it leaves an index range open that is the one of the
     /// signal that a parameter stands for, or of the value that a variable got
     /// from its actual and keeps (LRM 5.3.2.2).
-    fn range_of_target(&mut self, run: &Run<'_>, n: &Name) -> Option<TypeId> {
-        let view = self.types.of(n.view);
-        if !self.is_open(view) {
-            return Some(view);
-        }
-        let mut atoms = run.atoms.over(n.of, &Part::of(n));
-        let (Some(atom), None) = (atoms.next(), atoms.next()) else {
-            return None;
+    fn target_type(
+        &mut self,
+        run: &Run<'_>,
+        ty: TypeId,
+        pieces: &[Piece],
+        data: Option<ExprId>,
+    ) -> Result<TypeId, &'static str> {
+        const NONE: &str = "a target without a static index range";
+        let n = match pieces {
+            [p] if p.path.is_empty() => &p.name,
+            list => {
+                // The places in an aggregate are index values, and its value
+                // tells none of the index ranges of its parts.
+                let mut is_open = false;
+                for p in list {
+                    let t = self.types.of(p.name.view);
+                    is_open |= self.is_open(t) || self.is_open_inside(t);
+                }
+                return match data.is_some_and(|x| self.varies(&run.entries, x)) {
+                    true => Err(VARIES),
+                    false if is_open => Err(NONE),
+                    false => Ok(ty),
+                };
+            }
         };
-        match run.slots[atom].held {
-            Held::Value(x) => Some(self.out.exprs[x.index()].ty).filter(|t| !self.is_open(*t)),
-            _ => None,
+        // Behind an index that is not static the elements of the value have a
+        // place in the target by position.
+        if n.end.is_some() {
+            return match self.is_open_inside(ty) {
+                true => Err(NONE),
+                false => Ok(ty),
+            };
         }
+        let view = self.types.of(n.view);
+        if !self.is_open(view) && !self.is_open_inside(view) {
+            return Ok(ty);
+        }
+        let target = Part::of(n);
+        let mut atoms = run.atoms.over(n.of, &target);
+        let (Some(atom), None) = (atoms.next(), atoms.next()) else {
+            return Err(NONE);
+        };
+        let part = &run.atoms.list[atom].part;
+        let (Held::Value(held), true) = (run.slots[atom].held, target.is_within(part)) else {
+            return Err(NONE);
+        };
+        self.type_of_target(&run.entries, view, (held, &part.way(&target)), data)
     }
 
     /// Look at the subtype of a target.
@@ -2082,7 +2105,7 @@ impl<'a> Lower<'a> {
                     let inner = part.way(&common);
                     let into = atom.part.way(&common);
                     let mut shape = atom.shape;
-                    let whole = self.types.of(shape);
+                    let mut whole = self.types.of(shape);
                     let at = self.out.exprs[x.index()].span;
                     let entries = &mut run.entries;
                     let (x, way) = match (inner.as_slice(), n.shape) {
@@ -2122,6 +2145,12 @@ impl<'a> Lower<'a> {
                             false => self.out.exprs[x.index()].ty,
                         };
                         steps.extend(rest.iter().cloned());
+                        if self.is_open(whole) || self.is_open_inside(whole) {
+                            whole = self.out.exprs[base.index()].ty;
+                            if !self.states_places(base, &steps) {
+                                later(faults, new.span, NOT_KNOWN);
+                            }
+                        }
                         let v = self.taken(entries, x, way, to, at);
                         match self.or_fault(v, faults) {
                             Some(value) => {

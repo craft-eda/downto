@@ -351,7 +351,7 @@ impl<'a> Lower<'a> {
         out
     }
 
-    /// Whether `body` has a call in an expression, or an attribute of an index
+    /// Whether `body` has a call in an expression, or what depends on an index
     /// range that is not static in the design.
     pub(super) fn has_call(&self, body: &'a [StmtId]) -> bool {
         if self.calls.exprs.is_empty() && self.measures.is_empty() {
@@ -784,7 +784,7 @@ impl<'a> Lower<'a> {
                         return Some(false);
                     };
                     let value = value.map(|v| self.associated(run, v, ty, place));
-                    if !self.is_open(ty) {
+                    if !self.is_open(ty) && !self.is_open_inside(ty) {
                         name.view = ty.into();
                     }
                     bound.push((
