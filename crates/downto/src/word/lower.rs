@@ -23,10 +23,11 @@ mod switched;
 
 use super::activity::{Observed, Reader, is_edge};
 use super::expr::{operands, renamed};
+use super::external::Externals;
 use super::implicit::Own;
 use super::model::{
-    Alternative, Arm, Delay, Driven, Expr, ExprKind, Item, ItemId, ItemKind, Mechanism, Outcome,
-    Part, Process, Reason, Refusal, RefusalId, Refused, Start, Target, WordUnit,
+    Alternative, Arm, Delay, Driven, Expr, ExprKind, Forced, Item, ItemId, ItemKind, Mechanism,
+    Outcome, Part, Process, Reason, Refusal, RefusalId, Refused, Source, Start, Target, WordUnit,
 };
 use super::names::{
     Difference, End, Exprs, Name, Shape, Types, at, length, name, name_in, overlap, position, shown,
@@ -36,10 +37,11 @@ use super::sources::Drivers;
 use crate::base::{FastHasher, FastMap, FastSet};
 use crate::design::{
     self, BaseType, Body, Bounds, Call, Callee, Choice, DeclarationId, Design, DesignUnit,
-    Elements, ExprId, GlobalOrigin, IndexRange, Init, Known, Mode, ObjectId, ObjectKind, Operation,
+    Elements, ExprId, GlobalId, IndexRange, Init, Known, Mode, ObjectId, ObjectKind, Operation,
     ParameterClass, ProcessId, ProcessOrigin, Range, RegionKind, Scope, Segment, Selector,
     Sensitivity, SpanId, StmtId, StmtKind, Type, TypeId, TypeKind, Unit, UnknownId, Value,
 };
+use owners::Owner;
 use parts::{Assigned, Atoms, Part as Place, joined};
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
@@ -232,6 +234,9 @@ struct Off {
 
 pub(super) struct Lower<'a> {
     design: &'a Design,
+    externals: &'a Externals,
+    /// The sources that the signals of the unit have by external names.
+    incoming: Option<&'a FastMap<ObjectId, Remote>>,
     of: &'a DesignUnit,
     unit: &'a Unit,
     number: usize,
@@ -242,7 +247,7 @@ pub(super) struct Lower<'a> {
     hidden: &'a Drivers<'a>,
     /// Why no statement of the unit has items, if that is so.
     without: Option<(Reason, &'static str)>,
-    /// Whether an external name can be the source of any signal.
+    /// Whether an external name that is not known can be the source of any signal.
     external: bool,
     /// The sources of its signals, and its type BOOLEAN, once they are needed.
     owners: OnceCell<owners::Owners>,
@@ -338,56 +343,17 @@ impl Entries {
 /// The second result is how many of the types are those of its processes: the
 /// ones after them are of the assignments to anonymous signals.
 pub(super) fn unit(
-    design: &Design,
-    (number, own): (usize, Own),
-    observed: &Observed,
-    hidden: &Drivers<'_>,
+    of: &Of<'_>,
+    number: usize,
+    incoming: &Incoming,
     functions: &Functions<'_>,
     without: Option<(Reason, &'static str)>,
-    max_steps: u64,
 ) -> (WordUnit, usize) {
-    let of = &design.units[number];
-    let unit = &*of.unit;
-    let mut modes = FastMap::default();
-    let mut guards = FastMap::default();
-    modes.extend(unit.ports.iter().map(|p| (p.object, p.mode)));
-    for r in &unit.regions {
-        if let RegionKind::Block { guard, ports, .. } = &r.kind {
-            modes.extend(ports.iter().map(|p| (p.object, p.mode)));
-            guards.extend(guard.map(|g| (g.signal, g.condition)));
-        }
-    }
-    let mut lower = Lower {
-        design,
-        of,
-        unit,
-        number,
-        named: own.objects as u32,
-        observed,
-        hidden,
-        without,
-        external: observed.external,
-        owners: OnceCell::new(),
-        boolean: OnceCell::new(),
-        sizes: OnceCell::new(),
-        max_steps,
-        types: Types::new(&unit.types, own.types),
-        classes: classes(&unit.types),
-        numeric: numeric(&unit.types),
-        logic: logic(unit),
-        edges: edges::with_edges(unit, &guards),
-        measures: ranges::with_measures(unit),
-        loops: (unit.stmts.iter()).any(|s| matches!(s.kind, StmtKind::Loop { .. })),
-        modes,
-        guards,
-        off: FastMap::default(),
-        calls: calls::Calls::new(unit),
-        bound: calls::Bound::default(),
-        declared: declared(unit),
-        spare: process::Spare::default(),
-        out: WordUnit::default(),
-    };
-    let (processes, all) = (own.processes as u32, unit.processes.len() as u32);
+    let own = of.own[number];
+    let mut lower = Lower::new(of, number, without);
+    lower.external |= incoming.any;
+    lower.incoming = incoming.units.get(&number);
+    let (processes, all) = (own.processes as u32, lower.unit.processes.len() as u32);
     (0..processes).for_each(|i| lower.process(ProcessId(i)));
     let types = lower.types.added.len();
     lower.types.show();
@@ -399,6 +365,159 @@ pub(super) fn unit(
     }
     lower.out.types = lower.types.added;
     (lower.out, types)
+}
+
+/// What the lowering of every unit of a design goes by.
+pub(super) struct Of<'a> {
+    pub design: &'a Design,
+    pub own: &'a [Own],
+    pub externals: &'a Externals,
+    pub observed: &'a Observed,
+    pub hidden: &'a Drivers<'a>,
+    pub max_steps: u64,
+}
+
+/// The sources that a signal has by external names (LRM 8.7).
+#[derive(Default)]
+struct Remote {
+    /// One for each instance with such a name.
+    sources: Vec<Source>,
+    forced: Forced,
+    /// Whether a target that is not known can be one.
+    is_open: bool,
+}
+
+/// The same of every signal of a design, by unit.
+#[derive(Default)]
+pub(super) struct Incoming {
+    units: FastMap<usize, FastMap<ObjectId, Remote>>,
+    /// Whether any signal can have one.
+    any: bool,
+}
+
+/// Look for the sources that external names are. The statements of the units
+/// that are `without` have none.
+pub(super) fn incoming(of: &Of<'_>, without: &[Option<(Reason, &'static str)>]) -> Incoming {
+    let mut out = Incoming::default();
+    // By unit, the signals that it drives by such a name.
+    let mut drives: Vec<(usize, GlobalId, Remote)> = Vec::new();
+    let mut wanted = vec![false; of.design.units.len()];
+    for (i, without) in without.iter().enumerate() {
+        let has_names = of.externals.of_unit(i).next().is_some();
+        if without.is_some() || !(has_names || of.observed.named) {
+            continue;
+        }
+        let lower = Lower::new(of, i, None);
+        // What the process does not call can have a name that is not shown.
+        let processes = (0..).map(ProcessId).zip(&lower.unit.processes);
+        out.any |= of.observed.named
+            && processes
+                .filter(|(_, p)| p.origin == ProcessOrigin::Process)
+                .any(|(id, _)| lower.is_hidden(id));
+        if !has_names {
+            continue;
+        }
+        let owners = lower.find_owners();
+        for (g, _) in of.externals.of_unit(i) {
+            let mut remote = Remote {
+                is_open: !owners.blind.is_empty(),
+                ..Remote::default()
+            };
+            let mut is_source = false;
+            for e in owners.list.get(&Driven::Global(g)).into_iter().flatten() {
+                match e.owner {
+                    Owner::Force { effective: true } => remote.forced.effective = true,
+                    Owner::Force { effective: false } => remote.forced.driving = true,
+                    _ => is_source = true,
+                }
+            }
+            wanted[i] |= is_source;
+            if is_source || remote.is_open || remote.forced != Forced::default() {
+                // Its sources have a place once the instances are known.
+                remote.sources.extend(is_source.then_some(Source::Unknown));
+                drives.push((i, g, remote));
+            }
+        }
+    }
+    if drives.is_empty() {
+        return out;
+    }
+    let instances = of.externals.instances(of.design, &wanted);
+    for (i, g, remote) in drives {
+        let Some(at) = of.externals.get(i, g) else {
+            continue;
+        };
+        let to = out.units.entry(at.unit).or_default();
+        let to = to.entry(at.object).or_default();
+        to.is_open |= remote.is_open;
+        to.forced.driving |= remote.forced.driving;
+        to.forced.effective |= remote.forced.effective;
+        if !remote.sources.is_empty() {
+            let by = instances.get(&i).into_iter().flatten();
+            to.sources.extend(by.map(|by| Source::External {
+                instance: at.instance.clone(),
+                by: by.clone(),
+            }));
+        }
+    }
+    out
+}
+
+impl<'a> Lower<'a> {
+     fn new(of: &Of<'a>, number: usize, without: Option<(Reason, &'static str)>) -> Self {
+        let Of {
+            design,
+            own,
+            externals,
+            observed,
+            hidden,
+            max_steps,
+        } = *of;
+        let own = own[number];
+        let of = &design.units[number];
+        let unit = &*of.unit;
+        let mut modes = FastMap::default();
+        let mut guards = FastMap::default();
+        modes.extend(unit.ports.iter().map(|p| (p.object, p.mode)));
+        for r in &unit.regions {
+            if let RegionKind::Block { guard, ports, .. } = &r.kind {
+                modes.extend(ports.iter().map(|p| (p.object, p.mode)));
+                guards.extend(guard.map(|g| (g.signal, g.condition)));
+            }
+        }
+        Self {
+            design,
+            externals,
+            incoming: None,
+            of,
+            unit,
+            number,
+            named: own.objects as u32,
+            observed,
+            hidden,
+            without,
+            external: observed.external,
+            owners: OnceCell::new(),
+            boolean: OnceCell::new(),
+            sizes: OnceCell::new(),
+            max_steps,
+            types: Types::new(&unit.types, own.types),
+            classes: classes(&unit.types),
+            numeric: numeric(&unit.types),
+            logic: logic(unit),
+            edges: edges::with_edges(unit, &guards),
+            measures: ranges::with_measures(unit),
+            loops: (unit.stmts.iter()).any(|s| matches!(s.kind, StmtKind::Loop { .. })),
+            modes,
+            guards,
+            off: FastMap::default(),
+            calls: calls::Calls::new(unit),
+            bound: calls::Bound::default(),
+            declared: declared(unit),
+            spare: process::Spare::default(),
+            out: WordUnit::default(),
+        }
+    }
 }
 
 /// The steps of a value that parts of a target take, from the first to the one
@@ -1482,9 +1601,6 @@ impl<'a> Lower<'a> {
             }
             Driven::Global(g) => {
                 let g = &self.unit.globals[g.index()];
-                if let GlobalOrigin::External(_) = g.origin {
-                    later(faults, span, "an external name");
-                }
                 (&g.kind, &g.init)
             }
             Driven::State(_) => return,
@@ -1529,6 +1645,15 @@ impl<'a> Lower<'a> {
         matches!(&self.out.exprs[x.index()].kind, ExprKind::Design(k) if *k == OFF)
     }
 
+    /// The mode of a port, also of one that an external name denotes.
+    fn mode_of(&self, of: Driven) -> Option<Mode> {
+        match of {
+            Driven::Object(o) => self.modes.get(&o).copied(),
+            Driven::Global(g) => self.externals.get(self.number, g)?.mode,
+            Driven::State(_) => None,
+        }
+    }
+
     fn is_signal(&self, of: Driven) -> bool {
         let kind = match of {
             Driven::Object(o) => &self.unit.objects[o.index()].kind,
@@ -1554,12 +1679,7 @@ impl<'a> Lower<'a> {
             Some(End::Unclear) => later(faults, span, "a target of this form"),
             Some(End::Unknown(u)) => faults.unknown(u, span),
         }
-        if let Driven::Global(g) = n.of
-            && let GlobalOrigin::External(_) = self.unit.globals[g.index()].origin
-        {
-            later(faults, span, "an external name");
-        }
-        let input = matches!(n.of, Driven::Object(o) if self.modes.get(&o) == Some(&Mode::In));
+        let input = self.mode_of(n.of) == Some(Mode::In);
         if !self.is_signal(n.of) || input {
             let message = format!("{} has no driver that can be assigned", shown());
             faults.add(Reason::Unknown, span, message);
@@ -1573,7 +1693,7 @@ impl<'a> Lower<'a> {
         let shown = || shown(self.unit, of, part);
         let observed = match of {
             Driven::Object(o) => self.observed.object(self.number, o),
-            Driven::Global(g) => self.observed.global(self.unit, g),
+            Driven::Global(g) => self.observed.global(self.number, self.unit, g),
             Driven::State(_) => None,
         };
         if let Some(reader) = observed {
@@ -1623,9 +1743,7 @@ impl<'a> Lower<'a> {
         let mut placed: Placed<'_> = FastMap::default();
         let mut rough = false;
         for p in pieces {
-            let inout =
-                matches!(p.name.of, Driven::Object(o) if self.modes.get(&o) == Some(&Mode::Inout));
-            if inout {
+            if self.mode_of(p.name.of) == Some(Mode::Inout) {
                 continue;
             }
             parts.entry(p.name.of).or_default().push(&p.name.part);

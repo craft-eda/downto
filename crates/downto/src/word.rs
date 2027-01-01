@@ -17,6 +17,7 @@
 //! anonymous signals of actuals that are expressions with their items.
 mod activity;
 mod expr;
+mod external;
 mod implicit;
 mod lower;
 mod model;
@@ -32,7 +33,7 @@ use crate::db::{Db, Project};
 use crate::design::{Design, DesignReport, DesignUnit, SourceSpan};
 use crate::elab::ElabRequest;
 use activity::Observed;
-use implicit::Own;
+use external::Externals;
 use resolution::Functions;
 use sources::{Drivers, Sources};
 use std::sync::Arc;
@@ -88,13 +89,23 @@ pub(crate) fn report(
     let mut expansion = implicit::expand(&mut design, &lowered, &without);
     let own = expansion.own(&design);
     let hidden = Drivers::new(db, project, &design);
+    let externals = Externals::new(&design, &lowered);
     let functions = Functions::new(db, project, &design, limits.max_steps);
     let observed = match failed {
         true => Observed::default(),
-        false => Observed::new(&design, Sources::new(db, project, &design)),
+        false => Observed::new(&design, Sources::new(db, project, &design), &externals),
     };
     let (mut units, types) = units(
-        &design, &own, &observed, &hidden, &functions, without, limits,
+        &lower::Of {
+            design: &design,
+            own: &own,
+            externals: &externals,
+            observed: &observed,
+            hidden: &hidden,
+            max_steps: limits.max_steps,
+        },
+        &functions,
+        without,
     );
     for (w, refusals) in units.iter_mut().zip(&mut expansion.refusals) {
         w.refusals.append(refusals);
@@ -112,32 +123,19 @@ pub(crate) fn report(
 /// Why no statement of a unit has items, if that is so.
 type Without = Option<(Reason, &'static str)>;
 
-/// The words of each unit of `design`, but for those that are `without`, and
+/// The words of each unit of the design, but for those that are `without`, and
 /// how many of its types the processes of the source have.
 fn units(
-    design: &Design,
-    own: &[Own],
-    observed: &Observed,
-    hidden: &Drivers<'_>,
+    of: &lower::Of<'_>,
     functions: &Functions<'_>,
     without: Vec<Without>,
-    limits: WordLimits,
 ) -> (Vec<WordUnit>, Vec<usize>) {
+    let incoming = lower::incoming(of, &without);
     let units = without.into_iter().enumerate();
     let (mut units, types): (Vec<WordUnit>, Vec<usize>) = units
-        .map(|(i, without)| {
-            lower::unit(
-                design,
-                (i, own[i]),
-                observed,
-                hidden,
-                functions,
-                without,
-                limits.max_steps,
-            )
-        })
+        .map(|(i, without)| lower::unit(of, i, &incoming, functions, without))
         .unzip();
-    activity::mark_driven(design, &mut units);
+    activity::mark_driven(of.design, of.externals, &mut units);
     (units, types)
 }
 

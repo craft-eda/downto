@@ -28,33 +28,33 @@
 -- CHECK-NEXT: sources of u: process 7, process 8, process 9, unknown, effective value forced; resolved
 -- CHECK-NEXT: sources of v: process 4, unknown; resolved
 -- CHECK-NEXT: sources of w: unknown; resolved
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the target is an external name, which is not lowered (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the target is an external name of an alias, which is not followed (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_target has no items: the design does not know the target (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: the target is an external name, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a part of what the call does is an external name, which is not lowered (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: the target is an external name of an alias, which is not followed (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a part of what the call does is an external name of an alias, which is not followed (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_out has no items: the design does not know a part of what the call does (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: a part of what the call does is an external name, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a name of the sensitivity list is an external name, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a part of what the call does is an external name, which is not lowered (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: a part of what the call does is an external name of an alias, which is not followed (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a name of the sensitivity list is an external name of an alias, which is not followed (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a part of what the call does is an external name of an alias, which is not followed (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_inout has no items: the design does not know a part of what the call does (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: a part of what the call does is an external name, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the target is an external name, which is not lowered (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: a part of what the call does is an external name of an alias, which is not followed (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the target is an external name of an alias, which is not followed (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_alias has no items: the design does not know the target (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: the target is an external name, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the target is an external name, which is not lowered (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: the target is an external name of an alias, which is not followed (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the target is an external name of an alias, which is not followed (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_beside has no items: the design does not know the target (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: the target is an external name, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the target is an external name, which is not lowered (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: the target is an external name of an alias, which is not followed (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: the target is an external name of an alias, which is not followed (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_nested has no items: the design does not know the target (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: the target is an external name, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a part of what the call does is an external name, which is not lowered (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: the target is an external name of an alias, which is not followed (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a part of what the call does is an external name of an alias, which is not followed (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: process p_nested_call has no items: the design does not know a part of what the call does (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: a part of what the call does is an external name, which is not lowered (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: DT0600: a part of what the call does is an external name of an alias, which is not followed (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0717]: process p_named has no items: the design has something it does not know, which can read the activity of u (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0704]: process p_force has no items: a signal is forced or released (LRM 10.5.2.1) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0704]: process p_release has no items: a signal is forced or released (LRM 10.5.2.1) (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a name of the sensitivity list is an external name, which is not lowered (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a part of what the call does is an external name, which is not lowered (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a name of the sensitivity list is an external name of an alias, which is not followed (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0600]: a part of what the call does is an external name of an alias, which is not followed (in work.top(rtl))
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;
@@ -63,27 +63,29 @@ entity top is
 end entity;
 architecture rtl of top is
   signal s, u, v, w : std_logic;
+  -- The object that an external name of an alias denotes is not known.
+  alias t is s;
   procedure drv (signal q : out std_logic) is begin q <= '0'; end procedure;
   procedure both (signal q : inout std_logic) is begin q <= '0'; end procedure;
   procedure look (signal q : in std_logic) is begin assert q = '1'; end procedure;
 begin
   p_target : process (all) begin
     if g then
-      <<signal .top.s : std_logic>> <= '0';
+      <<signal .top.t : std_logic>> <= '0';
     end if;
   end process;
   p_out : process (all) begin
     if g then
-      drv(<<signal .top.s : std_logic>>);
+      drv(<<signal .top.t : std_logic>>);
     end if;
   end process;
   p_inout : process (all) begin
     if g then
-      both(<<signal .top.s : std_logic>>);
+      both(<<signal .top.t : std_logic>>);
     end if;
   end process;
   p_alias : process (all)
-    alias e is <<signal .top.s : std_logic>>;
+    alias e is <<signal .top.t : std_logic>>;
   begin
     if g then
       e <= '0';
@@ -93,7 +95,7 @@ begin
   p_beside : process (all) begin
     v <= w;
     if g then
-      <<signal .top.s : std_logic>> <= '0';
+      <<signal .top.t : std_logic>> <= '0';
     end if;
   end process;
   p_nested : process (all) begin
@@ -104,7 +106,7 @@ begin
         when '1' =>
           for i in 0 to 1 loop
             if w = '0' then
-              <<signal .top.s : std_logic>> <= '0';
+              <<signal .top.t : std_logic>> <= '0';
             end if;
           end loop;
         when others => null;
@@ -116,7 +118,7 @@ begin
       case w is
         when '1' =>
           while w = '1' loop
-            drv(<<signal .top.s : std_logic>>);
+            drv(<<signal .top.t : std_logic>>);
           end loop;
         when others => null;
       end case;
@@ -140,7 +142,7 @@ begin
   -- These have no driver.
   p_in : process (all) begin
     if g then
-      look(<<signal .top.s : std_logic>>);
+      look(<<signal .top.t : std_logic>>);
     end if;
   end process;
   p_unaffected : process (all) begin
