@@ -72,6 +72,16 @@ impl Build<'_> {
         let (Some(path), Some(ty)) = (bind.target.clone(), ty) else {
             return Ok(Err(unbound(arena, x)));
         };
+        // Elaboration compares the types unless the indication has an error.
+        let own = match &bind.what {
+            ExtWhat::Constant(c) => Some(c.sub.ty()),
+            ExtWhat::Object { sub, .. } => Some(sub.ty()),
+            _ => None,
+        };
+        let seen = view.as_ref().map_or(&ty, Sub::ty);
+        if own.is_some_and(|own| !eval::same_ty(seen, own)) {
+            return Ok(Err(unbound(arena, x)));
+        }
         let of = match &bind.what {
             ExtWhat::None(_) => return Ok(Err(unbound(arena, x))),
             ExtWhat::Constant(c) => {
