@@ -4,12 +4,12 @@
 -- the set has for another reason is not.
 -- RUN: not downto eval --strict t.vhd 2>&1 | FileCheck %s
 -- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
--- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
--- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal index, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
--- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal j, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
--- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal k, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
--- CHECK: t.vhd:{{[0-9.]+}}: note: the signal is read here
--- CHECK: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal k, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal i, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal index, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal j, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal k, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: the signal is read here
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: error[DT0921]: the implicit sensitivity set does not have the signal k, which is in an index expression in the prefix of a selected name or a slice name (LRM 10.2)
 -- CHECK-NOT: DT0921
 -- FILE: t.vhd
 entity leaf is port (d : in bit; q : out bit); end entity;

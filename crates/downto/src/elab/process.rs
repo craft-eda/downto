@@ -336,10 +336,9 @@ struct Step {
     expr: ExprId,
     /// Whether the text leaves it out.
     also: bool,
-    /// Whether it is the prefix of an attribute. Its index range or its type
-    /// is looked at and not its value, so an index that the text leaves out
-    /// has no effect.
-    attribute: bool,
+    /// Whether it is in the prefix of an attribute that reads no signal. What
+    /// the text leaves out there is not waited for.
+    unread: bool,
 }
 
 /// Put names in the order of the text, each where it begins. Expressions are
@@ -356,6 +355,13 @@ fn dedup(v: Vec<Lsp>) -> Vec<Lsp> {
 
 /// The attributes whose name denotes an implicit signal (LRM 16.2.4).
 const SIGNAL_ATTRIBUTES: [&str; 4] = ["delayed", "stable", "quiet", "transaction"];
+
+/// The other attributes whose value reads the signal of their prefix (LRM
+/// 6.5.2). The rest looks at a type, a subtype, an index range, a name or the
+/// driver of the process itself (16.2.2 to 16.2.5), or is the value of an
+/// attribute specification (7.2).
+const READING_ATTRIBUTES: [&str; 5] =
+    ["event", "active", "last_event", "last_active", "last_value"];
 
 /// A name taken apart.
 struct Chain {
@@ -547,6 +553,13 @@ impl<'a> Analyser<'a> {
             }
             _ => None,
         }
+    }
+
+    /// Whether the attribute name `e` is one of [`READING_ATTRIBUTES`].
+    fn is_reading(&self, e: ExprId) -> bool {
+        matches!(self.expr(e), Expr::Attribute { designator: Some(n), .. }
+            if READING_ATTRIBUTES.contains(&n.as_str()))
+            && matches!(self.res.get(&e), Some(Res::PredefinedAttribute))
     }
 
     /// The prefix of the name `e` that denotes a part of the object the
@@ -769,7 +782,8 @@ impl<'a> Analyser<'a> {
     /// discrete range only. A selected name, and an attribute name that
     /// denotes an implicit signal, give nothing else, whatever expressions
     /// their prefixes hold. What the rule gives for the index expressions that
-    /// are so left out is marked as [`Found::also`] (decision 0073). The rule
+    /// are so left out is marked as [`Found::also`], but for the prefix of an
+    /// attribute that reads no signal (decision 0073). The rule
     /// has no form for a name of another object or of the result of a function
     /// call, nor for an external name, and takes only the actual of a call of
     /// an attribute. Beyond the text, the set takes what the rule gives for
@@ -779,17 +793,13 @@ impl<'a> Analyser<'a> {
         let mut stack = vec![Step {
             expr: e,
             also: false,
-            attribute: false,
+            unread: false,
         }];
         // The expressions the rule goes on with, in the order of the text.
         let mut next: Vec<Step> = Vec::new();
         while let Some(step) = stack.pop() {
             self.db.note_steps("sensitivity rule", 1);
-            let of = |expr: ExprId| Step {
-                expr,
-                attribute: false,
-                ..step
-            };
+            let of = |expr: ExprId| Step { expr, ..step };
             match self.expr(step.expr).clone() {
                 Expr::Name(_)
                 | Expr::Selected { .. }
@@ -859,17 +869,20 @@ impl<'a> Analyser<'a> {
                 _ => end,
             };
             if let Expr::Attribute { prefix, .. } = self.expr(a) {
-                next.push(Step {
-                    expr: *prefix,
-                    also: step.also,
-                    attribute: true,
-                });
+                let unread = step.unread || !self.is_reading(a);
+                if !(unread && step.also) {
+                    next.push(Step {
+                        expr: *prefix,
+                        also: step.also,
+                        unread,
+                    });
+                }
             }
         }
         for (i, &x) in chain.links.iter().enumerate().rev() {
             let is_left_out = i >= taken;
             // The expression after an attribute that is a signal is static.
-            if is_left_out && (step.attribute || self.implicit_signal(x).is_some()) {
+            if is_left_out && (step.unread || self.implicit_signal(x).is_some()) {
                 continue;
             }
             self.db.note_steps("sensitivity rule", 1);
@@ -878,7 +891,7 @@ impl<'a> Analyser<'a> {
                     Actual::Expr(expr) | Actual::Inertial(expr) => Some(Step {
                         expr,
                         also: step.also || is_left_out,
-                        attribute: false,
+                        unread: step.unread,
                     }),
                     _ => None,
                 }));
