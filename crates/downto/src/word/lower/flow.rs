@@ -15,11 +15,11 @@ use super::calls::Do;
 use super::edges::Truth;
 use super::parts::{Assigned, Part};
 use super::process::{Frame, Run, Slot, Task};
+use super::ranges::VARIES;
 use super::{Faults, Lower, later};
 use crate::base::FastSet;
 use crate::design::{
-    self, Bounds, DynamicRange, ExprId, ObjectId, Range, Scheme, Selector, SpanId, StmtId, TypeId,
-    Value,
+    self, Bounds, ExprId, ObjectId, Range, Scheme, Selector, SpanId, StmtId, Value,
 };
 use crate::word::model::{Arm, Driven, ExprKind, Reason};
 use crate::word::names::{End as NameEnd, Name, Shape, at, length};
@@ -176,22 +176,6 @@ impl Written {
             out.push((*of, *shape, own));
         }
         found.then_some(out)
-    }
-}
-
-/// The values of the bounds of a range that is not static in the design.
-pub(super) fn fixed(r: &DynamicRange, of: impl Fn(ExprId) -> Option<i64>) -> Option<Range> {
-    match *r {
-        DynamicRange::Bounds {
-            left,
-            direction,
-            right,
-        } => Some(Range {
-            left: of(left)?,
-            direction,
-            right: of(right)?,
-        }),
-        DynamicRange::Attribute { .. } => None,
     }
 }
 
@@ -595,7 +579,16 @@ impl<'a> Lower<'a> {
                         for e in &bounds {
                             self.evaluate(run, *e, faults);
                         }
-                        fixed(r, |e| self.integer(run.value(e)?))
+                        let index = |e| self.integer(run.value(e)?);
+                        let now = self.range_now(&run.entries, r, index, |e| run.value(e));
+                        if now.is_none()
+                            && (bounds.iter().filter_map(|e| run.value(*e)))
+                                .any(|x| self.varies(&run.entries, x))
+                        {
+                            later(faults, span, VARIES);
+                            return true;
+                        }
+                        now
                     }
                 };
                 let Some(range) = range else {
@@ -619,7 +612,7 @@ impl<'a> Lower<'a> {
         self.advance(run, todo, false, faults)
     }
 
-    fn integer(&self, x: ExprId) -> Option<i64> {
+    pub(super) fn integer(&self, x: ExprId) -> Option<i64> {
         match self.out.exprs[x.index()].kind {
             ExprKind::Design(design::ExprKind::Value(Value::Integer(i))) => Some(i),
             _ => None,
@@ -760,19 +753,6 @@ impl<'a> Lower<'a> {
         };
         self.leave(run, ends, span);
         true
-    }
-
-    /// The range of a slice with bounds that have values now, and its subtype.
-    pub(super) fn fixed_slice(&mut self, kind: &mut design::ExprKind, ty: TypeId) -> TypeId {
-        let design::ExprKind::Slice { range, .. } = kind else {
-            return ty;
-        };
-        let Bounds::Dynamic(r) = range else { return ty };
-        let Some(r) = fixed(r, |e| self.integer(e)) else {
-            return ty;
-        };
-        *range = Bounds::Static(r);
-        self.types.of(Shape { ty, range: Some(r) })
     }
 }
 

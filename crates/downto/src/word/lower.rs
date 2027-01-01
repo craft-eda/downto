@@ -15,6 +15,7 @@ mod impedance;
 mod owners;
 mod parts;
 mod process;
+mod ranges;
 mod register;
 mod signals;
 mod stored;
@@ -41,7 +42,7 @@ use crate::design::{
 };
 use parts::{Assigned, Atoms, Part as Place, joined};
 use std::borrow::Cow;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::hash::{Hash as _, Hasher as _};
 
 /// The most parts of one signal in an aggregate target that are compared one
@@ -256,6 +257,8 @@ pub(super) struct Lower<'a> {
     logic: Option<DeclarationId>,
     /// Whether each expression has an edge in it; empty where none has.
     edges: Vec<bool>,
+    /// The same with an attribute of an index range.
+    measures: Vec<bool>,
     /// Whether the unit has a loop.
     loops: bool,
     /// The mode of each port.
@@ -304,6 +307,8 @@ struct Entries {
     known: FastMap<u64, ExprId>,
     /// By expression of the design.
     copied: FastMap<ExprId, ExprId>,
+    /// The index ranges that have been looked for.
+    extents: RefCell<FastMap<ExprId, ranges::Extent>>,
     /// The innermost call that is executed.
     call: Option<SpanId>,
 }
@@ -318,6 +323,11 @@ impl Entries {
         if self.copied.capacity() > 256 {
             self.copied = FastMap::default();
         }
+        let extents = self.extents.get_mut();
+        if extents.capacity() > 256 {
+            *extents = FastMap::default();
+        }
+        extents.clear();
         self.known.clear();
         self.copied.clear();
         self.call = None;
@@ -366,6 +376,7 @@ pub(super) fn unit(
         numeric: numeric(&unit.types),
         logic: logic(unit),
         edges: edges::with_edges(unit, &guards),
+        measures: ranges::with_measures(unit),
         loops: (unit.stmts.iter()).any(|s| matches!(s.kind, StmtKind::Loop { .. })),
         modes,
         guards,
@@ -795,12 +806,14 @@ impl<'a> Lower<'a> {
             Form::Select(conditions) => {
                 conditions
                     .iter()
-                    .for_each(|c| self.check(*c, Some(&mut reads), false, faults));
+                    .for_each(|c| self.check(*c, Some(&mut reads), Alone::Nothing, faults));
             }
-            Form::Case { selector, .. } => self.check(*selector, Some(&mut reads), false, faults),
+            Form::Case { selector, .. } => {
+                self.check(*selector, Some(&mut reads), Alone::Nothing, faults)
+            }
         }
         for l in &paths.leaves {
-            self.check(l.value, Some(&mut reads), false, faults);
+            self.check(l.value, Some(&mut reads), Alone::Nothing, faults);
         }
         self.numeric(&paths, faults);
         *keeps = !p.postponed
@@ -1043,7 +1056,7 @@ impl<'a> Lower<'a> {
         }
         for e in more {
             if let Some(v) = e.value {
-                self.check(v, None, false, faults);
+                self.check(v, None, Alone::Nothing, faults);
                 self.only_static(vec![v], faults);
             }
         }
@@ -1204,15 +1217,16 @@ impl<'a> Lower<'a> {
     }
 
     /// Look at the expression `e` for what keeps the process from having
-    /// items, and add the signals it reads to `reads`, if there is one. With
-    /// `edges` an edge is no such thing.
+    /// items, and add the signals it reads to `reads`, if there is one. What
+    /// `alone` names is looked at elsewhere.
     fn check(
         &self,
         e: ExprId,
         mut reads: Option<&mut Vec<(Name, SpanId)>>,
-        edges: bool,
+        alone: Alone,
         faults: &mut Faults<'_>,
     ) {
+        let edges = alone == Alone::Edges;
         // With each expression goes whether it can be the outermost of a name.
         let mut next = Some((e, true));
         let mut todo = Vec::new();
@@ -1273,7 +1287,9 @@ impl<'a> Lower<'a> {
                         "event" | "last_value" => true,
                         name => name == "stable" && zero,
                     };
-                    if !(edge && edges) {
+                    let measured =
+                        alone != Alone::Nothing && ranges::is_measure(attribute.as_str());
+                    if !(edge && edges || measured) {
                         self.check_attribute(attribute.as_str(), zero, x.span, faults);
                     }
                     // The prefix is not read.
@@ -2377,6 +2393,16 @@ impl<'a> Lower<'a> {
         }
         distinct(out)
     }
+}
+
+/// What a look at an expression leaves to its evaluation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Alone {
+    Nothing,
+    /// The attributes of an index range.
+    Measures,
+    /// These and the edges, which have no value in an assertion.
+    Edges,
 }
 
 /// What an assignment assigns to.

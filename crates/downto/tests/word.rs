@@ -25,6 +25,8 @@ use std::fmt::Write as _;
 mod common;
 #[path = "word/processes.rs"]
 mod processes;
+#[path = "word/ranges.rs"]
+mod ranges;
 #[path = "word/registers.rs"]
 mod registers;
 #[path = "word/guards.rs"]

@@ -345,7 +345,7 @@ impl<'a> Lower<'a> {
             let decides = (*left != 0) == (*op == BinaryOp::Or);
             return Some(if decides { *a } else { *b });
         }
-        let ty = self.fixed_slice(&mut kind, ty);
+        let ty = self.fixed_ranges(&run.entries, &mut kind, ty);
         if let Some(v) = self.static_value(&kind, ty) {
             let size = match &v {
                 Value::Array(a) => a.ranges.iter().map(length).product(),
