@@ -309,8 +309,6 @@ fn results_with_two_index_ranges_are_taken_by_position() {
     }
 }
 
-/// Chains of operations that leave the index range open are as long as the
-/// source has them. Each is looked at once, on a small stack.
 /// The prefix of an attribute is not read, and still a process is refused and not
 /// left without items where the design does not know it.
 #[test]
@@ -327,6 +325,8 @@ fn attributes_of_unknown_values_are_refused() {
     }
 }
 
+/// Chains of operations that leave the index range open are as long as the
+/// source has them. Each is looked at once, on a small stack.
 #[test]
 fn long_chains_take_linear_work_and_no_stack() {
     let design = |n: usize| {
