@@ -351,16 +351,18 @@ impl<'a> Lower<'a> {
         out
     }
 
-    /// Whether `body` has a call in an expression.
+    /// Whether `body` has a call in an expression, or what depends on an index
+    /// range that is not static in the design.
     pub(super) fn has_call(&self, body: &'a [StmtId]) -> bool {
-        if self.calls.exprs.is_empty() {
+        if self.calls.exprs.is_empty() && self.measures.is_empty() {
             return false;
         }
+        let is_found = |e: ExprId| self.calls.has(e) || self.measures.get(e.index()) == Some(&true);
         let mut todo = vec![body];
         while let Some(list) = todo.pop() {
             for s in list {
                 let s = &self.unit.stmts[s.index()].kind;
-                if exprs_of(s).iter().any(|e| self.calls.has(*e)) {
+                if exprs_of(s).iter().any(|e| is_found(*e)) {
                     return true;
                 }
                 inner(s, &mut todo);
@@ -759,9 +761,7 @@ impl<'a> Lower<'a> {
                 }
                 (ParameterClass::Constant, _) | (ParameterClass::Variable, Some(Mode::In)) => {
                     let value = self.evaluate(run, x, faults);
-                    let value = value
-                        .zip(ty)
-                        .map(|(v, t)| self.fitted(&mut run.entries, v, t, place));
+                    let value = (value.zip(ty)).map(|(v, t)| self.associated(run, v, t, place));
                     bound.push((
                         p.object,
                         Actual {
@@ -783,8 +783,8 @@ impl<'a> Lower<'a> {
                         );
                         return Some(false);
                     };
-                    let value = value.map(|v| self.fitted(&mut run.entries, v, ty, place));
-                    if !self.is_open(ty) {
+                    let value = value.map(|v| self.associated(run, v, ty, place));
+                    if !self.is_open(ty) && !self.is_open_inside(ty) {
                         name.view = ty.into();
                     }
                     bound.push((
@@ -954,6 +954,19 @@ impl<'a> Lower<'a> {
         None
     }
 
+    /// The value `x` as that of a constant with the subtype `t`. Where that
+    /// leaves the index range open it is the one of the value (LRM 5.3.2.2).
+    fn associated(
+        &mut self,
+        run: &mut Run<'a>,
+        x: ExprId,
+        t: design::TypeId,
+        span: SpanId,
+    ) -> ExprId {
+        let x = self.fitted(&mut run.entries, x, t, span);
+        self.ranged(&mut run.entries, x, span)
+    }
+
     /// Give the object `o` its meaning in the innermost call.
     fn bind(&mut self, run: &mut Run<'a>, o: ObjectId, actual: Actual) {
         let before = self.bound.insert(o, actual);
@@ -1008,7 +1021,7 @@ impl<'a> Lower<'a> {
         let Some(ty) = self.unit.objects[o.index()].ty.known().copied() else {
             return true;
         };
-        let value = value.map(|v| self.fitted(&mut run.entries, v, ty, span));
+        let value = value.map(|v| self.associated(run, v, ty, span));
         let new = New {
             data: value,
             is_off: false,
@@ -1077,9 +1090,7 @@ impl<'a> Lower<'a> {
                 None => true,
             };
         }
-        let value = value
-            .zip(ty)
-            .map(|(v, t)| self.fitted(&mut run.entries, v, t, place));
+        let value = (value.zip(ty)).map(|(v, t)| self.associated(run, v, t, place));
         let actual = Actual {
             value,
             signal: None,

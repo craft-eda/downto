@@ -6,7 +6,7 @@
 //! condition is an expression without one. A new edge is taken not to occur
 //! until a later run has it.
 use super::process::Run;
-use super::{Faults, Lower, Waits};
+use super::{Alone, Faults, Lower, Waits};
 use crate::base::FastMap;
 use crate::design::{
     self, BaseType, BinaryOp, Callee, ExprId, ObjectId, Operation, Segment, Selector, SpanId,
@@ -236,7 +236,7 @@ impl<'a> Lower<'a> {
                                            after it, which gives an edge its direction";
                             faults.add(Reason::Clock, self.place_of(e), message);
                         } else {
-                            self.check(e, None, false, faults);
+                            self.check(e, None, Alone::Nothing, faults);
                             if faults.first.is_none() {
                                 faults.add(Reason::Clock, self.place_of(e), MISUSED);
                             }
@@ -448,7 +448,7 @@ impl<'a> Lower<'a> {
     ) -> Option<bool> {
         let (clock, name) = clock;
         let guard = run.edges.guards.first().copied();
-        self.check(name, None, false, faults);
+        self.check(name, None, Alone::Nothing, faults);
         if run
             .edges
             .list

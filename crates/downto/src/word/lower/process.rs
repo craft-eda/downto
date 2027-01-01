@@ -19,16 +19,17 @@
 //! What a process reads and does is looked at as it is executed. Its
 //! expressions stand behind those of the unit until the end. Then only those
 //! stay that an item uses, and none if the process is refused.
-use super::calls::{Active, Bound, Do};
+use super::calls::{Active, Do};
 use super::cases::{Cases, Test};
 use super::edges::{Edges, Truth};
 use super::flow::{self, End, Goal, Jump, Loop, Names, Written};
 use super::parts::{Assigned, Atoms, Part, joined};
+use super::ranges::{Extent, NOT_KNOWN, VARIES, is_measure};
 use super::register::Kept;
 use super::stored::{HOLD, STATE};
 use super::{
-    Assigns, Data, Entries, Fault, Faults, Lost, Lower, OFF, Off, Piece, Waits, When, Why, insert,
-    later, place, twice,
+    Alone, Assigns, Data, Entries, Fault, Faults, Lost, Lower, OFF, Off, Piece, Waits, When, Why,
+    insert, later, place, twice,
 };
 use crate::base::{FastMap, FastSet};
 use crate::design::{
@@ -159,6 +160,8 @@ enum Eval {
     Read(ExprId),
     /// The signal GUARD, whose condition has its value.
     Guard(ExprId, ExprId),
+    /// An attribute of an index range, whose prefix has its value.
+    Measure(ExprId),
 }
 
 /// The state of an execution.
@@ -306,33 +309,33 @@ impl Run<'_> {
 
 /// The expressions of the design, with the values that the variables in them
 /// have now.
-struct Now<'a> {
-    bound: &'a Bound,
-    design: &'a [design::Expr],
-    values: &'a Values,
-    words: &'a [super::Expr],
+struct Now<'n, 'a> {
+    lower: &'n Lower<'a>,
+    values: &'n Values,
+    entries: &'n Entries,
 }
 
-impl Exprs for Now<'_> {
+impl Exprs for Now<'_, '_> {
     fn kind(&self, e: ExprId) -> Option<&design::ExprKind> {
-        self.design.kind(e)
+        self.lower.unit.exprs.kind(e)
     }
 
     fn ty(&self, e: ExprId) -> Known<TypeId> {
-        self.design.ty(e)
+        self.lower.unit.exprs.ty(e)
     }
 
     fn index(&self, e: ExprId) -> Option<i64> {
-        let now = || self.words.index(self.values.get(e)?);
-        self.design.index(e).or_else(now)
+        let now = || self.lower.out.exprs.index(self.values.get(e)?);
+        self.lower.unit.exprs.index(e).or_else(now)
     }
 
     fn range(&self, r: &design::DynamicRange) -> Option<design::Range> {
-        flow::fixed(r, |e| self.index(e))
+        let value = |e| self.values.get(e);
+        (self.lower).range_now(self.entries, r, |e| self.index(e), value)
     }
 
     fn actual(&self, o: ObjectId) -> Option<&Name> {
-        self.bound.get(&o)?.signal.as_ref()
+        self.lower.bound.get(&o)?.signal.as_ref()
     }
 }
 
@@ -1121,25 +1124,24 @@ impl<'a> Lower<'a> {
             true if !self.is_stored(run, atom) => Held::Mixed,
             _ => {
                 let hold = kept.then(|| self.hold(run, atom));
-                let kind = select(conditions, slots, hold);
                 let ty = self.types.of(run.atoms.list[atom].shape);
                 // Only a call leaves values with index ranges of their own.
-                let ty = match run.has_call {
-                    true => self.joined_type(ty, slots),
-                    false => Some(ty),
+                let is_open = self.is_open(ty) || self.is_open_inside(ty);
+                let joined = match run.has_call && is_open {
+                    true => self.joined_values(&mut run.entries, ty, slots),
+                    false => Ok((ty, None)),
                 };
-                match ty {
-                    None => {
-                        later(
-                            faults,
-                            span,
-                            "a function that returns values with different index ranges",
-                        );
+                match joined {
+                    Err(what) => {
+                        later(faults, span, what);
                         Held::Fault
                     }
-                    Some(ty) => kind.map_or(Held::Fault, |kind| {
-                        Held::Value(self.entry(&mut run.entries, ty, kind, span))
-                    }),
+                    Ok((ty, own)) => {
+                        let kind = select(conditions, own.as_deref().unwrap_or(slots), hold);
+                        kind.map_or(Held::Fault, |kind| {
+                            Held::Value(self.entry(&mut run.entries, ty, kind, span))
+                        })
+                    }
                 }
             }
         };
@@ -1155,19 +1157,60 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The type of one of the values `slots` of an object with the subtype `ty`.
-    /// Where that leaves an index range open, the values have to agree on it.
-    fn joined_type(&self, ty: TypeId, slots: &[Slot]) -> Option<TypeId> {
-        if !self.is_open(ty) {
-            return Some(ty);
-        }
-        let mut types = slots.iter().filter_map(|s| match s.held {
-            Held::Value(x) => Some(self.out.exprs[x.index()].ty),
+    /// The subtype of one of the values `slots` of an object with the subtype
+    /// `ty`, which leaves an index range open, and the slots to join. Where the
+    /// values have the same index range it is that, and where they only have the
+    /// same length it stays open. Arrays in the values have to have the same one.
+    fn joined_values(
+        &mut self,
+        entries: &mut Entries,
+        ty: TypeId,
+        slots: &[Slot],
+    ) -> Result<(TypeId, Option<Vec<Slot>>), &'static str> {
+        let values = slots.iter().filter_map(|s| match s.held {
+            Held::Value(x) => Some(x),
             _ => None,
         });
-        let first = types.next()?;
-        let is_same = |t| self.types.difference(first, t) == Difference::None;
-        (!self.is_open(first) && types.all(is_same)).then_some(first)
+        let values: Vec<ExprId> = values.collect();
+        let Some(first) = values.first() else {
+            return Ok((ty, None));
+        };
+        self.agree_inside(entries, ty, &values)?;
+        let first = self.out.exprs[first.index()].ty;
+        let are = |t: TypeId| values.iter().all(|x| self.out.exprs[x.index()].ty == t);
+        if !self.is_open(first) && are(first) {
+            return Ok((first, None));
+        }
+        if !self.is_open(ty) {
+            return Ok((ty, None));
+        }
+        let extents: Vec<Extent> = values.iter().map(|x| self.extent(entries, *x)).collect();
+        let to = match Extent::any(extents.iter().copied(), true) {
+            Extent::Range(r) => self.types.of(Shape {
+                ty: first,
+                range: Some(r),
+            }),
+            Extent::Length(_) | Extent::Varies(_) => return Ok((ty, None)),
+            Extent::Unknown => {
+                return Err(match extents.iter().all(|e| e.length().is_some()) {
+                    true => "a function that returns values with different lengths",
+                    false => {
+                        "a function that returns a value with an index range that is not known"
+                    }
+                });
+            }
+        };
+        let fit = |s: &Slot| match s.held {
+            Held::Value(x) => {
+                let span = self.out.exprs[x.index()].span;
+                Slot {
+                    held: Held::Value(self.fitted(entries, x, to, span)),
+                    ..*s
+                }
+            }
+            _ => *s,
+        };
+        Ok((to, Some(slots.iter().map(fit).collect())))
     }
 
     /// Whether an item could store what the atom has.
@@ -1204,15 +1247,21 @@ impl<'a> Lower<'a> {
         faults: &mut Faults<'_>,
     ) -> Option<ExprId> {
         if !run.has_loop || run.checked.insert(e) {
-            self.check(e, None, false, faults);
+            self.check(e, None, Alone::Measures, faults);
         }
-        self.value_of(run, e, faults)
+        let value = self.value_of(run, e, faults);
+        if value.is_none() && faults.first.is_none() {
+            // Without a fault its assignment would be lost without a word.
+            let span = self.unit.exprs[e.index()].span;
+            later(faults, span, "an expression without a known value");
+        }
+        value
     }
 
     /// Look at the expression `e` of an assertion or report. It has no result,
     /// so an edge in it does no harm.
     fn assert(&mut self, run: &mut Run<'a>, e: ExprId, faults: &mut Faults<'_>) {
-        self.check(e, None, true, faults);
+        self.check(e, None, Alone::Edges, faults);
         run.calls.asserts = true;
         self.value_of(run, e, faults);
         run.calls.asserts = false;
@@ -1268,6 +1317,15 @@ impl<'a> Lower<'a> {
                     if CALLS && self.calls.has(e) && self.enter_call(run, e, &mut todo, faults) {
                         continue;
                     }
+                    // Of the prefix only the index range is looked at.
+                    if let design::ExprKind::Attribute {
+                        prefix, attribute, ..
+                    } = kind
+                        && is_measure(attribute.as_str())
+                    {
+                        todo.extend([Eval::Measure(e), Eval::Enter(*prefix, true)]);
+                        continue;
+                    }
                     // These have a fault or stand in an assertion, and the
                     // prefix of an attribute is not read.
                     if let design::ExprKind::Attribute { .. }
@@ -1294,7 +1352,7 @@ impl<'a> Lower<'a> {
                     );
                     operands(kind, &mut below);
                     if below.is_empty() {
-                        self.build_value::<CALLS>(run, e, &below);
+                        self.build_value::<CALLS>(run, e, &below, faults);
                         continue;
                     }
                     todo.push(Eval::Build(e));
@@ -1304,7 +1362,7 @@ impl<'a> Lower<'a> {
                 Eval::Build(e) => {
                     below.clear();
                     operands(&self.unit.exprs[e.index()].kind, &mut below);
-                    self.build_value::<CALLS>(run, e, &below);
+                    self.build_value::<CALLS>(run, e, &below, faults);
                 }
                 Eval::Short(e) => self.after_left(run, e, &mut todo),
                 Eval::Guard(e, c) => {
@@ -1314,6 +1372,10 @@ impl<'a> Lower<'a> {
                     {
                         run.guards.insert(x, *o);
                     }
+                    run.put(e, value);
+                }
+                Eval::Measure(e) => {
+                    let value = self.measured_value(run, e, faults);
                     run.put(e, value);
                 }
                 Eval::Read(e) => {
@@ -1371,7 +1433,13 @@ impl<'a> Lower<'a> {
     }
 
     /// Give `e` its value, once its operands `below` have theirs.
-    fn build_value<const CALLS: bool>(&mut self, run: &mut Run<'a>, e: ExprId, below: &[ExprId]) {
+    fn build_value<const CALLS: bool>(
+        &mut self,
+        run: &mut Run<'a>,
+        e: ExprId,
+        below: &[ExprId],
+        faults: &mut Faults<'_>,
+    ) {
         let x = &self.unit.exprs[e.index()];
         if CALLS
             && let design::ExprKind::Object(o) = &x.kind
@@ -1384,10 +1452,11 @@ impl<'a> Lower<'a> {
         let value = match x.ty {
             Known::Known(ty) if known => {
                 let mut kind = super::renamed(&x.kind, &|x| run.value(x).unwrap_or(x));
+                let ty = self.fixed_ranges(&run.entries, &mut kind, ty);
+                self.with_ranges(&mut run.entries, ty, &mut kind, x.span, faults);
                 match run.has_loop {
                     true => self.computed_entry(run, ty, kind, x.span),
                     false => {
-                        let ty = self.fixed_slice(&mut kind, ty);
                         let kind = ExprKind::Design(kind);
                         Some(self.entry(&mut run.entries, ty, kind, x.span))
                     }
@@ -1396,6 +1465,52 @@ impl<'a> Lower<'a> {
             _ => None,
         };
         run.put(e, value);
+    }
+
+    /// The value of the attribute `e` of an index range, once its prefix has a
+    /// value (LRM 16.2.3).
+    fn measured_value(
+        &mut self,
+        run: &mut Run<'a>,
+        e: ExprId,
+        faults: &mut Faults<'_>,
+    ) -> Option<ExprId> {
+        let x = &self.unit.exprs[e.index()];
+        let design::ExprKind::Attribute {
+            prefix,
+            attribute,
+            argument,
+        } = &x.kind
+        else {
+            return None;
+        };
+        let Some(prefix) = run.value(*prefix) else {
+            // What is not known in the prefix has no fault of its own, as the
+            // prefix is not read. A call in an assertion is not executed.
+            if faults.first.is_none() && !run.calls.asserts {
+                self.check_attribute(attribute.as_str(), false, x.span, faults);
+            }
+            return None;
+        };
+        let dimension = match argument {
+            Some(a) => self
+                .unit
+                .exprs
+                .index(*a)
+                .and_then(|i| u32::try_from(i - 1).ok()),
+            None => Some(0),
+        };
+        let value =
+            dimension.and_then(|d| self.measure(&run.entries, attribute.as_str(), prefix, d));
+        let Some(i) = value else {
+            match self.varies(&run.entries, prefix) {
+                true => later(faults, x.span, VARIES),
+                false => self.check_attribute(attribute.as_str(), false, x.span, faults),
+            }
+            return None;
+        };
+        let kind = ExprKind::Design(design::ExprKind::Value(Value::Integer(i)));
+        Some(self.entry(&mut run.entries, *x.ty.known()?, kind, x.span))
     }
 
     /// Whether the object is a variable of a process or of a call.
@@ -1448,10 +1563,9 @@ impl<'a> Lower<'a> {
     /// The value of the name `e` of a variable or of a part of it.
     fn read(&mut self, run: &mut Run<'a>, e: ExprId, faults: &mut Faults<'_>) -> Option<ExprId> {
         let now = Now {
-            bound: &self.bound,
-            design: &self.unit.exprs,
+            lower: self,
             values: &run.values,
-            words: &self.out.exprs,
+            entries: &run.entries,
         };
         let mut n = name_in(self.unit, &self.types, &now, e)?;
         let x = &self.unit.exprs[e.index()];
@@ -1493,12 +1607,14 @@ impl<'a> Lower<'a> {
             if indexes.iter().any(|i| run.value(*i).is_none()) {
                 return None;
             }
-            let kind = super::renamed(&l.kind, &|x| match x == *prefix {
-                true => value,
-                false => run.value(x).unwrap_or(x),
-            });
-            let mut kind = kind;
-            let ty = self.fixed_slice(&mut kind, *l.ty.known()?);
+            let of = |x: ExprId| match x == *prefix {
+                true => Some(value),
+                false => run.value(x),
+            };
+            let ty = *l.ty.known()?;
+            let mut kind = super::renamed(&l.kind, &|x| of(x).unwrap_or(x));
+            let ty = self.fixed_ranges(&run.entries, &mut kind, ty);
+            self.with_ranges(&mut run.entries, ty, &mut kind, l.span, faults);
             value = self.entry(&mut run.entries, ty, ExprKind::Design(kind), l.span);
         }
         Some(value)
@@ -1710,10 +1826,9 @@ impl<'a> Lower<'a> {
     /// The name `e` with the values that its indexes have now.
     pub(super) fn name_now(&self, run: &Run<'_>, e: ExprId) -> Option<Name> {
         let now = Now {
-            bound: &self.bound,
-            design: &self.unit.exprs,
+            lower: self,
             values: &run.values,
-            words: &self.out.exprs,
+            entries: &run.entries,
         };
         name_in(self.unit, &self.types, &now, e)
     }
@@ -1744,10 +1859,9 @@ impl<'a> Lower<'a> {
             self.check_target(t, x.span, faults);
         }
         let now = Now {
-            bound: &self.bound,
-            design: &self.unit.exprs,
+            lower: self,
             values: &run.values,
-            words: &self.out.exprs,
+            entries: &run.entries,
         };
         let pieces = self.pieces(target, &now, faults);
         let mut ty = ty;
@@ -1763,6 +1877,14 @@ impl<'a> Lower<'a> {
             )
         {
             *t = self.types.of(p.name.view);
+        }
+        if let Some(t) = &mut ty
+            && run.has_call
+        {
+            match self.target_type(run, *t, &pieces, data) {
+                Ok(own) => *t = own,
+                Err(what) => later(faults, x.span, what),
+            }
         }
         for p in &pieces {
             if run.has_call {
@@ -1799,6 +1921,59 @@ impl<'a> Lower<'a> {
             span: x.span,
         };
         pieces.iter().all(|p| self.write(run, p, &new, faults))
+    }
+
+    /// The subtype of a target with the subtype `ty` that the value `data` is
+    /// assigned to. Where it leaves an index range open that is the one of the
+    /// signal that a parameter stands for, or of the value that a variable got
+    /// from its actual and keeps (LRM 5.3.2.2).
+    fn target_type(
+        &mut self,
+        run: &Run<'_>,
+        ty: TypeId,
+        pieces: &[Piece],
+        data: Option<ExprId>,
+    ) -> Result<TypeId, &'static str> {
+        const NONE: &str = "a target without a static index range";
+        let n = match pieces {
+            [p] if p.path.is_empty() => &p.name,
+            list => {
+                // The places in an aggregate are index values, and its value
+                // tells none of the index ranges of its parts.
+                let mut is_open = false;
+                for p in list {
+                    let t = self.types.of(p.name.view);
+                    is_open |= self.is_open(t) || self.is_open_inside(t);
+                }
+                return match data.is_some_and(|x| self.varies(&run.entries, x)) {
+                    true => Err(VARIES),
+                    false if is_open => Err(NONE),
+                    false => Ok(ty),
+                };
+            }
+        };
+        // Behind an index that is not static the elements of the value have a
+        // place in the target by position.
+        if n.end.is_some() {
+            return match self.is_open_inside(ty) {
+                true => Err(NONE),
+                false => Ok(ty),
+            };
+        }
+        let view = self.types.of(n.view);
+        if !self.is_open(view) && !self.is_open_inside(view) {
+            return Ok(ty);
+        }
+        let target = Part::of(n);
+        let mut atoms = run.atoms.over(n.of, &target);
+        let (Some(atom), None) = (atoms.next(), atoms.next()) else {
+            return Err(NONE);
+        };
+        let part = &run.atoms.list[atom].part;
+        let (Held::Value(held), true) = (run.slots[atom].held, target.is_within(part)) else {
+            return Err(NONE);
+        };
+        self.type_of_target(&run.entries, view, (held, &part.way(&target)), data)
     }
 
     /// Look at the subtype of a target.
@@ -1936,7 +2111,7 @@ impl<'a> Lower<'a> {
                     let inner = part.way(&common);
                     let into = atom.part.way(&common);
                     let mut shape = atom.shape;
-                    let whole = self.types.of(shape);
+                    let mut whole = self.types.of(shape);
                     let at = self.out.exprs[x.index()].span;
                     let entries = &mut run.entries;
                     let (x, way) = match (inner.as_slice(), n.shape) {
@@ -1976,6 +2151,12 @@ impl<'a> Lower<'a> {
                             false => self.out.exprs[x.index()].ty,
                         };
                         steps.extend(rest.iter().cloned());
+                        if self.is_open(whole) || self.is_open_inside(whole) {
+                            whole = self.out.exprs[base.index()].ty;
+                            if !self.states_places(base, &steps) {
+                                later(faults, new.span, NOT_KNOWN);
+                            }
+                        }
                         let v = self.taken(entries, x, way, to, at);
                         match self.or_fault(v, faults) {
                             Some(value) => {
@@ -2037,7 +2218,13 @@ impl<'a> Lower<'a> {
                 design::ExprKind::Slice {
                     range: design::Bounds::Dynamic(r),
                     ..
-                } if let Some(r) = flow::fixed(r, |e| self.out.exprs.index(run.value(e)?)) => {
+                } if let Some(r) = self.range_now(
+                    &run.entries,
+                    r,
+                    |e| self.integer(run.value(e)?),
+                    |e| run.value(e),
+                ) =>
+                {
                     Step::Slice(design::Bounds::Static(r))
                 }
                 design::ExprKind::Field { field, .. } => Step::Field(*field),

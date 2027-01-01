@@ -25,6 +25,8 @@ use std::fmt::Write as _;
 mod common;
 #[path = "word/processes.rs"]
 mod processes;
+#[path = "word/ranges.rs"]
+mod ranges;
 #[path = "word/registers.rs"]
 mod registers;
 #[path = "word/guards.rs"]
@@ -124,6 +126,7 @@ pub fn check_report(report: &WordReport) -> Counts<'static> {
                 ExprKind::Design(design::ExprKind::Unknown(_))
             ));
         }
+        ranges::check(d, w);
         for (i, e) in w.exprs.iter().enumerate() {
             let fixed = is_fixed(u, &e.kind) || matches!(&e.kind,
                 ExprKind::Design(design::ExprKind::Convert(x)) if is_fixed(u, &w.exprs[x.index()].kind));
