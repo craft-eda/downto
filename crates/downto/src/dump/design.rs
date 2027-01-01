@@ -30,7 +30,7 @@ const LITERALS: usize = 32;
 /// the diagnostic that explains it.
 ///
 /// ```text
-/// downto-design 5
+/// downto-design 6
 /// top: work.top(rtl)
 /// unit 0: work.top(rtl)
 ///   entity t.vhd:7..10

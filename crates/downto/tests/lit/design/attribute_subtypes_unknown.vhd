@@ -2,7 +2,7 @@
 -- is that of a slice, one that no element of the value gives (LRM 5.3.2.2 b),
 -- or one that a parameter has only when it is called (DS-12).
 -- RUN: downto design --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-design 5
+-- CHECK: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK-NEXT: unit 0: work.top(rtl)
 -- CHECK-NEXT: entity t.vhd:{{[0-9.]+}}

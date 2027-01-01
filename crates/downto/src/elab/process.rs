@@ -19,6 +19,8 @@
 //! static stage leaves unknown counts as static here: elaboration then
 //! evaluates the expression, and a value it cannot compute ends the prefix
 //! there.
+use super::reads::Read;
+use crate::base::FastSet;
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{
     self, Actual, BodyId, BodyKey, Choice, DeclData, DeclKind, Expr, ExprId, Mode, Scheme,
@@ -44,6 +46,16 @@ pub struct Lsp {
     pub site: Option<Arc<Instance>>,
 }
 
+/// What a process waits for besides the set of the text: the signals in the
+/// index expressions that LRM 10.2 leaves out, `i` in `mem(i).data` (decision
+/// 0073). None of the names is in the set of the text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Also {
+    pub names: Vec<Lsp>,
+    /// The first place where these are not known.
+    pub unknown: Option<Lsp>,
+}
+
 /// The sensitivity of a process.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub enum Sens {
@@ -59,6 +71,7 @@ pub enum Sens {
     All {
         names: Vec<Lsp>,
         unknown: Option<Lsp>,
+        also: Also,
     },
     /// The sensitivity clause of the final wait statement of an equivalent
     /// process (11.4 to 11.6); `guard` when it holds the signal GUARD of a
@@ -68,6 +81,7 @@ pub enum Sens {
         names: Vec<Lsp>,
         guard: bool,
         unknown: Option<Lsp>,
+        also: Also,
     },
 }
 
@@ -147,19 +161,11 @@ pub fn shapes_query(
                 s.postponed = st.postponed;
                 s
             }
-            StmtKind::SignalAssign { .. } | StmtKind::Assert { .. } | StmtKind::Call(_) => {
+            _ => {
                 let an = an.get_or_insert_with(|| Analyser::new(db, project, Arena::Body(id)));
-                an.concurrent(&st.kind, st.postponed)
+                let Some(s) = an.equivalent(st) else { continue };
+                s
             }
-            StmtKind::InstanceOrCall(e) => {
-                let an = an.get_or_insert_with(|| Analyser::new(db, project, Arena::Body(id)));
-                // A component instantiation, which elaboration tells.
-                if !an.is_call(*e) {
-                    continue;
-                }
-                an.concurrent(&StmtKind::Call(*e), st.postponed)
-            }
-            _ => continue,
         };
         db.note_steps("process shape", 1);
         out.stmts[i] = Some(Arc::new(shape));
@@ -246,17 +252,23 @@ pub fn process_shape_query(
             }
             in_order(&mut own);
             let mut names = Vec::with_capacity(own.len());
-            names.extend(own.into_iter().map(|(_, l)| {
-                let object = an.object(&l);
-                (l, object)
+            names.extend(own.into_iter().map(|f| Read {
+                object: an.object(&f.name),
+                name: f.name,
+                also: f.also,
             }));
             // The process is a parent of the subprograms it calls (4.3).
             let calls = crate::validate::body_calls(db, project, id);
-            let unknown = super::reads::called(db, project, calls, Arena::Body(id), &mut names);
+            let called = super::reads::called(db, project, calls, Arena::Body(id), &mut names);
             let open = calls.unknown.map(|(arena, expr)| Lsp::at(arena, expr));
+            let (names, also) = an.apart(names);
             Sens::All {
-                names: super::reads::once(names).into_iter().map(|n| n.0).collect(),
-                unknown: open.or(an.unknown).or(unknown),
+                names,
+                unknown: open.or(an.unknown).or(called.unknown),
+                also: Also {
+                    names: also,
+                    unknown: an.unknown_also.or(called.unknown_also),
+                },
             }
         }
         Some(Sensitivity::List(list)) => {
@@ -287,31 +299,58 @@ impl<'a> Rule<'a> {
         Self(Analyser::of_instance(db, project, arena, site))
     }
 
+    /// The shape of the process that the concurrent statement `st` is
+    /// equivalent to, if it is to one.
+    pub(crate) fn equivalent(&mut self, st: &hir::Stmt) -> Option<Shape> {
+        self.0.equivalent(st)
+    }
+
     /// The set the rule constructs from the condition `e` of a wait
-    /// statement without a sensitivity clause, and a name in it that has more
-    /// that is not known.
-    pub(crate) fn condition(&mut self, e: ExprId) -> (Vec<Lsp>, Option<Lsp>) {
+    /// statement without a sensitivity clause, a name in it that has more
+    /// that is not known, and what is waited for besides.
+    pub(crate) fn condition(&mut self, e: ExprId) -> (Vec<Lsp>, Option<Lsp>, Also) {
         let mut names = Vec::new();
         self.0.rule(e, &mut names);
-        in_order(&mut names);
-        let names = dedup(names.into_iter().map(|n| n.1).collect());
-        (names, self.0.undecided.take())
+        let (names, also) = self.0.set(names);
+        let also = Also {
+            names: also,
+            unknown: self.0.undecided_also.take(),
+        };
+        (names, self.0.undecided.take(), also)
     }
 }
 
-/// A name of a signal that a rule adds to a set: the expression at its root,
-/// and its longest static prefix.
-pub(super) type Found = (ExprId, Lsp);
+/// A name of a signal that a rule adds to a set.
+pub(super) struct Found {
+    /// The expression at its root.
+    root: ExprId,
+    /// Its longest static prefix.
+    pub(super) name: Lsp,
+    /// Whether the text leaves it out (see [`Also`]).
+    pub(super) also: bool,
+}
+
+/// An expression that the rule is applied to.
+#[derive(Clone, Copy)]
+struct Step {
+    expr: ExprId,
+    /// Whether the text leaves it out.
+    also: bool,
+    /// Whether it is the prefix of an attribute. Its index range or its type
+    /// is looked at and not its value, so an index that the text leaves out
+    /// has no effect.
+    attribute: bool,
+}
 
 /// Put names in the order of the text, each where it begins. Expressions are
 /// numbered as they are written, operands before what applies to them, so
 /// the first of a name is the one at its root.
 pub(super) fn in_order(names: &mut [Found]) {
-    names.sort_by_key(|n| n.0);
+    names.sort_by_key(|n| n.root);
 }
 
 fn dedup(v: Vec<Lsp>) -> Vec<Lsp> {
-    let mut seen = crate::base::FastSet::default();
+    let mut seen = FastSet::default();
     v.into_iter().filter(|l| seen.insert(l.clone())).collect()
 }
 
@@ -331,6 +370,15 @@ impl Chain {
     fn end(&self) -> ExprId {
         *self.links.last().expect("a chain holds its name")
     }
+}
+
+/// The object of a name, or a step from it to a part of it.
+#[derive(PartialEq, Eq, Hash)]
+enum Link {
+    /// The object, or an index that is the name of a declaration.
+    Name(DeclKey),
+    Field(String),
+    Literal(String),
 }
 
 /// What is at the root of a name.
@@ -355,12 +403,16 @@ pub(super) struct Analyser<'a> {
     statics: Statics<'a>,
     /// The first name of a signal whose longest static prefix is not known.
     pub(super) undecided: Option<Lsp>,
+    /// The same for a name that the text leaves out.
+    undecided_also: Option<Lsp>,
     /// Whether names of formal parameters are left out.
     pub(super) skip_parameters: bool,
     /// The first actual with the name of a signal that is associated with a
     /// formal that is not known, so that the rule of 11.3 for a call does not
     /// tell whether it adds the signal.
     pub(super) unknown: Option<Lsp>,
+    /// The first place where what the text leaves out is not known.
+    pub(super) unknown_also: Option<Lsp>,
     /// Such an actual for the drivers of a call (4.2.2.3).
     unknown_driver: Option<Lsp>,
 }
@@ -398,8 +450,10 @@ impl<'a> Analyser<'a> {
             res: crate::infer::resolution(db, project, arena),
             statics: Statics::new(db, project, arena, site, crate::validate::is_generic),
             undecided: None,
+            undecided_also: None,
             skip_parameters: false,
             unknown: None,
+            unknown_also: None,
             unknown_driver: None,
         }
     }
@@ -714,34 +768,48 @@ impl<'a> Analyser<'a> {
     /// it, those of its prefixes included, and a slice name for those of its
     /// discrete range only. A selected name, and an attribute name that
     /// denotes an implicit signal, give nothing else, whatever expressions
-    /// their prefixes hold. The rule has no form for a name of another
-    /// object or of the result of a function call, nor for an external name,
-    /// and takes only the actual of a call of an attribute. Beyond the text,
-    /// the set takes what the rule gives for each expression in such a name
-    /// and for the prefix of such an attribute, and the signal of an
-    /// external name (decision 0061).
+    /// their prefixes hold. What the rule gives for the index expressions that
+    /// are so left out is marked as [`Found::also`] (decision 0073). The rule
+    /// has no form for a name of another object or of the result of a function
+    /// call, nor for an external name, and takes only the actual of a call of
+    /// an attribute. Beyond the text, the set takes what the rule gives for
+    /// each expression in such a name and for the prefix of such an attribute,
+    /// and the signal of an external name (decision 0061).
     fn rule(&mut self, e: ExprId, out: &mut Vec<Found>) {
-        let mut stack = vec![e];
+        let mut stack = vec![Step {
+            expr: e,
+            also: false,
+            attribute: false,
+        }];
         // The expressions the rule goes on with, in the order of the text.
-        let mut next: Vec<ExprId> = Vec::new();
-        while let Some(e) = stack.pop() {
+        let mut next: Vec<Step> = Vec::new();
+        while let Some(step) = stack.pop() {
             self.db.note_steps("sensitivity rule", 1);
-            match self.expr(e).clone() {
+            let of = |expr: ExprId| Step {
+                expr,
+                attribute: false,
+                ..step
+            };
+            match self.expr(step.expr).clone() {
                 Expr::Name(_)
                 | Expr::Selected { .. }
                 | Expr::External { .. }
                 | Expr::Attribute { .. }
-                | Expr::Apply { .. } => self.name_rule(e, &mut next, out),
-                Expr::Aggregate(elements) => next.extend(elements.iter().map(|el| el.value)),
-                Expr::Qualified { operand, .. } | Expr::Unary { operand, .. } => next.push(operand),
-                Expr::Paren(x) => next.push(x),
-                Expr::Binary { lhs, rhs, .. } => next.extend([lhs, rhs]),
+                | Expr::Apply { .. } => self.name_rule(step, &mut next, out),
+                Expr::Aggregate(elements) => {
+                    next.extend(elements.iter().map(|el| of(el.value)));
+                }
+                Expr::Qualified { operand, .. } | Expr::Unary { operand, .. } => {
+                    next.push(of(operand));
+                }
+                Expr::Paren(x) => next.push(of(x)),
+                Expr::Binary { lhs, rhs, .. } => next.extend([of(lhs), of(rhs)]),
                 // A discrete range, of a slice or a loop.
-                Expr::Range { left, right, .. } => next.extend([left, right]),
+                Expr::Range { left, right, .. } => next.extend([of(left), of(right)]),
                 Expr::Subtype(hir::SubtypeIndication {
                     constraint: Some(hir::Constraint::Range(r)),
                     ..
-                }) => next.push(r),
+                }) => next.push(of(r)),
                 // The forms the rule adds nothing for (10.2).
                 Expr::Missing
                 | Expr::Literal(_)
@@ -753,22 +821,34 @@ impl<'a> Analyser<'a> {
         }
     }
 
-    /// [`Self::rule`] for the name or call `e`: what it adds to the set, and
-    /// in `next` the expressions the rule is applied to in turn.
-    fn name_rule(&mut self, e: ExprId, next: &mut Vec<ExprId>, out: &mut Vec<Found>) {
+    /// [`Self::rule`] for the name or call of `step`: what it adds to the set,
+    /// and in `next` the expressions the rule is applied to in turn.
+    fn name_rule(&mut self, step: Step, next: &mut Vec<Step>, out: &mut Vec<Found>) {
+        let e = step.expr;
         let chain = self.chain(e);
         if chain.root == Root::Signal {
+            let before = self.undecided.take();
             let l = self.static_prefix(&chain);
-            out.extend(l.map(|l| (chain.end(), l)));
+            if step.also {
+                let open = self.undecided.take();
+                self.undecided_also = self.undecided_also.take().or(open);
+            }
+            self.undecided = before.or(self.undecided.take());
+            out.extend(l.map(|name| Found {
+                root: chain.end(),
+                name,
+                also: step.also,
+            }));
         }
         let applied = match self.expr(e) {
             Expr::Apply { prefix, args } => self.applied(e, *prefix, args),
             _ => Applied::Other,
         };
-        let links = match (chain.root, applied) {
-            (Root::Other, _) | (_, Applied::Index) => chain.links.as_slice(),
-            (_, Applied::Slice) => &chain.links[..1],
-            _ => &[],
+        // How many of the links have expressions that the text takes.
+        let taken = match (chain.root, applied) {
+            (Root::Other, _) | (_, Applied::Index) => chain.links.len(),
+            (_, Applied::Slice) => 1,
+            _ => 0,
         };
         if chain.root == Root::Other {
             // The actuals of a call, a conversion or an attribute that is a
@@ -779,18 +859,123 @@ impl<'a> Analyser<'a> {
                 _ => end,
             };
             if let Expr::Attribute { prefix, .. } = self.expr(a) {
-                next.push(*prefix);
+                next.push(Step {
+                    expr: *prefix,
+                    also: step.also,
+                    attribute: true,
+                });
             }
         }
-        for &x in links.iter().rev() {
+        for (i, &x) in chain.links.iter().enumerate().rev() {
+            let is_left_out = i >= taken;
+            // The expression after an attribute that is a signal is static.
+            if is_left_out && (step.attribute || self.implicit_signal(x).is_some()) {
+                continue;
+            }
             self.db.note_steps("sensitivity rule", 1);
             if let Expr::Apply { args, .. } = self.expr(x) {
                 next.extend(args.iter().filter_map(|a| match a.actual {
-                    Actual::Expr(x) | Actual::Inertial(x) => Some(x),
+                    Actual::Expr(expr) | Actual::Inertial(expr) => Some(Step {
+                        expr,
+                        also: step.also || is_left_out,
+                        attribute: false,
+                    }),
                     _ => None,
                 }));
             }
         }
+    }
+
+    /// The names that a rule has found, each once and in the order of the
+    /// text: those of the set, and those that the text leaves out.
+    fn set(&self, mut names: Vec<Found>) -> (Vec<Lsp>, Vec<Lsp>) {
+        in_order(&mut names);
+        let (also, names): (Vec<Found>, Vec<Found>) = names.into_iter().partition(|n| n.also);
+        let names = dedup(names.into_iter().map(|n| n.name).collect());
+        let also = dedup(also.into_iter().map(|n| n.name).collect());
+        let also = self.without(also, &names);
+        (names, also)
+    }
+
+    /// [`Self::set`] for what a process and its subprograms read.
+    fn apart(&self, names: Vec<Read>) -> (Vec<Lsp>, Vec<Lsp>) {
+        let names = super::reads::once(names);
+        let (also, names): (Vec<Read>, Vec<Read>) = names.into_iter().partition(|n| n.also);
+        let names: Vec<Lsp> = names.into_iter().map(|n| n.name).collect();
+        let also = also.into_iter().map(|n| n.name).collect();
+        let also = self.without(also, &names);
+        (names, also)
+    }
+
+    /// Those of `also` that `names` do not have, by themselves or as a part of
+    /// one. Two names for the same part can look different, as with a constant
+    /// as an index; both stay then, and the stages that know the values of the
+    /// indexes look again.
+    fn without(&self, mut also: Vec<Lsp>, names: &[Lsp]) -> Vec<Lsp> {
+        if also.is_empty() {
+            return also;
+        }
+        // Each part has a number, and one without has no name yet.
+        let mut numbers: FastMap<(usize, Link), usize> = FastMap::default();
+        let mut named = vec![false];
+        let mut has = |n: &Lsp| {
+            let Some(links) = self.parts(n) else {
+                return false;
+            };
+            let mut at = 0;
+            for l in links {
+                at = *numbers.entry((at, l)).or_insert(named.len());
+                if at == named.len() {
+                    named.push(false);
+                } else if named[at] {
+                    return true;
+                }
+            }
+            named[at] = true;
+            false
+        };
+        for n in names {
+            has(n);
+        }
+        also.retain(|n| !has(n));
+        also
+    }
+
+    /// The object that `name` is of and the way to the part that it names, if
+    /// it is in this arena and its indexes are literals or names.
+    fn parts(&self, name: &Lsp) -> Option<Vec<Link>> {
+        if name.arena != self.arena {
+            return None;
+        }
+        let chain = self.chain(name.expr);
+        let Some(Res::Def(Def::Decl(object))) = self.res.get(&chain.end()) else {
+            return None;
+        };
+        let mut links = vec![Link::Name(object.clone())];
+        for &x in chain.links.iter().rev().skip(1) {
+            match self.expr(x) {
+                Expr::Paren(_) => {}
+                Expr::Selected {
+                    suffix: Some(n), ..
+                } => links.push(Link::Field(n.to_string())),
+                Expr::Apply { prefix, args }
+                    if self.applied(x, *prefix, args) == Applied::Index =>
+                {
+                    for a in args {
+                        let Actual::Expr(i) = a.actual else {
+                            return None;
+                        };
+                        links.push(match (self.expr(i), self.res.get(&i)) {
+                            (Expr::Literal(l), _) => Link::Literal(format!("{l:?}")),
+                            (_, Some(Res::Def(Def::Decl(k)))) => Link::Name(k.clone()),
+                            _ => return None,
+                        });
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(links)
     }
 
     /// The rule applied to the index expressions and discrete ranges of a
@@ -900,6 +1085,7 @@ impl<'a> Analyser<'a> {
     pub(super) fn all_rule(&mut self, kind: &StmtKind, out: &mut Vec<Found>) {
         self.all_rule_of(kind, out);
         self.unknown = self.unknown.take().or(self.undecided.take());
+        self.unknown_also = self.unknown_also.take().or(self.undecided_also.take());
     }
 
     fn all_rule_of(&mut self, kind: &StmtKind, out: &mut Vec<Found>) {
@@ -973,7 +1159,8 @@ impl<'a> Analyser<'a> {
                         None => {
                             let mut found = Vec::new();
                             self.rule(x, &mut found);
-                            self.unknown = self.unknown.take().or(found.pop().map(|f| f.1));
+                            found.retain(|f| !f.also);
+                            self.unknown = self.unknown.take().or(found.pop().map(|f| f.name));
                         }
                     }
                 }
@@ -1063,6 +1250,21 @@ impl<'a> Analyser<'a> {
         }
     }
 
+    /// The shape of the process that `st` is equivalent to (LRM 11.4 to 11.6).
+    /// None for a component instantiation, which elaboration tells from a call,
+    /// and for the statements of other forms.
+    fn equivalent(&mut self, st: &hir::Stmt) -> Option<Shape> {
+        match &st.kind {
+            StmtKind::SignalAssign { .. } | StmtKind::Assert { .. } | StmtKind::Call(_) => {
+                Some(self.concurrent(&st.kind, st.postponed))
+            }
+            StmtKind::InstanceOrCall(e) if self.is_call(*e) => {
+                Some(self.concurrent(&StmtKind::Call(*e), st.postponed))
+            }
+            _ => None,
+        }
+    }
+
     /// The shape of a concurrent statement equivalent to a process.
     fn concurrent(&mut self, kind: &StmtKind, postponed: bool) -> Shape {
         let mut drivers = Vec::new();
@@ -1110,20 +1312,24 @@ impl<'a> Analyser<'a> {
                 } else {
                     // One whose mode is not known leaves open whether there
                     // is a clause.
-                    unknown = open.into_iter().next().map(|n| n.1);
+                    unknown = open.into_iter().find(|n| !n.also).map(|n| n.name);
                 }
                 "call"
             }
             _ => "process",
         };
-        in_order(&mut names);
+        let (names, also) = self.set(names);
         Shape {
             word,
             postponed,
             sensitivity: Sens::Implicit {
-                names: dedup(names.into_iter().map(|n| n.1).collect()),
+                names,
                 guard,
                 unknown,
+                also: Also {
+                    names: also,
+                    unknown: self.undecided_also.take(),
+                },
             },
             drivers: dedup(drivers),
             unknown_driver: self.unknown_driver.take(),

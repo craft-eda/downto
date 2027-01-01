@@ -3,7 +3,7 @@
 -- call of that subprogram here, every driver is refused (WS-2, LRM 6.5.4).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.mid(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the design does not know subprogram active

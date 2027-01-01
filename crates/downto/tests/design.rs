@@ -320,7 +320,7 @@ fn processes(design: &Design) -> Vec<String> {
                     (names.as_slice(), p.origin == ProcessOrigin::Process)
                 }
             };
-            let names = names.iter().map(|&x| root(u, x)).collect();
+            let names = names.iter().chain(&p.also).map(|&x| root(u, x)).collect();
             let locals = p.locals.iter().map(|o| &u.objects[o.index()]);
             let locals = locals.filter(|o| {
                 // `elab` lists no object of a package in a process.
@@ -386,9 +386,10 @@ fn processes_of(dump: &str) -> Vec<String> {
         };
         let names = lines
             .next_if(|l| l.trim_start().starts_with("sensitivity "))
-            .map_or("", |l| l.trim_start().trim_start_matches("sensitivity "));
+            .map_or("", |l| l.trim_start().trim_start_matches("sensitivity "))
+            .replace("; also ", ", ");
         let all = names.strip_prefix("all:");
-        let (names, all) = (all.unwrap_or(names), all.is_some());
+        let (names, all) = (all.unwrap_or(&names), all.is_some());
         let mut locals = BTreeSet::new();
         while let Some(l) = lines.next_if(|l| {
             let l = l.trim_start();
@@ -826,7 +827,7 @@ fn check_unit(d: &DesignUnit) {
         assert!(p.region.index() < u.regions.len());
         p.body.iter().for_each(|s| run[s.index()] += 1);
         if let Sensitivity::Inferred(names) | Sensitivity::List(names) = &p.sensitivity {
-            names.iter().for_each(|x| used[x.index()] += 1);
+            names.iter().chain(&p.also).for_each(|x| used[x.index()] += 1);
         }
         for o in &p.locals {
             assert_eq!(u.objects[o.index()].region, p.region);
@@ -902,8 +903,8 @@ fn check_unit(d: &DesignUnit) {
                 used[value.index()] += 1;
             }
             StmtKind::Release { target, .. } => used[target.index()] += 1,
-            StmtKind::Wait { on, until, timeout } => {
-                on.iter().chain(until).chain(timeout).for_each(|x| used[x.index()] += 1);
+            StmtKind::Wait { on, also, until, timeout } => {
+                on.iter().chain(also).chain(until).chain(timeout).for_each(|x| used[x.index()] += 1);
             }
             StmtKind::Assert { condition, report, severity } => {
                 let all = [condition].into_iter().chain(report).chain(severity);
@@ -1206,7 +1207,7 @@ fn corpus_tops_have_designs() {
                 problems.push(format!("{name}: the JSON is not canonical"));
             }
             let text = dump::design(&report);
-            if !text.starts_with("downto-design 5\ntop: ")
+            if !text.starts_with("downto-design 6\ntop: ")
                 || text.matches("not yet emitted: ").count() != report.design.units.len()
             {
                 problems.push(format!("{name}: {text}"));

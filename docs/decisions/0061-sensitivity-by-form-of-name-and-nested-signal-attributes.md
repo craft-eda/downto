@@ -48,4 +48,6 @@ Consequences:
 - An alias of an implicit signal is in the set, but printed `?`.
 - Revert path: the change alters no stored data, so reverting the commits restores the earlier behaviour.
 
+[0073](0073-index-expressions-in-prefixes-and-sensitivity.md) adds the signals in the index expressions that the table leaves out to what a process waits for by default, in a list of their own.
+
 This record supersedes no decision. It extends the links of 0058 to attribute names and states the sensitivity rule of [0039](0039-processes-and-drivers.md) by the form of each name.

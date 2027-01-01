@@ -3,7 +3,7 @@
 -- WS-5, LRM 10.3, 10.4, 11.5, RTL 8.8.2, 8.8.3, 8.9.4).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: no items

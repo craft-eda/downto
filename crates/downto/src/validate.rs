@@ -33,6 +33,7 @@ use std::sync::Arc;
 mod calls;
 mod files;
 mod parents;
+mod sensitivity;
 pub(crate) use calls::{
     BodyCalls, Callee, actuals_of, body_calls, callee, in_generic_subprogram, is_generic,
 };
@@ -42,6 +43,7 @@ pub use files::{
     unit_cycle_notes_query, unit_diagnostics_query, unit_links_query,
 };
 pub use parents::{all_calls_query, readers_query};
+pub use sensitivity::left_out_query;
 
 /// Counts of static evaluation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -170,7 +172,14 @@ fn obligations(
 
 /// What a diagnostic says of the place in a called body that it refers to.
 fn related_note(severity: eval::Severity, code: &str) -> &'static str {
-    if code == eval::ops::code::PARENT_READS || code == crate::base::strict::ENTITY_READER {
+    use crate::base::strict::{ENTITY_READER, INDEX_IN_PREFIX};
+    if [
+        eval::ops::code::PARENT_READS,
+        ENTITY_READER,
+        INDEX_IN_PREFIX,
+    ]
+    .contains(&code)
+    {
         "the signal is read here"
     } else if severity == eval::Severity::Warning || crate::base::strict::row(code).is_some() {
         // A deviation of the strict table lets evaluation continue too.
@@ -231,6 +240,7 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                 issues.extend(eval::alias_issues(db, project, arena).iter().cloned());
                 issues.extend(obligations(db, project, arena, &values, &mut metrics));
                 issues.extend(parents::issues(db, project, arena));
+                issues.extend(sensitivity::issues(db, project, arena));
                 let map = source_map(db, arena);
                 for issue in issues {
                     let range = map.expr_node(issue.expr).map_or(0..0, |(s, e, _)| s..e);

@@ -292,14 +292,23 @@ enum When {
 
 /// How a process waits.
 struct Waits<'a> {
-    /// The names of the signals.
-    on: &'a [ExprId],
+    /// The names of the signals, with those that the text leaves out.
+    on: Cow<'a, [ExprId]>,
     condition: Option<ExprId>,
     when: When,
     /// The other statements.
     body: &'a [StmtId],
     /// The place of the wait statement, or of the process without one.
     span: SpanId,
+}
+
+/// The names `on` of a sensitivity set and those that the process waits for
+/// besides.
+fn all<'a>(on: &'a [ExprId], also: &[ExprId]) -> Cow<'a, [ExprId]> {
+    match also {
+        [] => Cow::Borrowed(on),
+        also => Cow::Owned([on, also].concat()),
+    }
 }
 
 /// The expressions of one process.
@@ -620,9 +629,9 @@ impl<'a> Lower<'a> {
     /// last of its statements (LRM 10.2, 11.3, RTL 6.1.3.2).
     fn waits(&mut self, p: &'a design::Process, faults: &mut Faults<'_>) -> Option<Waits<'a>> {
         let on = match &p.sensitivity {
-            Sensitivity::List(on) | Sensitivity::Inferred(on) => Some(on.as_slice()),
+            Sensitivity::List(on) | Sensitivity::Inferred(on) => Some(all(on, &p.also)),
             // An assignment without a signal to read runs once (LRM 11.6, note 1).
-            Sensitivity::None if p.origin == ProcessOrigin::Assignment => Some(&[][..]),
+            Sensitivity::None if p.origin == ProcessOrigin::Assignment => Some(Cow::default()),
             Sensitivity::None => None,
         };
         if let Some(on) = on {
@@ -680,9 +689,16 @@ impl<'a> Lower<'a> {
             };
         };
         let stmt = &self.unit.stmts[wait.index()];
-        let StmtKind::Wait { on, until, timeout } = &stmt.kind else {
+        let StmtKind::Wait {
+            on,
+            also,
+            until,
+            timeout,
+        } = &stmt.kind
+        else {
             return None;
         };
+        let on = all(on, also);
         if timeout.is_some() {
             return refuse(stmt.span, "the process waits for a time");
         }
@@ -700,8 +716,8 @@ impl<'a> Lower<'a> {
                 "the process waits for no signal, so it never goes on",
             );
         }
-        for e in on {
-            self.check_waited(*e, on, faults);
+        for e in &*on {
+            self.check_waited(*e, &on, faults);
         }
         Some(Waits {
             on,
@@ -819,7 +835,7 @@ impl<'a> Lower<'a> {
         *keeps = !p.postponed
             && (self.is_off_in_part(&paths) || self.kept(target, &pieces, &paths).is_some());
         if let Sensitivity::List(on) | Sensitivity::Inferred(on) = &p.sensitivity {
-            self.waits_for(on, reads, faults);
+            self.waits_for(&all(on, &p.also), reads, faults);
         }
         let x = &self.unit.exprs[target.index()];
         for p in &pieces {

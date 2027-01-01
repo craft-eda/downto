@@ -54,7 +54,7 @@ mod header;
 mod local;
 mod parts;
 pub(crate) mod process;
-mod reads;
+pub(crate) mod reads;
 mod show;
 
 pub use block::elab_block_query;

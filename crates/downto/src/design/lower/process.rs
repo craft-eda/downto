@@ -3,7 +3,7 @@
 //! the concurrent signal assignments with their guards.
 use super::stmt::{Form, How};
 use super::*;
-use crate::elab::process::{Lsp, Sens, Shapes};
+use crate::elab::process::{Also, Lsp, Sens, Shapes};
 use crate::hir::{BodyId, EntryKind, Waveform};
 use crate::hir::{Expr as HirExpr, ExprId as Hir, StmtId as HirStmt, StmtKind as Source};
 use crate::infer::{Denotes, ObjClass, Via, decl_denotes};
@@ -31,7 +31,12 @@ pub(super) struct Disconnections {
 }
 
 /// The sensitivity, the declarations and the statements of a process.
-type Parts = (Sensitivity, Vec<ObjectId>, Vec<StmtId>);
+struct Parts {
+    sensitivity: Sensitivity,
+    also: Vec<ExprId>,
+    locals: Vec<ObjectId>,
+    body: Vec<StmtId>,
+}
 
 /// How a guarded assignment disconnects its target while the guard is false.
 enum Disconnect {
@@ -129,11 +134,16 @@ impl Build<'_> {
                 }
                 None => None,
             };
-            let (sensitivity, locals, body) = match dead {
+            let parts = match dead {
                 Some(u) => {
                     let e = self.expr(Known::Unknown(u), ExprKind::Unknown(u), span);
                     let body = self.stmt(StmtKind::Unknown(u), span);
-                    (Sensitivity::Inferred(vec![e]), Vec::new(), vec![body])
+                    Parts {
+                        sensitivity: Sensitivity::Inferred(vec![e]),
+                        also: Vec::new(),
+                        locals: Vec::new(),
+                        body: vec![body],
+                    }
                 }
                 None => {
                     self.running = true;
@@ -154,9 +164,10 @@ impl Build<'_> {
                 region: self.region,
                 origin,
                 postponed: st.postponed,
-                sensitivity,
-                locals,
-                body,
+                sensitivity: parts.sensitivity,
+                also: parts.also,
+                locals: parts.locals,
+                body: parts.body,
                 span,
             });
         }
@@ -177,21 +188,32 @@ impl Build<'_> {
         let Some(shape) = self.shapes().get(s).cloned() else {
             return broken("a concurrent statement has no sensitivity");
         };
-        let Sens::Implicit { names, unknown, .. } = &shape.sensitivity else {
+        let Sens::Implicit {
+            names,
+            unknown,
+            also,
+            ..
+        } = &shape.sensitivity
+        else {
             return broken("an equivalent process has no inferred sensitivity");
         };
         let guard = match kind {
             Source::SignalAssign { guarded: true, .. } => Some(self.guard_of(region)?),
             _ => None,
         };
-        let mut names = self.sensitive(names, guard.as_ref(), span)?;
+        let (mut names, also) = self.sensitive(names, guard.as_ref(), also, span)?;
         let why = "is the actual of a formal whose mode is not known here";
         names.extend(self.more(unknown.as_ref(), why, span));
         let body = match kind {
             Source::SignalAssign { .. } => self.assignment(kind, s, guard, span)?,
             _ => self.concurrent(kind, span)?,
         };
-        Ok((Sensitivity::Inferred(names), Vec::new(), vec![body]))
+        Ok(Parts {
+            sensitivity: Sensitivity::Inferred(names),
+            also,
+            locals: Vec::new(),
+            body: vec![body],
+        })
     }
 
     /// The sensitivity, the declarations and the statements of the process
@@ -211,6 +233,7 @@ impl Build<'_> {
         self.running = true;
         let locals = (first..self.objects.len() as u32).map(ObjectId).collect();
         self.label = span;
+        let mut also = Vec::new();
         let sensitivity = match &body.sensitivity {
             None => Sensitivity::None,
             Some(hir::Sensitivity::List(list)) => Sensitivity::List(
@@ -227,11 +250,16 @@ impl Build<'_> {
             ),
             Some(hir::Sensitivity::All) => {
                 let shape = self.shapes().get(s).cloned();
-                let Some(Sens::All { names, unknown }) = shape.as_ref().map(|s| &s.sensitivity)
+                let Some(Sens::All {
+                    names,
+                    unknown,
+                    also: more,
+                }) = shape.as_ref().map(|s| &s.sensitivity)
                 else {
                     return broken("a process sensitive to all signals has no such set");
                 };
-                let mut names = self.sensitive(names, None, span)?;
+                let (mut names, more) = self.sensitive(names, None, more, span)?;
+                also = more;
                 let why = "is read in a subprogram whose signals are not known here";
                 names.extend(self.more(unknown.as_ref(), why, span));
                 Sensitivity::Inferred(names)
@@ -241,7 +269,12 @@ impl Build<'_> {
         self.end()?;
         self.body = around;
         self.replay()?.leave_process(outer);
-        Ok((sensitivity, locals, list))
+        Ok(Parts {
+            sensitivity,
+            also,
+            locals,
+            body: list,
+        })
     }
 
     /// The unknown for what a process is sensitive to besides the names that
@@ -313,15 +346,44 @@ impl Build<'_> {
     }
 
     /// The names of signals that a rule gives, each name once, and that of the
-    /// signal GUARD where `guard` says so (LRM 10.2, 11.3, 11.6).
+    /// signal GUARD where `guard` says so (LRM 10.2, 11.3, 11.6); then those of
+    /// `also` that are not among these, nor a part of a whole signal that is.
     pub(super) fn sensitive(
         &mut self,
         names: &[Lsp],
         guard: Option<&Option<DeclKey>>,
+        also: &Also,
         span: SpanId,
-    ) -> R<Vec<ExprId>> {
+    ) -> R<(Vec<ExprId>, Vec<ExprId>)> {
         let mut seen = FastSet::default();
         let mut out = Vec::with_capacity(names.len() + 1);
+        self.waited(names, &mut seen, false, &mut out, span)?;
+        if let Some(g) = guard {
+            let before = self.mark();
+            let e = self.guard_name(g.as_ref(), span)?;
+            if self.key(e).is_none_or(|k| seen.insert(k)) {
+                out.push(e);
+            } else {
+                self.undo(&before);
+            }
+        }
+        let mut more = Vec::new();
+        self.waited(&also.names, &mut seen, true, &mut more, span)?;
+        let why = "has an index that may not be static";
+        more.extend(self.more(also.unknown.as_ref(), why, span));
+        Ok((out, more))
+    }
+
+    /// Add the names of `names` to `out` that are not in `seen`, nor a part of a
+    /// whole signal in it where `parts` says so.
+    fn waited(
+        &mut self,
+        names: &[Lsp],
+        seen: &mut FastSet<Vec<Key>>,
+        parts: bool,
+        out: &mut Vec<ExprId>,
+        span: SpanId,
+    ) -> R<()> {
         for l in names {
             let before = self.mark();
             let at = self.at_expr(l.arena, l.expr, span);
@@ -342,22 +404,17 @@ impl Build<'_> {
             if let Some(outer) = entered {
                 self.replay()?.leave_body(outer);
             }
-            if self.key(e).is_none_or(|k| seen.insert(k)) {
+            let is_new = self.key(e).is_none_or(|k| {
+                let whole = |k: &[Key]| matches!(k, [o] if seen.contains(std::slice::from_ref(o)));
+                !(parts && whole(&k[k.len() - 1..])) && seen.insert(k)
+            });
+            if is_new {
                 out.push(e);
             } else {
                 self.undo(&before);
             }
         }
-        if let Some(g) = guard {
-            let before = self.mark();
-            let e = self.guard_name(g.as_ref(), span)?;
-            if self.key(e).is_none_or(|k| seen.insert(k)) {
-                out.push(e);
-            } else {
-                self.undo(&before);
-            }
-        }
-        Ok(out)
+        Ok(())
     }
 
     /// The object and the part of it that the name `e` denotes, from the

@@ -246,6 +246,7 @@ impl Default for Database {
                 .ingredient::<crate::validate::package_calls_query>()
                 .ingredient::<crate::validate::all_calls_query>()
                 .ingredient::<crate::validate::readers_query>()
+                .ingredient::<crate::validate::left_out_query>()
                 .ingredient::<crate::elab::reached_query>()
                 .ingredient::<crate::validate::unit_diagnostics_query>()
                 .ingredient::<crate::validate::unit_links_query>()

@@ -612,22 +612,23 @@ impl<'a> Build<'a> {
                 };
                 // Without a sensitivity clause the names are those of the
                 // condition (LRM 10.2).
-                let names = match until {
+                let (on, also) = match until {
                     Some(x) if on.is_empty() => {
                         let (db, project) = (self.db, self.project);
                         let arena = self.statement_arena();
                         let site = self.instance_of(arena).cloned();
                         let rule = rule.get_or_insert_with(|| Rule::new(db, project, arena, site));
-                        let (names, open) = rule.condition(*x);
-                        let mut names = self.sensitive(&names, None, span)?;
+                        let (names, open, also) = rule.condition(*x);
+                        let (mut names, also) = self.sensitive(&names, None, &also, span)?;
                         let why = "has an index that may not be static";
                         names.extend(self.more(open.as_ref(), why, span));
-                        names
+                        (names, also)
                     }
-                    _ => names,
+                    _ => (names, Vec::new()),
                 };
                 StmtKind::Wait {
-                    on: names,
+                    on,
+                    also,
                     until: match until {
                         Some(x) => Some(self.condition(*x, "the condition of the wait statement")?),
                         None => None,

@@ -19,7 +19,7 @@ const ELEMENTS: usize = 64;
 ///
 /// ```text
 /// downto-word 1
-/// downto-design 5
+/// downto-design 6
 /// top: work.top(rtl)
 /// unit 0: work.top(rtl)
 ///   ...
