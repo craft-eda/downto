@@ -1265,9 +1265,11 @@ fn corpus_tops_have_designs() {
             for a in &seen {
                 let alias = a.split('"').skip(1).step_by(2).any(|n| !object(n));
                 // One with an expression that is not known has none of its
-                // names, or not all.
+                // names, or not all. An alias may be of an external name.
                 let word = a.split('{').next().unwrap();
-                let at = shown.iter().position(|s| s.starts_with(word) && s.contains("\"?\""));
+                let at = shown.iter().position(|s| {
+                    s.starts_with(word) && ["\"?\"", "\"<<\""].iter().any(|n| s.contains(n))
+                });
                 if let Some(i) = at {
                     shown.swap_remove(i);
                 } else if !alias {

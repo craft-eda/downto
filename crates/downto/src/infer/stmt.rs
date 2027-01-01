@@ -1819,8 +1819,8 @@ impl Engine<'_> {
     }
 
     /// Whether `x` is a type conversion, or a call of a function declared
-    /// with one parameter, whose one positional operand is a name of a
-    /// variable (LRM 6.5.7.1). An operand typing does not know counts as
+    /// with one parameter, whose one operand is a name of a variable
+    /// (LRM 6.5.7.1). An operand typing does not know counts as
     /// one. For a formal of mode inout, a conversion whose operand is not
     /// of the type of the formal is reported: the type of the formal must
     /// be that of the actual, the variable (LRM 6.5.7.1).
@@ -1828,15 +1828,10 @@ impl Engine<'_> {
         let Expr::Apply { args, .. } = self.src.expr(x).clone() else {
             return false;
         };
-        let [a] = args.as_slice() else {
+        let is_name = |e| matches!(self.src.expr(e), Expr::Name(_));
+        let Some(operand) = hir::only_operand(&args, is_name) else {
             return false;
         };
-        let Actual::Expr(operand) = a.actual else {
-            return false;
-        };
-        if a.formal.is_some() {
-            return false;
-        }
         if let Fact::Typed(t) = self.fact(x)
             && let Via::Overload(Overload::Decl(k)) = &t.via
         {

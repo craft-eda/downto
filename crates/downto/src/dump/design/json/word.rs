@@ -133,7 +133,7 @@ enums! {
     Source {
         Unknown;
         Item, Process;
-        Block { region, connection }, Instance { instance, connection }
+        Block { region, connection }, Instance { instance, connection }, External { instance, by }
     }
     Rule {
         Unresolved, Resolved;

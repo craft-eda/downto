@@ -73,7 +73,11 @@ impl Lower<'_> {
         order.dedup();
         let mut list: Vec<Owner> = Vec::new();
         for of in order {
-            let is_open = is_open && !self.is_anonymous(of);
+            let remote = match of {
+                Driven::Object(o) => self.incoming.and_then(|i| i.get(&o)),
+                _ => None,
+            };
+            let is_open = is_open && !self.is_anonymous(of) || remote.is_some_and(|r| r.is_open);
             let entries = owners.list.get(&of).map_or(&[][..], Vec::as_slice);
             list.clear();
             list.extend(entries.iter().map(|e| e.owner));
@@ -96,6 +100,9 @@ impl Lower<'_> {
                     }),
                     Owner::Force { effective: true } => forced.effective = true,
                     Owner::Force { effective: false } => forced.driving = true,
+                    Owner::External => {
+                        sources.extend(remote.into_iter().flat_map(|r| r.sources.iter().cloned()));
+                    }
                 }
             }
             if is_open {
@@ -433,6 +440,12 @@ impl Lower<'_> {
                 ),
                 unknown,
             });
+        }
+        if of.reaches.iter().any(|r| r.owner == Owner::External) {
+            return Err(Against::new(format!(
+                "it is resolved by {name}, and an external name of another instance is a source \
+                 of it"
+            )));
         }
         if of.is_global {
             return Err(Against::new(format!(

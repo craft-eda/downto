@@ -409,7 +409,7 @@ pub struct Forced {
 }
 
 /// A source of a signal or of a part of it (LRM 6.4.2.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Source {
     Item(ItemId),
     /// What a process that is refused drives of it.
@@ -424,8 +424,15 @@ pub enum Source {
         instance: InstanceId,
         connection: u32,
     },
-    /// Something that the design does not know, or an external name, can be a
-    /// source.
+    /// Statements or a port map elsewhere drive it by an external name (LRM 8.7).
+    External {
+        /// The path from the root of the instance of the unit whose signal it is.
+        /// Others do not have this source.
+        instance: Arc<str>,
+        /// The path of the instance with the name.
+        by: Arc<str>,
+    },
+    /// Something that the design does not know can be a source.
     Unknown,
 }
 

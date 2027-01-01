@@ -33,8 +33,8 @@ use super::{
 };
 use crate::base::{FastMap, FastSet};
 use crate::design::{
-    self, Association, Callee, Choice, ExprId, GlobalOrigin, Init, Known, ObjectId, ObjectKind,
-    ProcessId, ProcessOrigin, Selector, SpanId, StmtId, StmtKind, TypeId, Value,
+    self, Association, Callee, Choice, ExprId, Init, Known, ObjectId, ObjectKind, ProcessId,
+    ProcessOrigin, Selector, SpanId, StmtId, StmtKind, TypeId, Value,
 };
 use crate::word::activity::is_edge;
 use crate::word::expr::operands;
@@ -672,13 +672,7 @@ impl<'a> Lower<'a> {
                         continue;
                     }
                     (Driven::Object(o), _) => self.unit.objects[o.index()].ty,
-                    (Driven::Global(g), _) => {
-                        let g = &self.unit.globals[g.index()];
-                        if let GlobalOrigin::External(_) = g.origin {
-                            lose(Why::Form("an external name"));
-                        }
-                        g.ty
-                    }
+                    (Driven::Global(g), _) => self.unit.globals[g.index()].ty,
                     (Driven::State(_), _) => continue,
                 };
                 let whole = match whole {

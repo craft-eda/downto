@@ -222,6 +222,7 @@ impl Words<'_> {
                 instance,
                 connection,
             } => format!("instance {} connection {connection}", instance.0),
+            Source::External { instance, by } => format!("external in {instance} by {by}"),
             Source::Unknown => "unknown".to_owned(),
         };
         let mut list: Vec<String> = s.sources.iter().map(one).collect();

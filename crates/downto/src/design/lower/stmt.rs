@@ -858,13 +858,20 @@ impl<'a> Build<'a> {
             Some(hir::ForceMode::Out) => return Ok(Ok(false)),
             None => {}
         }
+        // The object of an external name can be a port too, also where an alias
+        // names it (LRM 6.6.2, 8.7).
+        let arena = self.statement_arena();
+        if let Some(k) = self.external_key(arena, x)? {
+            return Ok(Ok(match ty::decl_kind(self.db, &k) {
+                Some(DeclKind::InterfaceObject { mode, .. }) => mode == hir::Mode::In,
+                _ => true,
+            }));
+        }
         // An aggregate is no such target.
         Ok(match self.targets(x)?.pop() {
             Some(Denotes::Object(o)) if matches!(o.origin, From::Port | From::Parameter) => {
                 Ok(o.mode == Some(hir::Mode::In))
             }
-            // Without a declaration it is what an external name denotes, also
-            // through an alias, which can be a port (LRM 6.6.2, 8.7).
             Some(Denotes::Object(o)) if o.key.is_some() => Ok(true),
             _ => Err(Gap::Unsupported(
                 "is not lowered where the target has no declaration that gives the force mode",

@@ -17,8 +17,6 @@ use crate::ty::Overload;
 /// again.
 const TRIES: u8 = 8;
 
-const EXTERNAL: &str = "is an external name, which is not lowered";
-
 /// The predefined attributes of a signal, whose values depend on the
 /// simulation (LRM 16.2.4).
 const SIGNAL_ATTRIBUTES: [&str; 11] = [
@@ -585,12 +583,18 @@ impl<'a> Build<'a> {
         }
         let arena = self.statement_arena();
         let ev = self.replay()?.ev(arena);
-        Ok(ev.env_alias(key).is_none()
+        let has_none = ev.env_alias(key).is_none()
             && matches!(
                 ev.decl_value(key),
                 DeclVal::None | DeclVal::Object(Err(_)) | DeclVal::Deferred(_)
             )
-            && !eval::library_key(self.db, key))
+            && !eval::library_key(self.db, key);
+        // One of an external constant has its value in the hierarchy alone.
+        Ok(has_none && {
+            let target = self.alias_target(key)?.1;
+            let bound = self.external_bound(key.arena, target)?;
+            !bound.is_some_and(|b| matches!(b.what, eval::ExtWhat::Constant(_)))
+        })
     }
 
     /// The static class of `x` (LRM 9.4).
@@ -690,10 +694,10 @@ impl<'a> Build<'a> {
             tries += 1;
         }
         match (expr, via) {
-            (HirExpr::External { .. }, _) => {
-                let gap = external(arena, x);
-                self.stop(t, f, gap);
-            }
+            (HirExpr::External { .. }, _) => match self.external(arena, x, t.what, span)? {
+                Ok(n) => t.done.push(n),
+                Err(gap) => self.stop(t, f, gap),
+            },
             (HirExpr::Name(_) | HirExpr::Selected { .. }, Via::Value)
             | (_, Via::Index | Via::Slice | Via::Element(_)) => {
                 return self.names(t, f, arena, x, tries, stop);
@@ -1166,11 +1170,8 @@ impl<'a> Build<'a> {
                     return Ok(());
                 }
                 let outside = matches!(ev.expr_of(root), HirExpr::External { .. });
-                if outside || !aliases.is_empty() {
-                    let gap = match outside {
-                        true => external(arena, root),
-                        false => self.read(arena, root, stop, None),
-                    };
+                if !outside && !aliases.is_empty() {
+                    let gap = self.read(arena, root, stop, None);
                     self.stop(t, f, gap);
                     return Ok(());
                 }
@@ -1219,13 +1220,23 @@ impl<'a> Build<'a> {
                 let n = self.object_name(&key, f.span)?;
                 t.done.push(n);
             }
-            Err(root) => t.todo.push(inner(arena, root, None, tries)),
+            Err(root) => {
+                let ev = self.replay()?.ev(arena);
+                if !matches!(ev.expr_of(root), HirExpr::External { .. }) {
+                    t.todo.push(inner(arena, root, None, tries));
+                    return Ok(());
+                }
+                match self.external(arena, root, t.what, f.span)? {
+                    Ok(n) => t.done.push(n),
+                    Err(gap) => self.stop(t, f, gap),
+                }
+            }
         }
         Ok(())
     }
 
     /// The subtype indication and the name of the alias `key` of an object.
-    fn alias_target(&mut self, key: &DeclKey) -> R<(Option<Hir>, Hir)> {
+    pub(super) fn alias_target(&mut self, key: &DeclKey) -> R<(Option<Hir>, Hir)> {
         let (source, d) = self.declaration_of(key)?;
         match source.data().get(d.0 as usize) {
             Some(DeclData::Alias {
@@ -2496,16 +2507,6 @@ fn positional(x: Hir) -> Assoc {
     }
 }
 
-/// The gap of the external name `x`.
-fn external(arena: Arena, x: Hir) -> Gap {
-    Gap::Read {
-        at: vec![(arena, Loc::Expr(x))],
-        around: None,
-        stop: Stop::NotStatic(Why::External),
-        limit: Some(EXTERNAL),
-    }
-}
-
 /// A part of the expression being lowered.
 fn inner(arena: Arena, x: Hir, hint: Option<Sub>, tries: u8) -> Task {
     Task::Node(Node {
@@ -2518,7 +2519,7 @@ fn inner(arena: Arena, x: Hir, hint: Option<Sub>, tries: u8) -> Task {
 }
 
 /// The number of values of a range.
-fn length(r: &Range) -> u128 {
+pub(super) fn length(r: &Range) -> u128 {
     let (low, high) = match r.direction {
         Direction::To => (r.left, r.right),
         Direction::Downto => (r.right, r.left),

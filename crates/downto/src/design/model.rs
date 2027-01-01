@@ -811,7 +811,8 @@ pub struct Global {
     pub origin: GlobalOrigin,
     pub kind: ObjectKind,
     pub ty: Known<TypeId>,
-    /// As for an [`Object`].
+    /// As for an [`Object`]. One of a signal that an external name denotes is
+    /// where the object is, and absent here.
     pub init: Option<Init>,
     /// The declaration of the object, or the external name.
     pub span: SpanId,
