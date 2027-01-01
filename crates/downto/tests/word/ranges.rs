@@ -311,6 +311,22 @@ fn results_with_two_index_ranges_are_taken_by_position() {
 
 /// Chains of operations that leave the index range open are as long as the
 /// source has them. Each is looked at once, on a small stack.
+/// The prefix of an attribute is not read, and still a process is refused and not
+/// left without items where the design does not know it.
+#[test]
+fn attributes_of_unknown_values_are_refused() {
+    for e in ["\"+\"(f, f)'length", "f'length", "\"not\"(f)'left", "f(f'length downto 1)'right"] {
+        let report = words(&format!(
+            "library ieee;\nuse ieee.numeric_std.all;\n\
+             entity top is port (f : in signed(3 downto -signed); y : out integer); end entity;\n\
+             architecture rtl of top is begin\ny <= {e};\nend architecture;\n"
+        ));
+        let counts = check_report(&report);
+        assert_eq!(counts.get("unknown"), Some(&1), "{e}: {counts:?} {:?}", report.diagnostics);
+        assert_eq!(counts.get("items"), None, "{e}");
+    }
+}
+
 #[test]
 fn long_chains_take_linear_work_and_no_stack() {
     let design = |n: usize| {

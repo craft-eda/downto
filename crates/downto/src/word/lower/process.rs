@@ -1249,7 +1249,13 @@ impl<'a> Lower<'a> {
         if !run.has_loop || run.checked.insert(e) {
             self.check(e, None, Alone::Measures, faults);
         }
-        self.value_of(run, e, faults)
+        let value = self.value_of(run, e, faults);
+        if value.is_none() && faults.first.is_none() {
+            // Without a fault its assignment would be lost without a word.
+            let span = self.unit.exprs[e.index()].span;
+            later(faults, span, "an expression without a known value");
+        }
+        value
     }
 
     /// Look at the expression `e` of an assertion or report. It has no result,
@@ -1478,7 +1484,14 @@ impl<'a> Lower<'a> {
         else {
             return None;
         };
-        let prefix = run.value(*prefix)?;
+        let Some(prefix) = run.value(*prefix) else {
+            // What is not known in the prefix has no fault of its own, as the
+            // prefix is not read. A call in an assertion is not executed.
+            if faults.first.is_none() && !run.calls.asserts {
+                self.check_attribute(attribute.as_str(), false, x.span, faults);
+            }
+            return None;
+        };
         let dimension = match argument {
             Some(a) => self
                 .unit
