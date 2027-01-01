@@ -58,8 +58,8 @@ fifo_sync 3 lowered 12
 fifo_async 1 lowered 14 wait 2
 fifo_async 2 lowered 14 wait 2
 fifo_async 3 lowered 10
-axi_lite_regs 1 lowered 5 unknown 1 wait 1
-axi_lite_regs 2 lowered 3 unknown 1
+axi_lite_regs 1 lowered 6 wait 1
+axi_lite_regs 2 lowered 4
 axis_width_conv 1 lowered 23 unknown 1 wait 2
 axis_width_conv 2 lowered 23 unknown 1 wait 2
 axis_width_conv 3 lowered 12 wait 2
@@ -77,9 +77,9 @@ spi_master 5 lowered 12 wait 2
 spi_master 6 lowered 15
 dp_ram 1 lowered 0 unknown 6 wait 1 activity 1 anonymous items 0 activity 4
 dp_ram 2 lowered 0 unknown 6 wait 1 activity 1 anonymous items 0 activity 4
-scoreboard_tb 1 lowered 1 unknown 2 wait 2 activity 2
-scoreboard_tb 2 lowered 1 unknown 2 wait 2 activity 2
-scoreboard_tb 3 lowered 2 unknown 1
+scoreboard_tb 1 lowered 1 unknown 1 wait 2 activity 3
+scoreboard_tb 2 lowered 1 unknown 1 wait 2 activity 3
+scoreboard_tb 3 lowered 3
 packet_parser 1 lowered 1 unknown 1 foreign 1
 packet_parser 2 lowered 0 unknown 1
 cache_dm 1 lowered 6 wait 1
@@ -92,10 +92,10 @@ risc_cpu 4 lowered 23
 stack_machine 1 lowered 3 wait 1
 stack_machine 2 lowered 3 wait 1
 stack_machine 3 lowered 1
-config_zoo 1 lowered 17 unknown 1 wait 1 activity 19 instances unknown 2
-config_zoo 2 lowered 16 unknown 1
-config_zoo 3 lowered 17 unknown 1 activity 17 instances unknown 2
-config_zoo 4 lowered 16 unknown 1
+config_zoo 1 lowered 17 wait 1 activity 20 instances unknown 2
+config_zoo 2 lowered 17
+config_zoo 3 lowered 17 activity 18 instances unknown 2
+config_zoo 4 lowered 17
 generate_zoo 1 lowered 93 wait 1
 generate_zoo 2 lowered 56 wait 1
 generate_zoo 3 lowered 11
@@ -184,8 +184,8 @@ local_pkg_stats 3 lowered 4
 crc_link 1 lowered 10 wait 1
 crc_link 2 lowered 10 wait 1
 crc_link 3 lowered 1
-framer_default 1 lowered 7 unknown 1 wait 1
-framer_default 2 lowered 7 unknown 1 wait 1
+framer_default 1 lowered 8 wait 1
+framer_default 2 lowered 8 wait 1
 power_meter 1 lowered 3 unknown 3 postponed 2 attribute 3 type 2 wait 1 activity 3
 power_meter 2 lowered 3 unknown 3 postponed 2 attribute 3 type 2 wait 1 activity 3
 power_meter 3 lowered 0 unknown 2 postponed 2 attribute 2 type 2 activity 2
@@ -269,9 +269,9 @@ fir_polyphase 4 lowered 1
 iir_biquad 1 lowered 8 wait 2
 iir_biquad 2 lowered 8 wait 2
 iir_biquad 3 lowered 5
-nco_dds 1 lowered 4 unknown 1 wait 3
-nco_dds 2 lowered 4 unknown 1 wait 3
-nco_dds 3 lowered 3 unknown 1
+nco_dds 1 lowered 5 wait 3
+nco_dds 2 lowered 5 wait 3
+nco_dds 3 lowered 4
 fixed_filter 1 lowered 5 unknown 1 type 1 wait 3
 fixed_filter 2 lowered 5 unknown 1 type 1 wait 3
 fixed_filter 3 lowered 2
@@ -280,10 +280,10 @@ float_norm 1 lowered 6 wait 3
 float_norm 2 lowered 6 wait 3
 float_norm 3 lowered 2
 float_norm 4 lowered 2
-booth_multiplier 1 lowered 14 unknown 2 wait 1
-booth_multiplier 2 lowered 14 unknown 2 wait 1
-booth_multiplier 3 lowered 29 unknown 2 wait 1
-booth_multiplier 4 lowered 1 unknown 1
+booth_multiplier 1 lowered 15 unknown 1 wait 1
+booth_multiplier 2 lowered 15 unknown 1 wait 1
+booth_multiplier 3 lowered 30 unknown 1 wait 1
+booth_multiplier 4 lowered 2
 booth_multiplier 5 lowered 39
 sqrt_restoring 1 lowered 20 wait 4
 sqrt_restoring 2 lowered 24 wait 4
@@ -442,7 +442,7 @@ seq_forms_2008 1 lowered 7 wait 2
 seq_forms_2008 2 lowered 7 wait 2
 seq_forms_2008 3 lowered 7 wait 2
 seq_forms_2008 4 lowered 3
-total tops 438 complete 100 lowered 7615 unknown 158 postponed 36 foreign 1 attribute 69 type 24 wait 414 loop 3 delay 22 disconnection 129 clock 13 stored_off 7 activity 517
+total tops 438 complete 106 lowered 7629 unknown 140 postponed 36 foreign 1 attribute 69 type 24 wait 414 loop 3 delay 22 disconnection 129 clock 13 stored_off 7 activity 521
 total signals 8866 several 1536 unknown 21 limit 69 resolution 9
 total anonymous items 6 activity 8
 total instances unknown 4
