@@ -849,10 +849,24 @@ impl<'a> Lower<'a> {
                 let o = &self.unit.objects[o.index()];
                 (&o.init, o.ty)
             }
-            Driven::Global(g) => {
-                let g = &self.unit.globals[g.index()];
-                (&g.init, g.ty)
-            }
+            // The value of an external name is where its object is.
+            Driven::Global(g) => match self.externals.get(self.number, g) {
+                Some(at) => {
+                    let of = &self.design.units[at.unit].unit;
+                    let init = &of.objects[at.object.index()].init;
+                    if let Some(Init::Value(Known::Unknown(_))) = init {
+                        let message =
+                            "the default value of the object of an external name is not known";
+                        faults.add(Reason::Unknown, span, message);
+                        return None;
+                    }
+                    (init, self.unit.globals[g.index()].ty)
+                }
+                None => {
+                    let g = &self.unit.globals[g.index()];
+                    (&g.init, g.ty)
+                }
+            },
             Driven::State(_) => return None,
         };
         let value = match init {

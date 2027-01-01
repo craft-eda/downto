@@ -94,7 +94,7 @@ fn count(design: &Design) -> Result<Vec<Counts>, String> {
                 .filter(|s| {
                     let of = |s: &Source| match s {
                         Source::Item(i) => Source::Process(u.items[i.index()].process),
-                        s => *s,
+                        s => s.clone(),
                     };
                     let first = s.sources.first().map(of);
                     s.sources.iter().any(|s| Some(of(s)) != first)

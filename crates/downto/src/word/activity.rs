@@ -10,6 +10,7 @@
 //! name. So is what can stand below a part of the hierarchy that is missing
 //! ([`is_incomplete`]).
 use super::expr::operands;
+use super::external::Externals;
 use super::model::{Driven, ItemKind, WordUnit};
 use super::sources::Sources;
 use crate::base::{FastMap, FastSet};
@@ -52,14 +53,11 @@ pub(super) struct Observed {
     pub subprogram: Option<String>,
     /// Whether something unknown can name the signals of packages.
     packages: bool,
-    /// Whether an external name can be a source of a signal (LRM 8.7).
+    /// Whether an external name that the design does not show can be a source
+    /// of a signal (LRM 8.7).
     pub external: bool,
-}
-
-/// Whether the design has an external name.
-fn has_external(design: &Design) -> bool {
-    let is = |g: &crate::design::Global| matches!(g.origin, GlobalOrigin::External(_));
-    design.units.iter().any(|d| d.unit.globals.iter().any(is))
+    /// Whether a source can have an external name.
+    pub named: bool,
 }
 
 /// A set of signals.
@@ -67,6 +65,8 @@ fn has_external(design: &Design) -> bool {
 struct Reached {
     /// By unit, the objects; empty where there is none in any.
     objects: Vec<FastSet<ObjectId>>,
+    /// By unit, the entries of external names, as those of objects.
+    externals: Vec<FastSet<GlobalId>>,
     /// The signals of packages, by their expanded names.
     globals: FastSet<String>,
 }
@@ -76,12 +76,14 @@ impl Reached {
         self.objects.get(unit).is_some_and(|s| s.contains(&o))
     }
 
-    fn global(&self, unit: &Unit, g: GlobalId) -> bool {
+    fn global(&self, number: usize, unit: &Unit, g: GlobalId) -> bool {
         match unit.globals[g.index()].origin {
             GlobalOrigin::Package(d) => {
                 !self.globals.is_empty() && self.globals.contains(&unit.expanded_name(d))
             }
-            GlobalOrigin::External(_) => false,
+            GlobalOrigin::External(_) => {
+                (self.externals.get(number)).is_some_and(|s| s.contains(&g))
+            }
         }
     }
 }
@@ -127,12 +129,7 @@ fn root(unit: &Unit, mut e: ExprId, converted: bool) -> Option<Root> {
     loop {
         e = match &unit.exprs[e.index()].kind {
             ExprKind::Object(o) => return Some(Root::Object(*o)),
-            ExprKind::Global(g) => {
-                return Some(match unit.globals[g.index()].origin {
-                    GlobalOrigin::Package(_) => Root::Global(*g),
-                    GlobalOrigin::External(_) => Root::Unknown,
-                });
-            }
+            ExprKind::Global(g) => return Some(Root::Global(*g)),
             ExprKind::Unknown(_) => return Some(Root::Unknown),
             ExprKind::Index { prefix, .. }
             | ExprKind::Slice { prefix, .. }
@@ -560,7 +557,8 @@ fn parameters(unit: &Unit, found: &mut Vec<Root>) {
 /// The nets of a design. A node is an object of a unit or a signal of a
 /// package. The objects of a unit that are one net in it, also by way of the
 /// units below, are one class.
-struct Nets {
+struct Nets<'a> {
+    externals: &'a Externals,
     /// The first node of each unit.
     first: Vec<u32>,
     globals: FastMap<String, u32>,
@@ -569,10 +567,13 @@ struct Nets {
     /// way.
     outward: Vec<(u32, u32)>,
     inward: Vec<(u32, u32)>,
+    /// Both ways between a port and the object of the external name that is its
+    /// actual, which can be anywhere in the design.
+    across: Vec<(u32, u32)>,
 }
 
-impl Nets {
-    fn new(design: &Design) -> Self {
+impl<'a> Nets<'a> {
+    fn new(design: &Design, externals: &'a Externals) -> Self {
         let mut first = Vec::with_capacity(design.units.len());
         let mut count = 0;
         for d in &design.units {
@@ -580,11 +581,13 @@ impl Nets {
             count += d.unit.objects.len() as u32;
         }
         let mut n = Self {
+            externals,
             first,
             globals: FastMap::default(),
             classes: Classes((0..count).collect()),
             outward: Vec::new(),
             inward: Vec::new(),
+            across: Vec::new(),
         };
         for (i, d) in design.units.iter().enumerate() {
             let unit = &*d.unit;
@@ -594,8 +597,13 @@ impl Nets {
                 } = &r.kind
                 {
                     for (port, actual) in connected(unit, ports, connections) {
+                        let is_across = n.is_across(i, actual);
                         if let Some(actual) = n.node(unit, i, actual) {
-                            n.classes.join(n.first[i] + port.0, actual);
+                            let port = n.first[i] + port.0;
+                            match is_across {
+                                true => n.across.push((port, actual)),
+                                false => n.classes.join(port, actual),
+                            }
                         }
                     }
                 }
@@ -610,9 +618,14 @@ impl Nets {
                 // two of one class are one net here too.
                 let mut around: FastMap<u32, u32> = FastMap::default();
                 for (port, actual) in connected(unit, ports, &x.connections) {
+                    let is_across = n.is_across(i, actual);
                     let Some(actual) = n.node(unit, i, actual) else {
                         continue;
                     };
+                    if is_across {
+                        n.across.push((n.first[below] + port.0, actual));
+                        continue;
+                    }
                     let port = n.classes.of(n.first[below] + port.0);
                     let other = *around.entry(port).or_insert(actual);
                     n.classes.join(other, actual);
@@ -627,11 +640,24 @@ impl Nets {
             n.outward[i] = pair;
             n.inward.push((pair.1, pair.0));
         }
+        for i in 0..n.across.len() {
+            let (port, actual) = n.across[i];
+            let pair = (n.classes.of(port), n.classes.of(actual));
+            n.across[i] = pair;
+            n.across.push((pair.1, pair.0));
+        }
+        n.across.sort_unstable();
+        n.across.dedup();
         n.outward.sort_unstable();
         n.outward.dedup();
         n.inward.sort_unstable();
         n.inward.dedup();
         n
+    }
+
+    /// Whether the name `r` in the unit `i` is an external one.
+    fn is_across(&self, i: usize, r: Root) -> bool {
+        matches!(r, Root::Global(g) if self.externals.get(i, g).is_some())
     }
 
     /// The node of what the name `r` in the unit `i` denotes.
@@ -640,7 +666,8 @@ impl Nets {
             Root::Object(o) => Some(self.first[i] + o.0),
             Root::Global(g) => {
                 let GlobalOrigin::Package(d) = unit.globals[g.index()].origin else {
-                    return None;
+                    let at = self.externals.get(i, g)?;
+                    return Some(self.first[at.unit] + at.object.0);
                 };
                 let next = self.classes.0.len() as u32;
                 let node = *(self.globals).entry(unit.expanded_name(d)).or_insert(next);
@@ -678,21 +705,26 @@ fn after(list: &[(u32, u32)], n: u32) -> impl Iterator<Item = u32> + '_ {
 impl Observed {
     /// Find the observed signals of `design`. A signal is observed with every
     /// signal of its net, and in a unit if it is in one instance of it.
-    pub fn new(design: &Design, sources: Sources) -> Self {
-        let seeds = seeds(design, &sources);
+    pub fn new(design: &Design, sources: Sources, externals: &Externals) -> Self {
+        let mut seeds = seeds(design, &sources);
+        // A name can read the activity of a signal that was not found.
+        if externals.lost {
+            seeds.any = seeds.any.or(Some(Reader::Unknown));
+        }
         let mut observed = Self {
             known: Reached::default(),
             possible: Reached::default(),
             any: seeds.any,
             subprogram: sources.subprogram,
             packages: seeds.blind,
-            external: sources.external || has_external(design),
+            external: sources.external || externals.lost,
+            named: sources.named,
         };
         let some = |list: &[Vec<Root>]| list.iter().any(|l| !l.is_empty());
         if seeds.any.is_some() || !(some(&seeds.known) || seeds.blind) {
             return observed;
         }
-        let mut nets = Nets::new(design);
+        let mut nets = Nets::new(design, externals);
         observed.known = nets.reached(design, &seeds.known, false);
         observed.possible = nets.reached(design, &seeds.possible, seeds.blind);
         observed
@@ -712,15 +744,15 @@ impl Observed {
         self.reader(|r| r.object(unit, o), false)
     }
 
-    pub fn global(&self, unit: &Unit, g: GlobalId) -> Option<Reader> {
-        if let GlobalOrigin::External(_) = unit.globals[g.index()].origin {
-            return Some(Reader::Attribute);
-        }
-        self.reader(|r| r.global(unit, g), self.packages)
+    /// The same for the entry `g` of the unit, which is the one with this
+    /// number.
+    pub fn global(&self, number: usize, unit: &Unit, g: GlobalId) -> Option<Reader> {
+        let of_package = matches!(unit.globals[g.index()].origin, GlobalOrigin::Package(_));
+        self.reader(|r| r.global(number, unit, g), self.packages && of_package)
     }
 }
 
-impl Nets {
+impl Nets<'_> {
     /// The signals of the nets of `seeds`, by unit, and with `packages` of
     /// those of every signal of a package.
     fn reached(&mut self, design: &Design, seeds: &[Vec<Root>], packages: bool) -> Reached {
@@ -766,6 +798,7 @@ impl Nets {
             }
             if inward.insert(n) {
                 todo.extend(after(&self.inward, n).map(|n| (n, false)));
+                todo.extend(after(&self.across, n).map(|n| (n, true)));
                 todo.extend(guards.get(&n).into_iter().flatten().map(|n| (*n, true)));
             }
         }
@@ -774,6 +807,13 @@ impl Nets {
             let first = self.first[i];
             let of = objects.filter(|o| inward.contains(&self.classes.of(first + o.0)));
             out.objects.push(of.collect());
+            let mut externals = FastSet::default();
+            for (g, at) in self.externals.of_unit(i) {
+                if inward.contains(&self.classes.of(self.first[at.unit] + at.object.0)) {
+                    externals.insert(g);
+                }
+            }
+            out.externals.push(externals);
         }
         for (name, n) in &self.globals {
             if inward.contains(&self.classes.of(*n)) {
@@ -787,7 +827,7 @@ impl Nets {
 /// Mark each clock of a register that an item of `units`, the words of
 /// `design`, drives: one that is of a net with the target of an item. A part of
 /// a signal counts as the whole of it.
-pub(super) fn mark_driven(design: &Design, units: &mut [WordUnit]) {
+pub(super) fn mark_driven(design: &Design, externals: &Externals, units: &mut [WordUnit]) {
     let is_register =
         |w: &WordUnit| (w.items.iter()).any(|i| matches!(i.kind, ItemKind::Register { .. }));
     if !units.iter().any(is_register) {
@@ -805,7 +845,7 @@ pub(super) fn mark_driven(design: &Design, units: &mut [WordUnit]) {
         list
     });
     let seeds: Vec<Vec<Root>> = seeds.collect();
-    let driven = Nets::new(design).reached(design, &seeds, false);
+    let driven = Nets::new(design, externals).reached(design, &seeds, false);
     for (i, (d, w)) in design.units.iter().zip(units).enumerate() {
         let WordUnit { items, exprs, .. } = w;
         for item in items {
@@ -821,7 +861,7 @@ pub(super) fn mark_driven(design: &Design, units: &mut [WordUnit]) {
                     };
                     at = match k {
                         ExprKind::Object(o) => break driven.object(i, *o),
-                        ExprKind::Global(g) => break driven.global(&d.unit, *g),
+                        ExprKind::Global(g) => break driven.global(i, &d.unit, *g),
                         ExprKind::Index { prefix, .. }
                         | ExprKind::Slice { prefix, .. }
                         | ExprKind::Field { prefix, .. }

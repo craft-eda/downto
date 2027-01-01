@@ -90,7 +90,7 @@ The version of the format becomes 6. By the rule of DS-1 a member or variant tha
 - Which object an access value designates, how many an allocator creates and whether a name reaches one that was deallocated. The design does not claim to know, so these have no entry.
 - A method that is an instance of a generic subprogram (LRM 4.4, 5.6.2), and a method of a package instance that a design entity around the unit declares (D4b).
 - A call of a method by an alias of the subprogram, and what a generic subprogram denotes whose actual or default is a method, with the calls of it.
-- A shared variable that an external name denotes, until the slice of external names.
+- A shared variable that an external name denotes.
 - What an error leaves open: a protected type without a body, or a private variable without a subtype. The reason is that error.
 
 ## What the text does not settle

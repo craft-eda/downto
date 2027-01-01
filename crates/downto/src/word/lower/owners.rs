@@ -27,6 +27,8 @@ pub(super) enum Owner {
     Force {
         effective: bool,
     },
+    /// An external name elsewhere in the design, in one instance or more.
+    External,
 }
 
 /// A part of a signal that has a source.
@@ -130,7 +132,8 @@ impl Lower<'_> {
             ) => resolution,
             _ => return false,
         };
-        // What is unknown can have a source, and an external name can be one.
+        // What is unknown can have a source, and an external name that the design
+        // does not show can be one.
         self.returns_one(resolution)
             && !self.external
             && unit.unknowns.is_empty()
@@ -231,6 +234,18 @@ impl Lower<'_> {
             for (i, c) in x.connections.iter().enumerate() {
                 let owner = Owner::Instance(InstanceId(at as u32), i as u32);
                 self.connect(c, mode(c), owner, &mut out);
+            }
+        }
+        // The part that an external name has is not looked at: another source
+        // for a part of the signal counts for all of it.
+        for (o, remote) in self.incoming.into_iter().flatten() {
+            let owners = [
+                (!remote.sources.is_empty() || remote.is_open).then_some(Owner::External),
+                (remote.forced.effective).then_some(Owner::Force { effective: true }),
+                (remote.forced.driving).then_some(Owner::Force { effective: false }),
+            ];
+            for owner in owners.into_iter().flatten() {
+                out.add(Driven::Object(*o), &Part::whole(), owner, true);
             }
         }
         out.sort();

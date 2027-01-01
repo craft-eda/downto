@@ -935,6 +935,27 @@ impl<'a> Ev<'a> {
         }
     }
 
+    /// What elaboration bound the external name `e` to, if anything, with the
+    /// subtype that the name views the object with (LRM 8.7).
+    pub(crate) fn external_object(&mut self, e: ExprId) -> Option<(ExtBind, R<Sub>)> {
+        let Expr::External { subtype, .. } = self.expr(e) else {
+            return None;
+        };
+        let b = self.external_bind(e)?;
+        let own = match &b.what {
+            ExtWhat::Constant(c) => Ok(c.sub.clone()),
+            ExtWhat::Object { sub, .. } => Ok(sub.clone()),
+            ExtWhat::Decl(k) => match self.decl_val_at(k, e) {
+                DeclVal::Constant(c) => c.map(|c| c.sub),
+                DeclVal::Object(s) => s,
+                _ => Err(Stop::NotStatic(Why::External)),
+            },
+            ExtWhat::None(stop) => Err(*stop),
+        };
+        let view = own.and_then(|own| self.external_view(subtype, &own));
+        Some((b, view))
+    }
+
     /// The issues found since the last call.
     pub(crate) fn take_issues(&mut self) -> Vec<Issue> {
         std::mem::take(&mut self.issues)

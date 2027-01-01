@@ -2936,6 +2936,10 @@ fn words_have_a_json_form() {
                     instance: design::InstanceId(2),
                     connection: 3,
                 },
+                Source::External {
+                    instance: ":top:u(1)".into(),
+                    by: ":top".into(),
+                },
                 Source::Unknown,
             ],
             forced: Forced {
@@ -3096,7 +3100,8 @@ fn words_have_a_json_form() {
         ),
         "\"signals\":[{\"signal\":{\"global\":1},\"sources\":[{\"item\":0},{\"process\":1},\
          {\"block\":{\"region\":1,\"connection\":2}},\
-         {\"instance\":{\"instance\":2,\"connection\":3}},\"unknown\"],\"forced\":{\"driving\":true,\"effective\":false},\
+         {\"instance\":{\"instance\":2,\"connection\":3}},\
+         {\"external\":{\"instance\":\":top:u(1)\",\"by\":\":top\"}},\"unknown\"],\"forced\":{\"driving\":true,\"effective\":false},\
          \"resolution\":{\"fields\":[\"unresolved\",{\"elements\":\"resolved\"},\
          {\"function\":{\"function\":0,\"values\":[0,1],\
          \"merges\":[{\"value\":null,\"next\":[1,1]},{\"value\":1,\"next\":[null,1]}]}},{\"refused\":19}]}}]"

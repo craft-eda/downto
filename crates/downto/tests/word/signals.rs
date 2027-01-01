@@ -56,6 +56,10 @@ pub fn check(
                     let x = &d.unit.instances[instance.index()];
                     assert!((*connection as usize) < x.connections.len());
                 }
+                Source::External { instance, by } => {
+                    assert!(matches!(s.signal, Driven::Object(_)), "{s:?}");
+                    assert!(instance != by && instance.starts_with(':') && by.starts_with(':'));
+                }
                 Source::Unknown => {}
             }
         }
@@ -541,7 +545,7 @@ fn the_table_gives_the_values_of_signals() {
                         assert_eq!(c.port, 1);
                         (source(x.label.as_str()), By::Instance, actual(c))
                     }
-                    Source::Unknown => panic!("{}", shown()),
+                    Source::External { .. } | Source::Unknown => panic!("{}", shown()),
                 };
                 assert_eq!(by, list[j].by, "{}", shown());
                 has[j].extend(at);
