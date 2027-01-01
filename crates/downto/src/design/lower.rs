@@ -10,6 +10,7 @@ mod actual;
 mod attribute;
 mod block;
 mod expr;
+mod external;
 mod implicit;
 mod process;
 mod shaping;
@@ -304,6 +305,7 @@ fn unit(
     }
     b.statements(top, dead(&b, &generics))?;
     b.end()?;
+    b.own_externals();
     b.number_callees();
     let attributes = b.attributes()?;
     let unit = Unit {
@@ -632,6 +634,7 @@ struct Build<'a> {
     conditions: FastMap<Arena, Rc<FastMap<hir::ExprId, ty::Overload>>>,
     globals: Vec<Global>,
     global: FastMap<DeclKey, GlobalId>,
+    externals: external::Externals,
     regions: Vec<Region>,
     instances: Vec<model::Instance>,
     processes: Vec<Process>,
@@ -751,6 +754,7 @@ impl<'a> Build<'a> {
             conditions: FastMap::default(),
             globals: Vec::new(),
             global: FastMap::default(),
+            externals: Default::default(),
             regions: Vec::new(),
             instances: Vec::new(),
             processes: Vec::new(),
@@ -897,7 +901,9 @@ impl<'a> Build<'a> {
             };
         }
         for g in self.globals.drain(m.globals..) {
-            if let Place::Decl(k) = &self.places[g.span.index()] {
+            if let GlobalOrigin::External(Known::Known(path)) = &g.origin {
+                self.externals.forget(path);
+            } else if let Place::Decl(k) = &self.places[g.span.index()] {
                 self.global.remove(k);
             }
         }

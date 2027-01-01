@@ -3,6 +3,7 @@
 //! expression (LRM 6.5.6.3, 14.3.5). The word stage reads it.
 use super::block::Formals;
 use super::*;
+use crate::eval::{ExtBind, ExtWhat};
 use crate::hir::{Actual as HirActual, Expr as HirExpr, Mode as HirMode};
 use crate::infer::{StaticClass, Via};
 
@@ -193,8 +194,42 @@ impl Build<'_> {
         Ok(match self.class(arena, x) {
             StaticClass::Global | StaticClass::Local => Reading::Direct,
             StaticClass::None => Reading::Expression,
+            StaticClass::Unknown if self.reads_external_signal(arena, x)? => Reading::Expression,
             StaticClass::Unknown => Reading::Unclear,
         })
+    }
+
+    /// Whether the value of `x` is that of an external signal name, or is made
+    /// of one. A signal is no primary of a static expression (LRM 9.4.3).
+    fn reads_external_signal(&mut self, arena: Arena, x: hir::ExprId) -> R<bool> {
+        let mut todo = vec![x];
+        while let Some(x) = todo.pop() {
+            let expr = self.replay()?.ev(arena).expr_of(x);
+            match &expr {
+                HirExpr::External { class, .. } => {
+                    if *class == hir::ExternalClass::Signal {
+                        return Ok(true);
+                    }
+                }
+                HirExpr::Name(_) => {
+                    if let Some(ExtBind {
+                        what: ExtWhat::Object { key, .. },
+                        ..
+                    }) = self.external_bound(arena, x)?
+                        && matches!(
+                            ty::decl_kind(self.db, &key),
+                            Some(DeclKind::Signal(_) | DeclKind::InterfaceObject { .. })
+                        )
+                    {
+                        return Ok(true);
+                    }
+                }
+                // An attribute of a signal can be static.
+                HirExpr::Attribute { .. } => {}
+                expr => crate::infer::expr_children(expr, &mut todo),
+            }
+        }
+        Ok(false)
     }
 
     /// The operand of the conversion function or type conversion that `x` has

@@ -504,12 +504,23 @@ impl Build<'_> {
         let arena = self.statement_arena();
         let ev = self.replay()?.ev(arena);
         // The signals of an aggregate are all guarded or none is.
-        let (names, aggregate) = match ev.expr_of(x) {
+        let (names, aggregate): (Vec<Hir>, bool) = match ev.expr_of(x) {
             HirExpr::Aggregate(list) => (list.iter().map(|a| a.value).collect(), true),
             _ => (vec![x], false),
         };
         let mut keys = Vec::with_capacity(names.len());
         let mut unguarded = false;
+        for &name in &names {
+            let external = self.external_key(arena, name)?;
+            if let Some(DeclKind::Signal(hir::SignalKind::Register | hir::SignalKind::Bus)) =
+                external.and_then(|k| ty::decl_kind(db, &k))
+            {
+                return Ok(Err(Gap::Unsupported(
+                    "is not lowered where the target is an external name of a guarded signal",
+                )));
+            }
+        }
+        let ev = self.replay()?.ev(arena);
         for name in names {
             let (root, _) = ev.parts(name);
             match ev.seen_decl(root) {
