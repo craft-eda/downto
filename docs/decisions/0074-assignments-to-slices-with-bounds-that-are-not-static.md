@@ -20,14 +20,17 @@ Decision:
 - The number is the distance of the bounds where these are the same expressions in sums, differences, products with a static factor and conversions between integer types, and else the length of the value. If both are known they have to agree, as the text makes anything else an error (LRM 10.5.2.2, 10.6.2.2). If none is known the assignment is refused with `unknown`.
 - To find the distance, no more than 256 expressions are followed for an assignment. A process can build a long sum that each of its assignments would follow again.
 - An execution with a bound outside the index range of the prefix is an error (LRM 8.5), which WS-2 leaves out. The `update` has no value there. The requirement says in words that it never stands for an assignment to a neighbour of the prefix, as a consumer that adds places in bits would give.
-- What is an error in every execution is refused and not left to a consumer: a number of elements that differs, a slice longer than its prefix, and a direction that is not that of the prefix. The last holds for reads too, which had an item before.
-- A null slice assigns nothing. Its bounds can be outside the index range (LRM 8.5).
+- An assignment that is an error each time it is executed is refused and not left to a consumer: a number of elements that differs, a slice longer than its prefix, and a direction that is not that of the prefix. The last holds for reads too, which had an item before.
+- This does not look at the condition in front of the slice. A subprogram can have a slice for each direction and choose by `s'ascending`, so a condition that is static at the call is worked out, and `and` and `or` of BOOLEAN are decided by either operand: in `e = '1' and s'ascending` the value of `e` does not matter for an actual with `downto`. What such a condition excludes is not executed and gives no expression. A condition that is never true but not known to be false leaves the process refused, as `a = '1' and a = '0'`. To keep the slice in the item instead was rejected, as a consumer would meet a slice without a meaning.
+- The same errors are refused where a loop makes the bounds static, also behind an index that is not static.
+- A null slice assigns nothing. Its bounds can be outside the index range, but its direction has to be that of the prefix (LRM 8.5).
 - The design gives a named aggregate the direction of the slice that it is assigned to (LRM 9.3.3.3). It had that of the index subtype. In a loop such as `for k in 0 to 1 loop q(2 * k + 1 downto 2 * k) <= (1 => a, 0 => b); end loop;` the two elements were exchanged in the items, without a message.
 
 Consequences:
 
 - Consumers meet a slice with `dynamic` bounds in the parts of an `update`. One that knew static bounds alone has to read the number of elements from the subtype of the value, and one of the bounds.
 - The index range of an aggregate in the output of `downto design` changes for such a target.
-- A process with a read of a slice in the wrong direction has no items any more.
+- A process with a read of a slice in the wrong direction has no items any more, unless a static condition excludes the read.
+- A condition that an attribute of an index range decides at a call is not in the items any more.
 - Limits: concurrent assignments with such a slice or an index that is not static in the target, aliases with index values of their own, aggregates that are targets, and a `'Z'` in the value are refused. So is a slice whose number of elements depends on a signal.
 - Revert path: the change alters no stored data, so reverting the commits restores the refusals, and with them the exchanged elements in loops.
