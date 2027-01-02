@@ -22,6 +22,8 @@ fn design(on: &str, declarations: &str, statements: &str) -> String {
          signal m, o : integer;\n\
          signal t, s : boolean;\n\
          signal h : num;\n\
+         type pairs is array (0 to 3) of pair;\n\
+         signal ps : pairs;\n\
          procedure both(p : in std_logic; variable q, r : inout std_logic) is\n\
          begin r := q; q := p; end procedure;\n\
          begin\nprocess ({on})\n{declarations}\nbegin\n{statements}\nend process;\n\
@@ -59,13 +61,15 @@ fn drivers(text: &str, report: &WordReport) -> [Vec<String>; 2] {
     out
 }
 
+/// The declarations, the statements, how often they run until nothing changes,
+/// the settled drivers and the other ones.
+type Case = (&'static str, &'static str, usize, &'static [&'static str], &'static [&'static str]);
+
 /// The settled value is that of the process with its statements repeated, and
 /// only the drivers that read a variable early are marked.
 #[test]
 fn a_settled_value_is_that_of_repeated_statements() {
-    // The declarations, the statements, how often they run until nothing
-    // changes, the settled drivers and the other ones.
-    let cases: &[(&str, &str, usize, &[&str], &[&str])] = &[
+    let cases: &[Case] = &[
         ("variable r : std_logic;", "y <= r; r := a;", 2, &["y: a"], &[]),
         ("variable r : std_logic;", "y <= r; z <= b; r := a;", 2, &["y: a"], &["z: b"]),
         // The last one to be assigned is read first.
@@ -157,6 +161,8 @@ fn a_settled_value_is_that_of_repeated_statements() {
         ("variable r : integer range 0 to 2;", "h <= (r, a); r := i when i < 2 else 0;", 2,
             &["h: ((select (i < 2): i, else 0), a)"], &[]),
         ("variable r : std_logic;", "x <= (1 => r, others => b); r := a;", 2, &["x: (1 => a, others => b)"], &[]),
+        // A signal in an index of a prefix, for which the process waits too (WS-5).
+        ("variable r : std_logic;", "y <= r; r := ps(i).f;", 2, &["y: ps(i).f"], &[]),
         // A part that is read early alone.
         (
             "variable r : std_logic_vector(3 downto 0);",
@@ -317,7 +323,7 @@ fn the_first_early_read_is_told() {
             panic!("{text}\n{}", dump::word(&report));
         };
         let after = |mark: &str| text.find(mark).unwrap() + mark.len();
-        let at = [early.read, early.assigned].map(|s| d.span(s).start as usize);
+        let at = [early.read, early.assigned].map(|s| d.span(s).start);
         assert_eq!(at, [after("/*r*/"), after("/*a*/")], "{text}");
         let list = report.diagnostics.iter().filter(|(_, d)| d.code == "DT0922");
         let list: Vec<_> = list.map(|(_, d)| (d.span.range.start, d.related[0].0.range.start)).collect();

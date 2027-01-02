@@ -442,7 +442,7 @@ impl<'a> Lower<'a> {
                             };
                             let is_in = |(i, (x, of)): (usize, (&ExprId, &design::Index))| {
                                 let own = shape.range.filter(|_| i == 0);
-                                let of = own.map_or(of.range.clone(), IndexRange::Static);
+                                let of = own.map_or(of.range, IndexRange::Static);
                                 is_index(*x, &of)
                             };
                             if !list.iter().zip(indexes).enumerate().all(is_in) {

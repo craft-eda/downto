@@ -1115,13 +1115,12 @@ fn processes_leave_what_their_statements_do() {
                 continue;
             }
             let mut runs = 0;
-            while is_settled {
+            let mut is_open = is_settled;
+            while is_open {
                 let before = m.values.clone();
                 assert!(m.run(&p.body).is_some(), "an error in a further run: {}", shown());
-                if m.values == before {
-                    break;
-                }
-                runs += 1;
+                is_open = m.values != before;
+                runs += usize::from(is_open);
                 assert!(runs <= 64, "it does not settle: {}", shown());
             }
             later += usize::from(runs > 0);
