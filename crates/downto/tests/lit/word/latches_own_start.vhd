@@ -3,7 +3,7 @@
 -- the latch needs no store for the variable (WS-6, WS-8).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: state 0: variable x of process 0 : type 1 at t.vhd:{{[0-9.]+}}

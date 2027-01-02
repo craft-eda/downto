@@ -97,6 +97,10 @@ pub const FILE_OF_CONSTRAINED: &str = "DT0919";
 /// A process with the sensitivity list `all` in an architecture that is a
 /// parent of a subprogram which its entity declares and which reads a signal.
 pub const ENTITY_READER: &str = "DT0920";
+/// A signal in an index expression that the rule for an implicit sensitivity
+/// set leaves out, as it is in the prefix of a selected name or a slice name,
+/// and that the process waits for all the same.
+pub const INDEX_IN_PREFIX: &str = "DT0921";
 
 /// The table, one row per deviation, in code order.
 pub const TABLE: &[Deviation] = &[
@@ -224,6 +228,12 @@ pub const TABLE: &[Deviation] = &[
         code: ENTITY_READER,
         name: "signal-reader-of-the-entity",
         clause: "11.3, 13.1",
+        default: None,
+    },
+    Deviation {
+        code: INDEX_IN_PREFIX,
+        name: "index-in-prefix-of-sensitivity",
+        clause: "10.2, 11.3 to 11.6",
         default: None,
     },
 ];

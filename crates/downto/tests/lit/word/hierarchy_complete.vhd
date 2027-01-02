@@ -4,7 +4,7 @@
 -- its elaboration has no effect (WS-2, LRM 14.5.4).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.mid(rtl)
 -- CHECK: unit 1: work.top(rtl)

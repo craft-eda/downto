@@ -4,7 +4,7 @@
 -- LRM 6.4.2.4, 10.8, 14.7.3.2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: state 0: variable n(3 downto 1) of process 6 : type 9 at t.vhd:{{[0-9.]+}}

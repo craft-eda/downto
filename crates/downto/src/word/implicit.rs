@@ -361,7 +361,10 @@ fn assign(unit: &mut Unit, object: Object, value: ExprId) -> ExprId {
         region,
         origin: ProcessOrigin::Assignment,
         postponed: false,
+        // The index expressions that the text leaves out are in it too, as this
+        // process is in no design that is given to others.
         sensitivity: Sensitivity::Inferred(signals(unit, value)),
+        also: Vec::new(),
         locals: Vec::new(),
         body: vec![stmt],
         span,

@@ -3,7 +3,7 @@
 -- source has one, the driver of `s` is refused (WS-2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.mid(rtl)
 -- CHECK: unit 1: work.top(rtl)

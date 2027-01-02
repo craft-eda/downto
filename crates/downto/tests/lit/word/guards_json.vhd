@@ -1,6 +1,6 @@
 -- The JSON form of a driver that a guard turns off (WS-10, WS-13).
 -- RUN: downto word --format=json --top work.top t.vhd | FileCheck %s
--- CHECK: {"format":"downto-word","version":1,"design":{"format":"downto-design","version":5}
+-- CHECK: {"format":"downto-word","version":1,"design":{"format":"downto-design","version":6}
 -- CHECK-SAME: "items":[{"process":0,"target":{"of":{"object":2},"part":[]},"type":0,"kind":{"tristate":{"enable":2,"data":3,"off":"null"}},"start":"run","delay":null,"spans":[
 -- CHECK-SAME: [2,189,204]]}]
 -- FILE: t.vhd
