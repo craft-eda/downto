@@ -12,7 +12,7 @@ use crate::design::{
     TypeId, TypeKind, UnaryOp, Value,
 };
 use crate::word::model::{ExprKind, Reason, Step};
-use crate::word::names::{Shape, at, length};
+use crate::word::names::{Shape, at, length, position};
 use std::collections::BTreeMap;
 
 /// How many expressions the bounds of a slice are taken apart to. Statements can
@@ -50,18 +50,31 @@ pub(super) fn check_direction(
     own == of
 }
 
+/// The fault of a slice with `count` elements of an array with the range `of`.
+fn outside(faults: &mut Faults<'_>, span: SpanId, count: i128, of: &Range) {
+    let message = format!(
+        "a slice with {count} elements has a bound outside the index range of its prefix, which \
+         has {} (LRM 8.5)",
+        length(of)
+    );
+    faults.add(Reason::Unknown, span, message);
+}
+
 impl<'a> Lower<'a> {
     /// How many elements the slice `r` that the value `x` is assigned to has in
     /// every execution without an error. None with a fault.
     pub(super) fn elements_of(
         &self,
         entries: &Entries,
-        r: &DynamicRange,
+        r: &Bounds,
         x: ExprId,
         span: SpanId,
         faults: &mut Faults<'_>,
     ) -> Option<i128> {
-        let between = self.between(r);
+        let between = match r {
+            Bounds::Static(r) => Some(length(r)),
+            Bounds::Dynamic(r) => self.between(r),
+        };
         let own = match &self.out.exprs[x.index()].kind {
             ExprKind::Design(design::ExprKind::Slice {
                 range: Bounds::Dynamic(r),
@@ -221,16 +234,16 @@ impl<'a> Lower<'a> {
     }
 
     /// The array that the last step of `part` is a place in, a part of a value of
-    /// the subtype `of`, once the direction of each slice has been looked at. None
-    /// with a fault.
+    /// the shape `of`, once the direction of each slice and its bounds, if they are
+    /// static, have been looked at. None with a fault.
     pub(super) fn prefix(
         &self,
-        of: TypeId,
+        of: Shape,
         part: &[Step],
         span: SpanId,
         faults: &mut Faults<'_>,
     ) -> Option<Shape> {
-        let mut prefix = Shape::from(of);
+        let mut prefix = of;
         let mut shape = prefix;
         for step in part {
             prefix = shape;
@@ -249,6 +262,13 @@ impl<'a> Lower<'a> {
                     if let (Some(own), Some(of)) = (own, self.types.range(shape))
                         && !check_direction(own, of.direction, span, faults)
                     {
+                        return None;
+                    }
+                    if let (Bounds::Static(r), Some(of)) = (bounds, self.types.range(shape))
+                        && length(r) > 0
+                        && (position(&of, r.left).is_none() || position(&of, r.right).is_none())
+                    {
+                        outside(faults, span, length(r), &of);
                         return None;
                     }
                     Shape { range, ..shape }
@@ -277,13 +297,7 @@ impl<'a> Lower<'a> {
             return None;
         };
         if count > length(&range) {
-            let message = format!(
-                "a slice with {} elements has a bound outside the index range of its prefix, \
-                 which has {} (LRM 8.5)",
-                count,
-                length(&range)
-            );
-            faults.add(Reason::Unknown, span, message);
+            outside(faults, span, count, &range);
             return None;
         }
         let to = self.types.of(Shape {
