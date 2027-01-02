@@ -178,6 +178,17 @@ pub struct Child {
     pub bindings: Vec<(Arena, crate::eval::Loc)>,
 }
 
+/// The sensitivity set of a process as the dump prints it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Waited {
+    /// Whether it is that of `all`.
+    pub all: bool,
+    /// The names of the set of the text.
+    pub names: Vec<String>,
+    /// What the process waits for besides ([`super::process::Also`]).
+    pub also: Vec<String>,
+}
+
 /// A process statement or a concurrent statement equivalent to one,
 /// elaborated (LRM 14.5.5).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -188,10 +199,9 @@ pub struct Proc {
     /// `process`, `assignment`, `call` or `assertion`.
     pub word: &'static str,
     pub postponed: bool,
-    /// The names of its sensitivity set as the dump prints them, and
-    /// whether it is that of `all`; none without a sensitivity list or
+    /// Its sensitivity set; none without a sensitivity list or
     /// clause.
-    pub sensitivity: Option<(bool, Vec<String>)>,
+    pub sensitivity: Option<Waited>,
     /// The constants and variables of its declarative part.
     pub items: Vec<Item>,
     /// The scalars of each signal of the block it drives, in order.
@@ -1165,32 +1175,45 @@ fn process<'a>(
         }
     };
     use super::process::Sens;
-    let sensitivity = match &shape.sensitivity {
-        Sens::None => None,
-        Sens::List(v) => Some((false, v.iter().flat_map(|l| render(l, cev, cx)).collect())),
-        Sens::All { names, unknown } => {
-            let mut v: Vec<String> = names.iter().flat_map(|l| render(l, cev, cx)).collect();
-            v.extend(unknown.as_ref().map(|_| UNKNOWN.to_owned()));
-            Some((true, v))
-        }
+    let none = super::process::Also::default();
+    let (shown, also) = match &shape.sensitivity {
+        Sens::None => (None, &none),
+        Sens::List(v) => (Some((false, v, None, false)), &none),
+        Sens::All {
+            names,
+            unknown,
+            also,
+        } => (Some((true, names, unknown.as_ref(), false)), also),
         Sens::Implicit {
             names,
             guard,
             unknown,
-        } => {
-            let mut v: Vec<String> = names.iter().flat_map(|l| render(l, cev, cx)).collect();
-            v.extend(unknown.as_ref().map(|_| UNKNOWN.to_owned()));
-            if *guard {
-                v.push("guard".to_owned());
-            }
-            (!v.is_empty()).then_some((false, v))
-        }
+            also,
+        } => (Some((false, names, unknown.as_ref(), *guard)), also),
     };
-    // Each name once.
-    let sensitivity = sensitivity.map(|(all, v)| {
+    let sensitivity = shown.and_then(|(all, names, unknown, guard)| {
+        let mut list = |names: &[super::process::Lsp], unknown: Option<&_>| {
+            let mut v: Vec<String> = names.iter().flat_map(|l| render(l, cev, cx)).collect();
+            v.extend(unknown.map(|_: &super::process::Lsp| UNKNOWN.to_owned()));
+            v
+        };
+        let mut v = list(names, unknown);
+        if guard {
+            v.push("guard".to_owned());
+        }
+        let is_implicit = matches!(shape.sensitivity, Sens::Implicit { .. });
+        if is_implicit && v.is_empty() {
+            return None;
+        }
+        // Each name once.
         let mut seen = crate::base::FastSet::default();
-        let v: Vec<String> = v.into_iter().filter(|n| seen.insert(n.clone())).collect();
-        (all, v)
+        let mut once = |v: Vec<String>| -> Vec<String> {
+            let v = v.into_iter();
+            v.filter(|n| seen.insert(n.clone())).collect()
+        };
+        let names = once(v);
+        let also = once(list(&also.names, also.unknown.as_ref()));
+        Some(Waited { all, names, also })
     });
     cx.ext.drain(cev, cx.rel, super::external::Role::Bind);
     for (arena, mut ev) in bodies.others() {

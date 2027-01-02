@@ -4,7 +4,7 @@
 -- its first read (WS-2, WS-5, WS-12, LRM 6.4.2.4, RTL 6.4 b).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 2
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: process one in block 0 at t.vhd:{{[0-9.]+}}: items 0, 1
@@ -35,17 +35,17 @@
 -- CHECK-NEXT: data: x(3 downto 2) as type {{[0-9]+}}
 -- CHECK-NEXT: item 7: assign y(0) : type {{[0-9]+}}, start run, settled, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: x(0)
--- CHECK: t.vhd:380..381: warning[DT0921]: variable v is read before the process assigns it, so it has the value of the run before; the items have the value of the process after further runs for the same signals (LRM 6.4.2.4) (in work.top(rtl))
+-- CHECK: t.vhd:380..381: warning[DT0922]: variable v is read before the process assigns it, so it has the value of the run before; the items have the value of the process after further runs for the same signals (LRM 6.4.2.4) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:387..400: note: it is assigned here
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0921]: variable a1 is read before the process assigns it, so it has the value of the run before; the items have the value of the process after further runs for the same signals (LRM 6.4.2.4) (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0922]: variable a1 is read before the process assigns it, so it has the value of the run before; the items have the value of the process after further runs for the same signals (LRM 6.4.2.4) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: it is assigned here
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0921]: variable a2 is read before the process assigns it, so it has the value of the run before; the items have the value of the process after further runs for the same signals (LRM 6.4.2.4) (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0922]: variable a2 is read before the process assigns it, so it has the value of the run before; the items have the value of the process after further runs for the same signals (LRM 6.4.2.4) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: it is assigned here
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0921]: variable v is read before the process assigns it, so it has the value of the run before; the items have the value of the process after further runs for the same signals (LRM 6.4.2.4) (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0922]: variable v is read before the process assigns it, so it has the value of the run before; the items have the value of the process after further runs for the same signals (LRM 6.4.2.4) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: it is assigned here
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0921]: variable r is read before the process assigns it, so it has the value of the run before; the items have the value of the process after further runs for the same signals (LRM 6.4.2.4) (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0922]: variable r is read before the process assigns it, so it has the value of the run before; the items have the value of the process after further runs for the same signals (LRM 6.4.2.4) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: it is assigned here
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0921]: variable w is read before the process assigns it, so it has the value of the run before; the items have the value of the process after further runs for the same signals (LRM 6.4.2.4) (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0922]: variable w is read before the process assigns it, so it has the value of the run before; the items have the value of the process after further runs for the same signals (LRM 6.4.2.4) (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: it is assigned here
 -- CHECK-NOT: warning
 -- FILE: t.vhd

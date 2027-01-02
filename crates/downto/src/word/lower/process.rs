@@ -2349,10 +2349,10 @@ impl<'a> Lower<'a> {
         self.keeps(run, id, &items, &of, &parts, first, faults);
         let (mut items, of) = self.with_high_impedance(run, items, of, &parts, first, faults);
         let reads = self.reads(run, &items, first);
-        self.waits_for(waits.on, reads, faults);
+        self.waits_for(&waits.on, reads, faults);
         if waits.when == When::First {
             let late = of.iter().map(|i| late.contains(i)).collect();
-            self.starts_late(run, &mut items, late, waits.on, faults);
+            self.starts_late(run, &mut items, late, &waits.on, faults);
         }
         let states = of.into_iter().filter(|i| !run.signals[*i]).collect();
         (items, states)

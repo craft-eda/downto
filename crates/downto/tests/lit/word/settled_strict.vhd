@@ -6,7 +6,7 @@
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: the run has an error, and only a design without one has items
 -- CHECK: not yet emitted: sources of signals (WS-10)
--- CHECK: error[DT0921]: variable v is read before the process assigns it
+-- CHECK: error[DT0922]: variable v is read before the process assigns it
 -- CHECK-NEXT: note: it is assigned here
 -- CHECK: warning[DT0714]: the driver of r has no item: r can change in a second run
 -- CHECK-NOT: DT09

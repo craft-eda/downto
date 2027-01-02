@@ -1755,7 +1755,7 @@ const SHAPES: &[(&str, Gives)] = {
         ("with integer(rs(0)) select y <= a when 1, c when others;", Refused(Type)),
         ("ks <= (0 => integer(r), others => i);", Refused(Type)),
         ("k <= ks(i);", Items(1)),
-        ("y <= m(i).f;", Refused(Sensitivity)),
+        ("y <= m(i).f;", Items(1)),
         ("watched <= a;", Refused(Activity)),
     ]
 };

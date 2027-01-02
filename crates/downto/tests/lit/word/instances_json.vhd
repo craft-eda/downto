@@ -2,7 +2,7 @@
 -- association, the object and the items of its assignment. Their numbers follow
 -- those of the design unit, and no other table names them (WS-11, WS-13).
 -- RUN: downto word --format=json --top work.top t.vhd | FileCheck %s
--- CHECK: {"format":"downto-word","version":2,"design":{"format":"downto-design","version":5}
+-- CHECK: {"format":"downto-word","version":2,"design":{"format":"downto-design","version":6}
 -- CHECK-SAME: "processes":[{"outcome":{"items":[0]},"assertions":[],"early":[]}],"refusals":[],"pending":[]}
 -- CHECK-SAME: "pending":["attributes"]},"types":[],"states":[],"exprs":[
 -- CHECK-SAME: {"type":1,"kind":{"design":{"call":{"callee":{"operation":{"binary":"and"}},"object":null,"arguments":[1,2]}}},"span":[1,265,272],"call":null}]

@@ -246,6 +246,9 @@ impl Default for Database {
                 .ingredient::<crate::validate::package_calls_query>()
                 .ingredient::<crate::validate::all_calls_query>()
                 .ingredient::<crate::validate::readers_query>()
+                .ingredient::<crate::elab::left_out_query>()
+                .ingredient::<crate::elab::unit_query>()
+                .ingredient::<crate::elab::file_report_query>()
                 .ingredient::<crate::elab::reached_query>()
                 .ingredient::<crate::validate::unit_diagnostics_query>()
                 .ingredient::<crate::validate::unit_links_query>()
@@ -874,7 +877,7 @@ impl Session {
     /// stage up to evaluation. With `bundled`, the bundled units are
     /// evaluated too; their diagnostics go to the `bundled` list.
     pub fn eval(&self, bundled: bool) -> EvalReport {
-        let mut r = crate::validate::report(&self.db, self.project, bundled);
+        let mut r = crate::elab::eval_report(&self.db, self.project, bundled);
         self.mode_types(&mut r.exprs.types);
         r
     }
@@ -897,7 +900,7 @@ impl Session {
     /// are found over the whole project.
     pub fn file_diagnostics(&self, id: FileId) -> Arc<Vec<crate::base::Diagnostic>> {
         match self.files.get(&id) {
-            Some(&file) => crate::validate::file_diagnostics_query(&self.db, self.project, file),
+            Some(&file) => crate::elab::file_report_query(&self.db, self.project, file),
             None => Arc::default(),
         }
     }

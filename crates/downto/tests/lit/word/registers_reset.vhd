@@ -4,7 +4,7 @@
 -- has no such branch, and its data holds (WS-5, WS-7, RTL 6.1.3.1).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 2
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: expr 55 : type 5 = (r = '1')

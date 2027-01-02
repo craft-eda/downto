@@ -22,9 +22,16 @@ use crate::ty::{Overload, Uninstantiated};
 use crate::validate::{BodyCalls, Callee, in_generic_subprogram, is_generic};
 use std::sync::Arc;
 
-/// A name in a sensitivity set, and the signal it names as a whole, if it is
-/// the name of one: one entry of the set does for all such names.
-pub(super) type Read = (Lsp, Option<DeclKey>);
+/// A name in a sensitivity set.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Read {
+    pub name: Lsp,
+    /// The signal it names as a whole, if it is the name of one: one entry of
+    /// the set does for all such names.
+    pub object: Option<DeclKey>,
+    /// Whether the text leaves it out ([`super::process::Also`]).
+    pub also: bool,
+}
 
 /// What a process or the body of a subprogram reads and calls itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -36,6 +43,8 @@ pub struct Reads {
     pub calls: Vec<Called>,
     /// The first place where what it adds is not known.
     pub unknown: Option<Lsp>,
+    /// The same for what the text leaves out.
+    pub unknown_also: Option<Lsp>,
     /// Whether the package instance the body is of can tell what is static in
     /// it, and so what is not known here.
     pub by_instance: bool,
@@ -59,6 +68,7 @@ type Node = (BodyId, Option<Arc<Instance>>);
 pub struct Reached {
     pub names: Vec<Read>,
     pub unknown: Option<Lsp>,
+    pub unknown_also: Option<Lsp>,
 }
 
 /// How many calls a process can have for what each adds to be found for each
@@ -68,30 +78,33 @@ pub struct Reached {
 const KEPT: usize = 8;
 
 /// The signals that the subprograms add that a process calls, and those they
-/// call, depth first in the order of the calls, and the first place where
-/// these are not known.
+/// call, depth first in the order of the calls. What is given has no names but
+/// the first places where these are not known.
 pub(super) fn called(
     db: &dyn Db,
     project: Project,
     calls: &BodyCalls,
     arena: Arena,
     names: &mut Vec<Read>,
-) -> Option<Lsp> {
-    let mut unknown = None;
-    let calls = nodes(db, project, &listed(calls, arena), None, &mut unknown);
+) -> Reached {
+    let mut out = Reached::default();
+    let calls = nodes(db, project, &listed(calls, arena), None, &mut out.unknown);
     if calls.len() > KEPT {
         let all = follow(db, project, calls);
         names.extend(all.names);
-        return unknown.or(all.unknown);
+        out.unknown = out.unknown.or(all.unknown);
+        out.unknown_also = all.unknown_also;
+        return out;
     }
     for (b, site) in calls {
         if let (file, ast, Some(key)) = crate::infer::split(Arena::Body(b)) {
             let one = reached_query(db, project, file, ast, key, site);
             names.extend(one.names.iter().cloned());
-            unknown = unknown.or_else(|| one.unknown.clone());
+            out.unknown = out.unknown.or_else(|| one.unknown.clone());
+            out.unknown_also = out.unknown_also.or_else(|| one.unknown_also.clone());
         }
     }
-    unknown
+    out
 }
 
 /// What a call of the subprogram body `key` adds, in the instance `site`.
@@ -129,27 +142,32 @@ fn follow(db: &dyn Db, project: Project, calls: Vec<Node>) -> Reached {
             reads = reads_query(db, project, file, ast, key, site.clone());
         }
         db.note_steps("sensitivity of calls", 1 + reads.calls.len());
-        for ((name, object), same) in &reads.names {
+        for (read, same) in &reads.names {
             match (same, site) {
-                (true, _) => out.names.push((name.clone(), object.clone())),
-                (false, Some(i)) => {
-                    let name = Lsp {
+                (true, _) => out.names.push(read.clone()),
+                (false, Some(i)) => out.names.push(Read {
+                    name: Lsp {
                         site: Some(i.clone()),
-                        ..name.clone()
-                    };
+                        ..read.name.clone()
+                    },
                     // A whole name that differs is of a signal of the package.
-                    let object = object.as_ref().map(|k| DeclKey {
+                    object: read.object.as_ref().map(|k| DeclKey {
                         instance: Some(i.clone()),
                         ..k.clone()
-                    });
-                    out.names.push((name, object));
-                }
+                    }),
+                    also: read.also,
+                }),
                 (false, None) => {
-                    out.unknown.get_or_insert_with(|| name.clone());
+                    let unknown = match read.also {
+                        true => &mut out.unknown_also,
+                        false => &mut out.unknown,
+                    };
+                    unknown.get_or_insert_with(|| read.name.clone());
                 }
             }
         }
         out.unknown = out.unknown.or_else(|| reads.unknown.clone());
+        out.unknown_also = out.unknown_also.or_else(|| reads.unknown_also.clone());
         let next = nodes(db, project, &reads.calls, site.as_ref(), &mut out.unknown);
         seen.insert(node);
         todo.extend(next.into_iter().rev().filter(|c| !seen.contains(c)));
@@ -248,13 +266,15 @@ fn actual(db: &dyn Db, project: Project, k: &DeclKey, site: Option<&Arc<Instance
     }
 }
 
-/// Each name once, where it is first.
+/// Each name once, where it is first. Those that the text leaves out come
+/// after the others, and only if they are none of these.
 pub(super) fn once(names: Vec<Read>) -> Vec<Read> {
     let (mut objects, mut parts) = (FastSet::default(), FastSet::default());
-    let mut names = names;
-    names.retain(|(l, object)| match object {
+    let (also, mut names): (Vec<Read>, Vec<Read>) = names.into_iter().partition(|n| n.also);
+    names.extend(also);
+    names.retain(|n| match &n.object {
         Some(k) => objects.insert(k.clone()),
-        None => parts.insert(l.clone()),
+        None => parts.insert(n.name.clone()),
     });
     names
 }
@@ -303,19 +323,28 @@ pub fn reads_query(
         names: Vec::new(),
         calls: listed(calls, arena),
         unknown: calls.unknown.map(|(arena, expr)| Lsp::at(arena, expr)),
+        unknown_also: an.unknown_also.take(),
         by_instance: false,
     };
-    let mut undecided = an.unknown.is_some();
+    let mut undecided = an.unknown.is_some() || out.unknown_also.is_some();
     out.unknown = out.unknown.or(an.unknown.take());
     in_order(&mut names);
     let generic = !names.is_empty() && is_generic(db, project, id);
     let mut aliases = Aliases::new(site);
-    for (_, name) in names {
-        match aliases.follow(&mut an, name, generic) {
-            Ok(name) => out.names.push(name),
+    for found in names {
+        let also = found.also;
+        match aliases.follow(&mut an, found.name, generic) {
+            Ok(((name, object), same)) => {
+                let read = Read { name, object, also };
+                out.names.push((read, same));
+            }
             Err(at) => {
                 undecided = true;
-                out.unknown.get_or_insert(at);
+                let unknown = match also {
+                    true => &mut out.unknown_also,
+                    false => &mut out.unknown,
+                };
+                unknown.get_or_insert(at);
             }
         }
     }
@@ -330,11 +359,15 @@ struct Aliases<'a> {
     /// The bodies around the one the names are of that declare aliases.
     around: FastMap<Arena, Analyser<'a>>,
     /// The targets followed, with what they end at.
-    ends: FastMap<Lsp, (Read, bool)>,
+    ends: FastMap<Lsp, End>,
     /// By alias that a subprogram declares, its target or that of one it
     /// names where that is no static name, as its longest static prefix.
     moving: FastMap<Lsp, Prefix>,
 }
+
+/// What a name is one for, with the signal it names as a whole, and whether
+/// that is the same in all instances.
+type End = ((Lsp, Option<DeclKey>), bool);
 
 /// The longest static prefix of the target of an alias, if the target is no
 /// static name, or the name for which it is not known.
@@ -354,12 +387,7 @@ impl<'a> Aliases<'a> {
     /// outside the subprogram, and whether it is the same in all instances if
     /// the body is `generic`. An alias denotes what its target does (LRM
     /// 6.6.2). An error is a name whose longest static prefix is not known.
-    fn follow(
-        &mut self,
-        an: &mut Analyser<'a>,
-        mut name: Lsp,
-        generic: bool,
-    ) -> Result<(Read, bool), Lsp> {
+    fn follow(&mut self, an: &mut Analyser<'a>, mut name: Lsp, generic: bool) -> Result<End, Lsp> {
         let mut passed: Vec<Lsp> = Vec::new();
         let mut seen: FastSet<Lsp> = FastSet::default();
         let end = loop {

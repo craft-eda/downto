@@ -998,6 +998,11 @@ pub struct Process {
     pub origin: ProcessOrigin,
     pub postponed: bool,
     pub sensitivity: Sensitivity,
+    /// The signals that an inferred sensitivity does not have by the text, as
+    /// they are in an index expression in the prefix of a selected name or a
+    /// slice name: `i` in `mem(i).data` (LRM 10.2). The process waits for them
+    /// too, unless the text is taken literally (DT0921).
+    pub also: Vec<ExprId>,
     /// The objects its declarative part declares, those of its packages
     /// included. The parameter of a loop is named by the loop.
     pub locals: Vec<ObjectId>,
@@ -1048,6 +1053,9 @@ pub enum StmtKind {
         /// The names of the sensitivity clause or, without one, those the
         /// condition reads.
         on: Vec<ExprId>,
+        /// What the process waits for besides, as [`Process::also`]; nothing
+        /// with a sensitivity clause.
+        also: Vec<ExprId>,
         until: Option<ExprId>,
         timeout: Option<ExprId>,
     },

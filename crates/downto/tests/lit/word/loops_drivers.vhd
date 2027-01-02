@@ -4,7 +4,7 @@
 -- driver (WS-5, WS-9, LRM 8.1, 9.4.3, 14.6, 14.7.2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 2
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: items 0, 1, 2, 3

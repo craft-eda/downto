@@ -4,7 +4,7 @@
 -- runs (WS-5, WS-8, LRM 6.4.2.4, 10.8, 14.7.3.2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 2
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: state 0: variable n(3 downto 1) of process 6 : type 9 at t.vhd:{{[0-9.]+}}
@@ -67,7 +67,7 @@
 -- CHECK-NEXT: sources of x: item 3; elements resolved
 -- CHECK-NEXT: sources of y: item 4, item 5, item 6; elements resolved
 -- CHECK-NEXT: sources of z: item 12; elements resolved
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0921]: variable n is read before the process assigns it
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0922]: variable n is read before the process assigns it
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: it is assigned here
 -- CHECK-NOT: warning
 -- FILE: t.vhd

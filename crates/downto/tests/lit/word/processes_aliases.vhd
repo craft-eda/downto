@@ -3,7 +3,7 @@
 -- assigned in parts (WS-5, LRM 6.6.2, 10.5.2.2, 10.6.2.2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 2
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: expr 2 : type 3 = x as type 5 as type 3

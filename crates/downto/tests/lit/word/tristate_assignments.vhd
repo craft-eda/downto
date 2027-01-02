@@ -6,7 +6,7 @@
 -- resolution function or a second driver (WS-10, RTL 6.3.1, LRM 16.8.2.4.10).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 2
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: expr 10 : type 6 = (en = '1')

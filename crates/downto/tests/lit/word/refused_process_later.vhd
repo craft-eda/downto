@@ -4,7 +4,7 @@
 -- an edge, a loop, a case statement, a call or a wait statement at its end is lowered.
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 2
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: state 0: variable n of process 12 : type 7 at t.vhd:{{[0-9.]+}}

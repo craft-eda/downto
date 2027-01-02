@@ -6,7 +6,7 @@
 -- WS-12, LRM 6.4.2.4, RTL 6.4 b).
 -- RUN: downto word --top work.top t.vhd | FileCheck %s
 -- CHECK: downto-word 2
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: process toggle in block 0 at t.vhd:{{[0-9.]+}}: refused (unsettled) at t.vhd:{{[0-9.]+}}: q(0) can change in a second run for the same signals, as it depends on v from the run before (LRM 6.4.2.4)

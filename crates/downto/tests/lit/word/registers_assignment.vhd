@@ -2,7 +2,7 @@
 -- its equivalent process (WS-7, LRM 11.6, RTL 6.1.3.5).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 2
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: expr 25 : type 8 = type 8'(((a & d) & d))

@@ -63,7 +63,6 @@ pub fn unit_diagnostics_query(
 /// The diagnostics of evaluating the declarations of one unit, as
 /// [`super::report`] gives them.
 fn eval_diagnostics(db: &dyn Db, project: Project, unit: UnitSource) -> Vec<Diagnostic> {
-    let file_id = unit.file.id(db);
     let mut out = Vec::new();
     let mut metrics = EvalMetrics::default();
     for arena in arenas(db, unit) {
@@ -74,46 +73,42 @@ fn eval_diagnostics(db: &dyn Db, project: Project, unit: UnitSource) -> Vec<Diag
         issues.extend(eval::alias_issues(db, project, arena).iter().cloned());
         issues.extend(obligations(db, project, arena, &values, &mut metrics));
         issues.extend(super::parents::issues(db, project, arena));
-        if issues.is_empty() {
-            continue;
-        }
-        let map = source_map(db, arena);
-        for issue in issues {
-            let range = map.expr_node(issue.expr).map_or(0..0, |(s, e, _)| s..e);
-            let mut d = Diagnostic::error(
-                issue.code,
-                Span {
-                    source: file_id,
-                    range,
-                },
-                issue.message,
-            );
-            d.severity = issue.severity;
-            if let Some((at, loc)) = issue.related {
-                let m = source_map(db, at);
-                let node = match loc {
-                    eval::Loc::Expr(x) => m.expr_node(x),
-                    eval::Loc::Stmt(s) => m.stmt_node(s),
-                    eval::Loc::Region(_) | eval::Loc::Decl(_) => None,
-                };
-                if let Some((s, e, _)) = node {
-                    let source = match at {
-                        Arena::Unit(u) => u.file,
-                        Arena::Body(b) => b.unit().file,
-                    };
-                    d.related.push((
-                        Span {
-                            source: source.id(db),
-                            range: s..e,
-                        },
-                        super::related_note(issue.severity, issue.code).to_owned(),
-                    ));
-                }
-            }
-            out.push(d);
-        }
+        out.extend(issues.into_iter().map(|i| issue_diagnostic(db, arena, i)));
     }
     out
+}
+
+/// The diagnostic of an issue in `arena`.
+pub(crate) fn issue_diagnostic(db: &dyn Db, arena: Arena, issue: eval::Issue) -> Diagnostic {
+    let map = source_map(db, arena);
+    let range = map.expr_node(issue.expr).map_or(0..0, |(s, e, _)| s..e);
+    let mut d = Diagnostic::error(
+        issue.code,
+        Span {
+            source: arena.unit().file.id(db),
+            range,
+        },
+        issue.message,
+    );
+    d.severity = issue.severity;
+    if let Some((at, loc)) = issue.related {
+        let m = source_map(db, at);
+        let node = match loc {
+            eval::Loc::Expr(x) => m.expr_node(x),
+            eval::Loc::Stmt(s) => m.stmt_node(s),
+            eval::Loc::Region(_) | eval::Loc::Decl(_) => None,
+        };
+        if let Some((s, e, _)) = node {
+            d.related.push((
+                Span {
+                    source: at.unit().file.id(db),
+                    range: s..e,
+                },
+                super::related_note(issue.severity, issue.code).to_owned(),
+            ));
+        }
+    }
+    d
 }
 
 /// The units other than itself that the names of the unit `ast` of `file`

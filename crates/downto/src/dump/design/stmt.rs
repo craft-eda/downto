@@ -52,6 +52,9 @@ impl Text<'_> {
                 let _ = write!(text, " on {}", names(v));
             }
         }
+        if !p.also.is_empty() {
+            let _ = write!(text, "; also {}", names(&p.also));
+        }
         let place = self.place(self.unit.span(p.span));
         let _ = writeln!(out, "  {text} at {place}");
         for o in &p.locals {
@@ -147,11 +150,21 @@ impl Text<'_> {
         let mode = |effective: bool| if effective { "in" } else { "out" };
         match kind {
             StmtKind::Null => "null".into(),
-            StmtKind::Wait { on, until, timeout } => {
+            StmtKind::Wait {
+                on,
+                also,
+                until,
+                timeout,
+            } => {
                 let mut text = "wait".to_owned();
-                if !on.is_empty() {
-                    let on: Vec<String> = on.iter().map(|e| self.expr(*e)).collect();
-                    let _ = write!(text, " on {}", on.join(", "));
+                for (word, list) in [(" on", on), ("; also", also)] {
+                    if !list.is_empty() {
+                        let list: Vec<String> = list.iter().map(|e| self.expr(*e)).collect();
+                        let _ = write!(text, "{word} {}", list.join(", "));
+                    }
+                }
+                if !also.is_empty() {
+                    text.push(';');
                 }
                 with(text, &[("until", *until), ("for", *timeout)])
             }

@@ -4,7 +4,7 @@
 -- late, one that stores the same value (WS-8, LRM 6.4.2.4, 14.7.3.4).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 2
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: state 0: variable x of process 2 : type 0 at t.vhd:{{[0-9.]+}}

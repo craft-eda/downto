@@ -3,7 +3,7 @@
 -- `update` (WS-4, WS-5, LRM 8.1, 14.7.2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 2
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: expr 2 : type 11 = v(2 downto 0) as type 11

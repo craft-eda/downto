@@ -319,7 +319,7 @@ fn the_first_early_read_is_told() {
         let after = |mark: &str| text.find(mark).unwrap() + mark.len();
         let at = [early.read, early.assigned].map(|s| d.span(s).start as usize);
         assert_eq!(at, [after("/*r*/"), after("/*a*/")], "{text}");
-        let list = report.diagnostics.iter().filter(|(_, d)| d.code == "DT0921");
+        let list = report.diagnostics.iter().filter(|(_, d)| d.code == "DT0922");
         let list: Vec<_> = list.map(|(_, d)| (d.span.range.start, d.related[0].0.range.start)).collect();
         assert_eq!(list, [(at[0], at[1])], "{text}");
     }
@@ -387,7 +387,7 @@ fn strict_mode_refuses_the_run() {
         let texts = |l: &[(Severity, String)]| l.iter().map(|d| d.1.clone()).collect::<Vec<_>>();
         assert_eq!(texts(&found), texts(&strict));
         let errors = strict.iter().filter(|d| d.0 == Severity::Error);
-        let errors: Vec<_> = errors.map(|d| d.1.contains("DT0921")).collect();
+        let errors: Vec<_> = errors.map(|d| d.1.contains("DT0922")).collect();
         assert_eq!(errors, vec![true; count]);
         assert!(found.iter().all(|d| d.0 == Severity::Warning));
         let has_items = |r: &WordReport| r.units.iter().any(|w| !w.items.is_empty());

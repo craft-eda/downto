@@ -1,6 +1,6 @@
 -- The JSON form of a process with variables, an `update` and an assertion (WS-13).
 -- RUN: downto word --format=json --top work.top t.vhd | FileCheck %s
--- CHECK: {"format":"downto-word","version":2,"design":{"format":"downto-design","version":5}
+-- CHECK: {"format":"downto-word","version":2,"design":{"format":"downto-design","version":6}
 -- CHECK-SAME: "attributes":null,"pending":["attributes"]},"types":[],"states":[]
 -- CHECK-SAME: ,"exprs":[{"type":4,"kind":{"design":{"value":0}},"span":[1,251,254],"call":null},{"type":0,"kind":{"design":{"object":1}},"span":[1,263,264],"call":null},{"type":4,"kind":{"design":{"value":1}},"span":[1,267,270],"call":null},{"type":5,"kind":{"design":{"call":{"callee":{"operation":{"binary":"eq"}},"object":null,"arguments":[1,2]}}},"span":[1,263,270],"call":null},{"type":0,"kind":{"design":{"object":0}},"span":[1,287,288],"call":null},{"type":0,"kind":{"select":{"arms":[{"condition":3,"value":4}],"otherwise":0}},"span":[1,260,301],"call":null},{"type":3,"kind":{"design":{"value":{"array":{"ranges":[
 -- CHECK-SAME: [0,"to",1]],"elements":[0,1]}}}},"span":[1,331,335],"call":null},{"type":1,"kind":{"design":{"object":2}},"span":[1,343,344],"call":null},{"type":3,"kind":{"update":{"base":6,"part":[{"index":[7]}],"value":5}},"span":[1,341,345],"call":null}]
