@@ -23,6 +23,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 mod common;
+#[path = "word/aggregates.rs"]
+mod aggregates;
 #[path = "word/processes.rs"]
 mod processes;
 #[path = "word/ranges.rs"]

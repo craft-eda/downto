@@ -30,6 +30,23 @@ fn word(d: Direction) -> &'static str {
     }
 }
 
+/// The message for a part that an aggregate for a slice with the direction `d` has.
+pub(super) fn other_part(d: Direction) -> String {
+    format!(
+        "a slice with the direction {} has an aggregate with a part of the other direction as its \
+         value, which is an error (LRM 9.3.3.3)",
+        word(d)
+    )
+}
+
+/// The message for a value with `own` elements for a slice with `n`.
+pub(super) fn other_count(own: i128, n: i128) -> String {
+    format!(
+        "a value with {own} elements is assigned to a slice with {n}, which is an error (LRM \
+         10.5.2.2, 10.6.2.2)"
+    )
+}
+
 /// Look at the direction `own` of a slice whose prefix has the direction `of`.
 /// False if they differ.
 pub(super) fn check_direction(
@@ -84,11 +101,7 @@ impl<'a> Lower<'a> {
         };
         match (between, own) {
             (Some(n), Some(own)) if n != own => {
-                let message = format!(
-                    "a value with {own} elements is assigned to a slice with {n}, which is an \
-                     error (LRM 10.5.2.2, 10.6.2.2)"
-                );
-                faults.add(Reason::Unknown, span, message);
+                faults.add(Reason::Unknown, span, other_count(own, n));
                 None
             }
             (Some(n), _) | (None, Some(n)) => Some(n),
@@ -218,12 +231,8 @@ impl<'a> Lower<'a> {
         };
         let mut parts = list.iter().filter(|a| base(a.value) == base(value));
         if parts.any(|a| a.choices.iter().any(is_other)) {
-            let message = format!(
-                "a slice with the direction {} has an aggregate with a part of the other \
-                 direction as its value, which is an error (LRM 9.3.3.3)",
-                word(*direction)
-            );
-            faults.add(Reason::Unknown, exprs[value.index()].span, message);
+            let span = exprs[value.index()].span;
+            faults.add(Reason::Unknown, span, other_part(*direction));
         }
     }
 

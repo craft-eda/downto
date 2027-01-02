@@ -421,7 +421,7 @@ impl<'a> Lower<'a> {
 
     /// Whether the value `x` is an array of the type of `ty`, and no element of
     /// one.
-    fn is_part_of(&self, x: ExprId, ty: TypeId) -> bool {
+    pub(super) fn is_part_of(&self, x: ExprId, ty: TypeId) -> bool {
         self.types.get(self.out.exprs[x.index()].ty).base == self.types.get(ty).base
     }
 
@@ -717,8 +717,8 @@ impl<'a> Lower<'a> {
         self.fitted(entries, x, to, span)
     }
 
-    /// Put its range in place of each that is not static in the design, in a
-    /// slice or aggregate whose operands have their values. Gives its subtype.
+    /// Put its range or value in place of each that is not static in the design, in
+    /// a slice or aggregate whose operands have their values. Gives its subtype.
     pub(super) fn fixed_ranges(
         &mut self,
         entries: &Entries,
@@ -742,10 +742,13 @@ impl<'a> Lower<'a> {
             design::ExprKind::Aggregate(list) => {
                 let mut is_new = false;
                 for c in list.iter_mut().flat_map(|a| &mut a.choices) {
-                    if let Choice::Dynamic(r) = c
-                        && let Some(r) = now(r)
-                    {
-                        *c = Choice::Range(r);
+                    let fixed = match c {
+                        Choice::Dynamic(r) => now(r).map(Choice::Range),
+                        Choice::Expr(x) => self.constant(*x).cloned().map(Choice::Value),
+                        _ => None,
+                    };
+                    if let Some(fixed) = fixed {
+                        *c = fixed;
                         is_new = true;
                     }
                 }
