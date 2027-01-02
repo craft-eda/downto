@@ -52,7 +52,7 @@
 -- CHECK-NEXT: off: 'Z'
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage
 -- CHECK-NEXT: without item: s(11)
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: a target of this form is not lowered by this version of the stage
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: an assignment to a slice with a number of elements that is not known is not lowered by this version of the stage
 -- CHECK-NEXT: without item: t
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unknown) at t.vhd:{{[0-9.]+}}: an index of an alias that is not static is not lowered by this version of the stage
 -- CHECK-NEXT: without item: u
@@ -73,7 +73,7 @@
 -- CHECK-NEXT: sources of u: process 11, unknown; elements resolved
 -- CHECK-NEXT: sources of m: item 13, unknown; elements resolved
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of s(11) has no item: a process that declares a subprogram with an assignment to a signal or a call of a procedure and does not call it is not lowered by this version of the stage (in work.top(rtl))
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of t has no item: a target of this form is not lowered by this version of the stage (in work.top(rtl))
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of t has no item: an assignment to a slice with a number of elements that is not known is not lowered by this version of the stage (in work.top(rtl))
 -- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0700]: the driver of u has no item: an index of an alias that is not static is not lowered by this version of the stage (in work.top(rtl))
 -- FILE: t.vhd
 library ieee;

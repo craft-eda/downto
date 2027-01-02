@@ -846,11 +846,16 @@ impl<'a> Lower<'a> {
             _ => {}
         }
         if let design::ExprKind::Slice {
+            prefix,
             range: Bounds::Dynamic(r),
-            ..
         } = kind
         {
             fault = fault.or_else(|| self.unresolved(entries, r));
+            if let (DynamicRange::Bounds { direction, .. }, Some(of)) =
+                (r, self.index_range(entries, *prefix, 0))
+            {
+                super::slices::check_direction(*direction, of.direction, span, faults);
+            }
         }
         if let Some(what) = fault {
             later(faults, span, what);

@@ -498,7 +498,8 @@ fn enter(
                 return Err(End::Unclear);
             };
             if length(&r) == 0 {
-                if o != v {
+                // A null slice needs the direction of its prefix too (LRM 8.5).
+                if o != v || r.direction != v.direction {
                     return Err(End::Unclear);
                 }
                 (Selector::Slice(r), vec![0])

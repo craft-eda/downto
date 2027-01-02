@@ -1464,12 +1464,18 @@ impl<'a> Lower<'a> {
                 let mut kind = super::renamed(&x.kind, &|x| run.value(x).unwrap_or(x));
                 let ty = self.fixed_ranges(&run.entries, &mut kind, ty);
                 self.with_ranges(&mut run.entries, ty, &mut kind, x.span, faults);
+                // A body can ask for the index range of an actual in a condition.
+                let fixed = match CALLS && !run.has_loop && self.is_boolean(ty) {
+                    true => (self.computed_entry(run, ty, kind.clone(), x.span))
+                        .filter(|x| self.constant(*x).is_some()),
+                    false => None,
+                };
                 match run.has_loop {
                     true => self.computed_entry(run, ty, kind, x.span),
-                    false => {
+                    false => fixed.or_else(|| {
                         let kind = ExprKind::Design(kind);
                         Some(self.entry(&mut run.entries, ty, kind, x.span))
-                    }
+                    }),
                 }
             }
             _ => None,
@@ -1778,6 +1784,9 @@ impl<'a> Lower<'a> {
     ) -> bool {
         let data = value.and_then(|v| self.evaluate(run, v, faults));
         self.evaluate_indexes(run, target, faults);
+        if let Some(value) = value {
+            self.check_parts(target, value, faults);
+        }
         self.store(run, target, data, delay, is_signal, span, faults)
     }
 
@@ -1888,6 +1897,13 @@ impl<'a> Lower<'a> {
             )
         {
             *t = self.types.of(p.name.view);
+            // A loop makes its bounds static.
+            if let (Some(v), Some(r)) = (data, self.types.range(p.name.view))
+                && !self.is_off(v)
+            {
+                let r = design::Bounds::Static(r);
+                self.elements_of(&run.entries, &r, v, x.span, faults);
+            }
         }
         if let Some(t) = &mut ty
             && run.has_call
@@ -2060,11 +2076,36 @@ impl<'a> Lower<'a> {
             return true;
         }
         // The names of the element that an index selects as the design runs.
-        let rest = match n.end {
+        let mut rest = match n.end {
             None => Some(Vec::new()),
             Some(NameEnd::Dynamic) => self.steps(run, n, new.span, faults),
             Some(_) => None,
         };
+        // The direction of a null slice matters too.
+        if let (Some(steps @ [_, ..]), Some(shape)) = (rest.as_deref(), n.shape)
+            && self.prefix(shape, steps, new.span, faults).is_none()
+        {
+            rest = None;
+        }
+        // How many elements a slice at the end of them has.
+        let mut count = None;
+        if let (Some(x), false, Some([.., Step::Slice(r)])) =
+            (new.data, new.is_off, rest.as_deref())
+        {
+            let is_static = matches!(r, design::Bounds::Static(_));
+            if p.path.is_empty() {
+                match self.elements_of(&run.entries, r, x, new.span, faults) {
+                    // A null slice has no elements to assign (LRM 8.5).
+                    Some(0) => return true,
+                    Some(_) if is_static => {}
+                    Some(n) => count = Some(n),
+                    None => rest = None,
+                }
+            } else if !is_static {
+                later(faults, new.span, "an aggregate target of this form");
+                rest = None;
+            }
+        }
         // The part of the value that is for this name, where it has to be taken
         // apart: with the index values of the object, which an alias or an
         // aggregate can see with others.
@@ -2169,7 +2210,17 @@ impl<'a> Lower<'a> {
                             }
                         }
                         let v = self.taken(entries, x, way, to, at);
-                        match self.or_fault(v, faults) {
+                        let mut v = self.or_fault(v, faults);
+                        if !rest.is_empty() {
+                            let of = self.prefix(whole.into(), &steps, new.span, faults);
+                            v = match (count, v, of) {
+                                (Some(n), Some(x), Some(of)) => {
+                                    self.in_slice(entries, x, n, of, new.span, faults)
+                                }
+                                (_, v, of) => v.filter(|_| of.is_some()),
+                            };
+                        }
+                        match v {
                             Some(value) => {
                                 let kind = ExprKind::Update {
                                     base,
@@ -2241,6 +2292,19 @@ impl<'a> Lower<'a> {
                 {
                     Step::Slice(design::Bounds::Static(r))
                 }
+                design::ExprKind::Slice {
+                    range:
+                        design::Bounds::Dynamic(design::DynamicRange::Bounds {
+                            left,
+                            direction,
+                            right,
+                        }),
+                    ..
+                } => Step::Slice(design::Bounds::Dynamic(design::DynamicRange::Bounds {
+                    left: run.value(*left)?,
+                    direction: *direction,
+                    right: run.value(*right)?,
+                })),
                 design::ExprKind::Field { field, .. } => Step::Field(*field),
                 _ => {
                     later(faults, span, "a target of this form");

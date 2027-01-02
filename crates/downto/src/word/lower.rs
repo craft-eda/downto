@@ -19,6 +19,7 @@ mod ranges;
 mod register;
 mod settled;
 mod signals;
+mod slices;
 mod stored;
 mod switched;
 

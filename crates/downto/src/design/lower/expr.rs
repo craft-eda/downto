@@ -2440,6 +2440,48 @@ impl<'a> Build<'a> {
             })
         }))
     }
+
+    /// Give the aggregate `x` the direction of the slice `target` that it is
+    /// assigned to, where that has bounds that are not static (LRM 9.3.3.3).
+    /// The choices tell the bounds. By position only the number of elements
+    /// matters. `before` is from before the aggregate.
+    pub(super) fn directed(&mut self, before: &Mark, target: ExprId, x: ExprId) {
+        let ExprKind::Slice {
+            range: Bounds::Dynamic(DynamicRange::Bounds { direction, .. }),
+            ..
+        } = self.exprs[target.index()].kind
+        else {
+            return;
+        };
+        let ExprKind::Aggregate(list) = &self.exprs[x.index()].kind else {
+            return;
+        };
+        let Known::Known(ty) = self.exprs[x.index()].ty else {
+            return;
+        };
+        let Some(IndexRange::Static(r)) = self.array_type(&Known::Known(ty)) else {
+            return;
+        };
+        // A part with the other direction is an error.
+        let base = |t: TypeId| self.types[t.index()].base;
+        let is_part = |a: &Association| match self.exprs[a.value.index()].ty {
+            Known::Known(t) => base(t) == base(ty),
+            Known::Unknown(_) => true,
+        };
+        if r.direction == direction
+            || list.iter().any(|a| a.choices.is_empty() || is_part(a))
+            || length(&r) == 0
+        {
+            return;
+        }
+        let range = Range {
+            left: r.right,
+            direction,
+            right: r.left,
+        };
+        let ty = self.replaced(before, ty, IndexRange::Static(range));
+        self.exprs[x.index()].ty = Known::Known(ty);
+    }
 }
 
 /// What the choices and positions of an array aggregate say of its index

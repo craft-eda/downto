@@ -334,16 +334,24 @@ impl<'a> Lower<'a> {
             kind = design::ExprKind::Value(Value::Integer(run.parameter(*o)?));
         }
         // `and` and `or` of BOOLEAN evaluate their right operand only where the
-        // left one does not decide (LRM 9.2.2).
+        // left one does not decide (LRM 9.2.2). Where the right one decides, every
+        // execution in which the left one is no error has its value.
         if let design::ExprKind::Call(c) = &kind
             && let (Callee::Operation(Operation::Binary(op)), [Some(a), Some(b)]) =
                 (&c.callee, c.arguments.as_slice())
             && matches!(op, BinaryOp::And | BinaryOp::Or)
-            && self.boolean() == Some(ty)
-            && let Some(Value::Integer(left)) = self.constant(*a)
+            && self.is_boolean(ty)
         {
-            let decides = (*left != 0) == (*op == BinaryOp::Or);
-            return Some(if decides { *a } else { *b });
+            let decides = |x: ExprId| match self.constant(x) {
+                Some(Value::Integer(i)) => Some((*i != 0) == (*op == BinaryOp::Or)),
+                _ => None,
+            };
+            match (decides(*a), decides(*b)) {
+                (Some(true), _) => return Some(*a),
+                (_, Some(true)) => return Some(*b),
+                (Some(false), _) if self.boolean() == Some(ty) => return Some(*b),
+                _ => {}
+            }
         }
         let ty = self.fixed_ranges(&run.entries, &mut kind, ty);
         if let Some(v) = self.static_value(&kind, ty) {
