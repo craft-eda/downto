@@ -1016,7 +1016,7 @@ impl<'a> Lower<'a> {
         t: design::TypeId,
         span: SpanId,
     ) -> ExprId {
-        self.note(run, Check::Fits(x, t));
+        self.note(run, Check::Binds(x, t));
         let x = self.fitted(&mut run.entries, x, t, span);
         self.ranged(&mut run.entries, x, span)
     }
@@ -1172,7 +1172,7 @@ impl<'a> Lower<'a> {
             let place = self.unit.exprs[e.index()].span;
             let x = x.zip(ty.known().copied());
             if let Some((x, t)) = x {
-                self.note(run, Check::Fits(x, t));
+                self.note(run, Check::Binds(x, t));
             }
             let x = x.map(|(x, t)| self.fitted(&mut run.entries, x, t, place));
             for i in run.atoms.over(result(s), &Part::whole()) {

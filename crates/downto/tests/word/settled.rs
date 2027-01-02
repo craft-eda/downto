@@ -240,6 +240,19 @@ fn a_settled_value_is_that_of_repeated_statements() {
         ("variable r : integer range 0 to 2;",
             "w <= d; w(1 downto 0) <= e(r + 1 downto r); r := i mod 3;", 2,
             &["w(1 downto 0): e((expr 6 + 1) downto expr 6) as type 13"], &["w(3 downto 2): d(3 downto 2)"]),
+        // A slice whose bounds alone move, by its position.
+        ("variable r : integer range 0 to 2;", "w <= (d(r + 1 downto r), others => a); r := i mod 3;", 2,
+            &["w: (d((expr 5 + 1) downto expr 5), others => a)"], &[]),
+        ("variable r : integer range 0 to 2;", "s <= d(r + 1 downto r) = e(1 downto 0); r := i mod 3;", 2,
+            &["s: (d((expr 6 + 1) downto expr 6) = e(1 downto 0))"], &[]),
+        // Its range does not depend on the variable, and neither does what is an
+        // error for some values of it.
+        ("variable r : std_logic;", "y <= r; z <= d(i downto 0)(j); r := a;", 2,
+            &["y: a"], &["z: d(i downto 0)(j)"]),
+        ("variable r : std_logic;", "y <= r; w <= d; w(i downto 0)(j) <= b; r := a;", 2,
+            &["y: a"], &["w: d with (i downto 0)(j) => b"]),
+        ("variable r : std_logic;", "w <= (r, d(i downto 0), others => '0'); r := a;", 2,
+            &["w: (a, d(i downto 0), others => '0')"], &[]),
         // A call behind each operator that can leave it out.
         ("variable r : boolean;\nfunction f(p : integer range 0 to 3) return boolean is begin return p = 1; \
             end function;", "s <= r nand f(i); r := t;", 2, &["s: (t nand (i = 1))"], &[]),
@@ -297,6 +310,9 @@ fn what_does_not_settle_is_refused() {
     const OWN: &str = "which the process drives itself";
     const DELAY: &str = "has a pulse rejection limit";
     const BIT: &str = "variable r : std_logic;";
+    const UP: &str = "variable r : integer range 0 to 3;";
+    const FORMAL: &str = "variable r : integer range 0 to 3;\n\
+        function f(p : std_logic_vector) return std_logic is begin return p(2); end function;";
     const CALL: &str = "variable r : boolean;\n\
         function f(p : natural) return boolean is begin return p mod 2 = 1; end function;";
     let cases: &[(&str, &str, &str, &str)] = &[
@@ -416,6 +432,93 @@ fn what_does_not_settle_is_refused() {
             "w <= d; w(r downto j) <= e(1 downto 0); r := i;", ERROR),
         ("all", BIT, "w <= d; if r = '1' then w(i downto j) <= e(1 downto 0); end if; r := b;", ERROR),
         ("all", BIT, "w <= d; if r = '1' then w(1 downto 0) <= e(i downto j); end if; r := b;", ERROR),
+        // The index range or the length of an operand is from the run before, and
+        // the index, or what it stands next to, is not (LRM 8.4, 8.5, 9.3.3.3).
+        ("all", UP, "y <= d(r downto 0)(2); r := i;", ERROR),
+        ("all", UP, "y <= d(r downto 0)(j); r := i;", ERROR),
+        ("all", UP, "y <= d(r + 1 downto r)(2); r := i / 2;", ERROR),
+        ("all", UP, "y <= d(3 downto 0)(r downto 0)(0); r := i;", ERROR),
+        ("all", UP, "x <= d; x(1 downto 0) <= d(r downto 0)(2 downto 1); r := i;", ERROR),
+        ("all", UP, "x <= d; x(1 downto 0) <= d(r downto 0)(j + 1 downto j); r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3; type mem is array (0 to 3) of std_logic_vector(3 downto 0); \
+            variable q : mem;", "q := (others => d); y <= q(0 to r)(2)(1); r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3; variable q : std_logic_vector(0 to 3);",
+            "q := d; y <= q(0 to r)(2); r := i;", ERROR),
+        ("all", UP, "w <= d; w(r downto 0)(2) <= a; r := i;", ERROR),
+        ("all", UP, "w <= d; w(r downto 0)(j) <= a; r := i;", ERROR),
+        ("all", UP, "w <= d; w(r downto 0)(2 downto 1) <= e(1 downto 0); r := i;", ERROR),
+        ("all", UP, "w <= d; w(3 downto 0)(r downto 0)(2 downto 1)(1) <= a; r := i;", ERROR),
+        ("all", UP, "w <= d; w(r downto 0)(j + 1 downto j) <= e(1 downto 0); r := i;", ERROR),
+        ("all", UP, "ks <= (others => 0); ks(0 to r)(2) <= 1; r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3; variable q : std_logic_vector(3 downto 0);",
+            "q := d; q(r downto 0)(2) := a; w <= q; r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3; variable q : std_logic_vector(3 downto 0);\n\
+            procedure f(variable p : out std_logic) is begin p := a; end procedure;",
+            "q := d; f(q(r downto 0)(2)); w <= q; r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3; variable q : std_logic_vector(3 downto 0);\n\
+            procedure f(variable p : out std_logic_vector(1 downto 0)) is begin p := \"01\"; end procedure;",
+            "q := d; f(q(r downto 0)); w <= q; r := i;", ERROR),
+        ("all", UP, "y <= ps(1).g(r downto 0)(2); r := i;", ERROR),
+        ("all", UP, "y <= ps(r).g(i downto 0)(j + 1); r := i;", ERROR),
+        // The same where the variable decides that the source looks at all.
+        ("all", BIT, "if r = '1' then y <= d(i downto 0)(2); else y <= a; end if; r := b;", ERROR),
+        ("all", BIT, "w <= d; if r = '1' then w(i downto 0)(2) <= a; end if; r := b;", ERROR),
+        ("all", BIT, "w <= d; if r = '1' then w <= ('1', d(i downto 0), others => '0'); end if; r := b;", ERROR),
+        // The elements of an aggregate (LRM 9.3.3.3).
+        ("all", UP, "w <= ('1', d(r downto 0), others => '0'); r := i;", ERROR),
+        ("all", UP, "w <= (d(r downto 0), others => '0'); r := i;", ERROR),
+        ("all", UP, "w <= ('1', d(r downto 0)); r := i;", ERROR),
+        ("all", UP, "w <= (3 downto 2 => d(r downto 0), others => '0'); r := i;", ERROR),
+        // Operands of other operations.
+        ("all", UP, "s <= (d(r downto 0) and e(1 downto 0)) = \"00\"; r := i;", ERROR),
+        ("all", UP, "w <= d(3 downto r + 1) & e(r downto 0); r := i;", ERROR),
+        ("all", UP, "w <= std_logic_vector(unsigned(d(r downto 0))); r := i;", ERROR),
+        ("all", UP, "w <= std_logic_vector'(d(r downto 0)); r := i;", ERROR),
+        // The source does not look at these where the variable has another value.
+        ("all", BIT, "w <= d; if r = '1' then w <= (3 downto 1 => d(i / 2 + 1 downto i / 2), others => '0'); \
+            end if; r := b;", ERROR),
+        ("all", BIT, "w <= d; if r = '1' then w <= (a, b, c, d(i / 2 + 1 downto i / 2), others => '0'); \
+            end if; r := b;", ERROR),
+        ("all", BIT, "w <= d; if r = '1' then w <= (a, d(i / 2 + 1 downto i / 2)); end if; r := b;", ERROR),
+        // Operations that are no error for any length are refused as well.
+        ("all", UP, "s <= d(r downto 0) = e(1 downto 0); r := i;", ERROR),
+        ("all", UP, "v <= resize(unsigned(d(r downto 0)), 4); r := i;", ERROR),
+        ("all", UP, "case d(r downto 0) is when \"01\" => y <= a; when others => y <= b; end case; r := i;", ERROR),
+        // A conversion checks the elements and the bounds (LRM 9.3.6).
+        ("all", "type big is array (0 to 3) of integer; variable r : big;",
+            "ks <= nums(r); r := (others => o);", ERROR),
+        ("all", "type ones is array (positive range <>) of std_logic; variable r : boolean;",
+            "if r then s <= ones(d(1 downto 0)) = ones'(\"01\"); else s <= t; end if; r := t;", ERROR),
+        ("all", "type ones is array (positive range <>) of std_logic; variable r : boolean;",
+            "if r then s <= ones(d(j + 1 downto j)) = ones'(\"01\"); else s <= t; end if; r := t;", ERROR),
+        ("all", "type ones is array (positive range <>) of std_logic; variable r : boolean;",
+            "if r then s <= ones'(0 => a, 1 => b) = ones'(\"01\"); else s <= t; end if; r := t;", ERROR),
+        ("all", "type part is record g : std_logic_vector; end record; variable r : integer range 0 to 3;\n\
+            function f(p : part) return std_logic is begin return '1'; end function;",
+            "y <= f((g => d(r downto 0))); k <= r; r := i;", ERROR),
+        // What an open formal takes over (LRM 5.3.2.2).
+        ("all", "variable r : integer range 0 to 3;\nfunction f(p : std_logic_vector) return std_logic is\n\
+            alias q : std_logic_vector(3 downto 0) is p; begin return '1'; end function;",
+            "y <= f(d(r downto 0)); k <= r; r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3;\nfunction f(p : std_logic_vector) return std_logic is\n\
+            alias q : std_logic_vector(p'left downto 0) is p; begin return '1'; end function;",
+            "y <= f(d(r / 2 + 1 downto r / 2)); k <= r; r := i;", ERROR),
+        ("all", FORMAL, "y <= f(d(r downto 0)); r := i;", ERROR),
+        ("all", FORMAL, "y <= f(d(r + 1 downto r)); r := i / 2;", ERROR),
+        ("all", "variable r : integer range 0 to 3;\n\
+            function f(p : std_logic_vector) return std_logic is\n\
+            alias q : std_logic_vector(p'length - 1 downto 0) is p; begin return q(2); end function;",
+            "y <= f(d(r downto 0)); r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3;\n\
+            function f(p : std_logic_vector) return std_logic is constant q : std_logic_vector := p;\n\
+            begin return q(2); end function;", "y <= f(d(r downto 0)); r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3;\n\
+            function f(q : std_logic_vector; p : integer) return std_logic_vector is\n\
+            begin return q(p downto 0); end function;",
+            "y <= f(d, r)(2); r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3;\n\
+            function f(p : std_logic_vector) return std_logic is begin return p(1); end function;",
+            "y <= f(p => d(r downto 0)(3 downto 1)); r := i;", ERROR),
         // The source evaluates the right operand for some values of the left one
         // alone, which holds for these four (LRM 9.2.2).
         ("all", CALL, "s <= r and f(i - 1); r := t;", ERROR),

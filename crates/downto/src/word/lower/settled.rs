@@ -23,12 +23,12 @@ use super::stored::{HOLD, OWN, STATE};
 use super::{Entries, Fault, Faults, Lower, Waits};
 use crate::base::{FastMap, FastSet};
 use crate::design::{
-    self, BinaryOp, Bounds, Callee, Choice, Direction, DynamicRange, ExprId, IndexRange, ObjectId,
-    Operation, ProcessId, Range, Selector, SpanId, TypeId, TypeKind, UnaryOp, Value,
+    self, BinaryOp, Bounds, Callee, Choice, Direction, ExprId, IndexRange, ObjectId, Operation,
+    ProcessId, Range, Selector, SpanId, TypeId, TypeKind, UnaryOp, Value,
 };
 use crate::word::expr::range_operands;
 use crate::word::model::{Driven, EarlyRead, ExprKind, Item, Mechanism, Reason, Step};
-use crate::word::names::{Difference, Shape, length, name, shown};
+use crate::word::names::{Difference, Shape, length, name, position, shown};
 
 /// How deep the operands of an operation are looked at for the values that it
 /// can have.
@@ -69,8 +69,19 @@ pub(super) enum Check {
     Operation(ExprId),
     /// The value is one of the subtype.
     Fits(ExprId, TypeId),
+    /// So it is, and an object or a result has it, which takes over its index
+    /// range where the subtype leaves that open.
+    Binds(ExprId, TypeId),
     /// The value tells a length that has to be the one of another value.
     Length(ExprId),
+}
+
+impl Check {
+    /// What is looked at.
+    fn of(self) -> ExprId {
+        let (Self::Operation(x) | Self::Fits(x, _) | Self::Binds(x, _) | Self::Length(x)) = self;
+        x
+    }
 }
 
 /// An expression, or the part of its value that these choices lead to.
@@ -477,7 +488,7 @@ impl<'a> Lower<'a> {
     /// in it or decides that it is evaluated. An assertion has no result.
     #[inline]
     pub(super) fn note(&self, run: &mut Run<'a>, check: Check) {
-        let (Check::Operation(x) | Check::Fits(x, _) | Check::Length(x)) = check;
+        let x = check.of();
         if run.edges.now != 0 || run.calls.asserts {
             return;
         }
@@ -492,7 +503,7 @@ impl<'a> Lower<'a> {
     /// the run is the same in each run for the same signals.
     fn first_error(&mut self, run: &mut Run<'a>, o: &Outcome) -> Result<(), Fault> {
         for (check, late) in std::mem::take(&mut run.checks) {
-            let (Check::Operation(x) | Check::Fits(x, _) | Check::Length(x)) = check;
+            let x = check.of();
             self.count_step(run, x)?;
             // What a check looks at stands before it.
             self.reads_of(run, x);
@@ -501,6 +512,10 @@ impl<'a> Lower<'a> {
             let is_safe = match check {
                 Check::Operation(x) => self.is_safe(&run.entries, o, x, &is_new),
                 Check::Fits(x, ty) => self.fits(&run.entries, o, x, ty),
+                Check::Binds(x, ty) => {
+                    self.fits(&run.entries, o, x, ty)
+                        && (!self.is_open(ty) || self.index_range(&run.entries, x, 0).is_some())
+                }
                 Check::Length(_) => false,
             };
             if !is_safe {
@@ -525,6 +540,11 @@ impl<'a> Lower<'a> {
     /// Whether the operation of `x` is an error for no values that its operands
     /// can have. Only those for which `is_new` says so can have others than in
     /// the source.
+    ///
+    /// An operation can be an error by the values of its operands and by their
+    /// index ranges. A value with an index range that is not static has to be as
+    /// in the source where an index or a slice goes into it. Elsewhere its length
+    /// is enough ([`Lower::is_firm`]). What is not listed here is not safe.
     fn is_safe(
         &self,
         entries: &Entries,
@@ -534,19 +554,8 @@ impl<'a> Lower<'a> {
     ) -> bool {
         use design::ExprKind as Kind;
         let e = &self.out.exprs[x.index()];
-        let fits = |x: ExprId, ty: TypeId| !is_new(x) || self.fits(entries, o, x, ty);
-        let is_index = |x: ExprId, r: &IndexRange| match r {
-            _ if !is_new(x) => true,
-            IndexRange::Static(r) => self.is_within(o, x, r),
-            _ => false,
-        };
-        // Whether the bounds of a slice are index values of its prefix.
-        let is_slice = |r: &DynamicRange, of: Option<Range>| {
-            let mut bounds = Vec::new();
-            range_operands(r, &mut bounds);
-            let is_in = |x: &ExprId| !is_new(*x) || of.is_some_and(|of| self.is_within(o, *x, &of));
-            bounds.iter().all(is_in)
-        };
+        let is_in = |x: ExprId, r: &Range| !is_new(x) || self.is_within(o, x, r);
+        let firm = |x: &ExprId| !is_new(*x) || self.is_firm(entries, *x);
         let kind = match &e.kind {
             // The run evaluates the operands before it joins them.
             ExprKind::State(_) | ExprKind::Hold | ExprKind::Select { .. } => return true,
@@ -557,119 +566,34 @@ impl<'a> Lower<'a> {
             } => {
                 return !is_new(*selector) || self.takes_all(*matching, *selector, alternatives);
             }
-            // Its value has been looked at with the subtype of the target.
             ExprKind::Update { base, part, .. } => {
-                let mut shape = Shape::from(self.out.exprs[base.index()].ty);
-                // Whether the index range is that of a slice with such bounds.
-                let mut is_open = false;
-                for s in part {
-                    let by = match s {
-                        Step::Field(f) => Selector::Field(*f),
-                        Step::Slice(Bounds::Static(r)) => Selector::Slice(*r),
-                        Step::Slice(Bounds::Dynamic(r)) => {
-                            if !is_slice(r, self.types.range(shape)) {
-                                return false;
-                            }
-                            is_open = true;
-                            continue;
-                        }
-                        Step::Index(list) => {
-                            let TypeKind::Array { indexes, .. } = &self.types.get(shape.ty).kind
-                            else {
-                                return false;
-                            };
-                            let is_in = |(i, (x, of)): (usize, (&ExprId, &design::Index))| {
-                                let own = shape.range.filter(|_| i == 0);
-                                let of = own.map_or(of.range, IndexRange::Static);
-                                is_index(*x, &of)
-                            };
-                            let is_in = match std::mem::take(&mut is_open) {
-                                true => !list.iter().any(|x| is_new(*x)),
-                                false => list.iter().zip(indexes).enumerate().all(is_in),
-                            };
-                            if !is_in {
-                                return false;
-                            }
-                            Selector::Index(Vec::new())
-                        }
-                    };
-                    let Some(next) = self.types.part(shape, &by) else {
-                        return false;
-                    };
-                    shape = next;
-                }
-                return true;
+                return self.is_safe_place(*base, part, is_new(x), &is_in);
             }
             ExprKind::Design(kind) => kind,
         };
         match kind {
             Kind::Value(_) | Kind::Object(_) | Kind::Global(_) | Kind::Field { .. } => true,
             Kind::Index { prefix, indexes } => {
-                let range = |d| self.index_range(entries, *prefix, d);
-                (indexes.iter().zip(0..)).all(|(x, d)| {
-                    !is_new(*x) || range(d).is_some_and(|r| self.is_within(o, *x, &r))
-                })
-            }
-            Kind::Slice { prefix, range } => match range {
-                Bounds::Static(r) => {
-                    let own = self.index_range(entries, *prefix, 0).map(|r| ends(&r));
-                    let (low, high) = ends(r);
-                    low > high || own.is_some_and(|own| low >= own.0 && high <= own.1)
+                let ranges: Option<Vec<Range>> = (0..indexes.len() as u32)
+                    .map(|d| self.index_range(entries, *prefix, d))
+                    .collect();
+                match ranges {
+                    Some(r) => indexes.iter().zip(&r).all(|(x, r)| is_in(*x, r)),
+                    None => !is_new(x),
                 }
-                Bounds::Dynamic(r) => is_slice(r, self.index_range(entries, *prefix, 0)),
+            }
+            Kind::Slice { prefix, range } => match self.index_range(entries, *prefix, 0) {
+                Some(of) => is_slice(range, &of, &is_in),
+                None => !is_new(x),
             },
-            Kind::Aggregate(list) => {
-                // The index range can depend on a choice.
-                let mut choices = Vec::new();
-                for c in list.iter().flat_map(|a| &a.choices) {
-                    match c {
-                        design::Choice::Expr(x) => choices.push(*x),
-                        design::Choice::Dynamic(_) => return false,
-                        _ => {}
-                    }
-                }
-                if choices.into_iter().any(is_new) {
-                    return false;
-                }
-                let of = &self.types.get(e.ty).kind;
-                list.iter()
-                    .enumerate()
-                    .filter(|(_, a)| is_new(a.value))
-                    .all(|(i, a)| {
-                        let own = self.out.exprs[a.value.index()].ty;
-                        let is_array = |t| matches!(self.types.get(t).kind, TypeKind::Array { .. });
-                        match of {
-                            TypeKind::Array { indexes, element } if indexes.len() == 1 => {
-                                // A slice has the elements of its array.
-                                let is_slice = is_array(own) && !is_array(*element);
-                                is_slice || self.fits(entries, o, a.value, *element)
-                            }
-                            TypeKind::Record { fields } => {
-                                let fits = |f: usize| {
-                                    let ty = fields.get(f).map(|f| f.ty);
-                                    ty.is_some_and(|ty| self.fits(entries, o, a.value, ty))
-                                };
-                                match a.choices.as_slice() {
-                                    // By its position.
-                                    [] => fits(i),
-                                    list => list.iter().all(|c| match c {
-                                        design::Choice::Field(f) => fits(*f as usize),
-                                        design::Choice::Others => (0..fields.len()).all(fits),
-                                        _ => false,
-                                    }),
-                                }
-                            }
-                            _ => false,
-                        }
-                    })
-            }
-            Kind::Convert(x) | Kind::Qualify(x) => fits(*x, e.ty),
+            Kind::Aggregate(list) => self.is_safe_aggregate(entries, o, x, list, is_new),
+            Kind::Convert(y) | Kind::Qualify(y) => !is_new(*y) || self.fits(entries, o, *y, e.ty),
             Kind::Call(c) => {
                 let list: Option<Vec<ExprId>> = c.arguments.iter().copied().collect();
                 let (Callee::Operation(of), Some(list), None) = (&c.callee, list, c.object) else {
                     return false;
                 };
-                self.is_safe_call(entries, o, x, of, &list, is_new)
+                list.iter().all(firm) && self.is_safe_call(entries, o, x, of, &list, is_new)
             }
             Kind::Dereference(_)
             | Kind::Attribute { .. }
@@ -678,7 +602,185 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The same for the operation `of` with the operands `list`.
+    /// Whether the value `x` is no array, or one whose length is the same in each
+    /// run, with elements that all have static index ranges.
+    fn is_firm(&self, entries: &Entries, x: ExprId) -> bool {
+        let ty = self.out.exprs[x.index()].ty;
+        let TypeKind::Array { indexes, .. } = &self.types.get(ty).kind else {
+            return !self.is_open_inside(ty);
+        };
+        let is_static = |i: &design::Index| matches!(i.range, IndexRange::Static(_));
+        !self.is_open_inside(ty)
+            && (indexes.iter().all(is_static) || self.count_of(entries, x).is_some())
+    }
+
+    /// Whether the place that `part` leads to in `base` is there. The value for it
+    /// has been looked at with the subtype of the target. `is_new` tells whether
+    /// anything in the assignment can be another value than in the source.
+    fn is_safe_place(
+        &self,
+        base: ExprId,
+        part: &[Step],
+        is_new: bool,
+        is_in: &dyn Fn(ExprId, &Range) -> bool,
+    ) -> bool {
+        let mut shape = Shape::from(self.out.exprs[base.index()].ty);
+        // Whether the index range is that of a slice with bounds that move.
+        let mut moves = false;
+        for s in part {
+            let by = match s {
+                Step::Field(f) => Selector::Field(*f),
+                Step::Slice(r) => match self.types.range(shape).filter(|_| !moves) {
+                    Some(of) if !is_slice(r, &of, is_in) => return false,
+                    None if is_new => return false,
+                    _ => match r {
+                        Bounds::Static(r) => {
+                            moves = false;
+                            Selector::Slice(*r)
+                        }
+                        Bounds::Dynamic(_) => {
+                            moves = true;
+                            continue;
+                        }
+                    },
+                },
+                Step::Index(list) => {
+                    let TypeKind::Array { indexes, .. } = &self.types.get(shape.ty).kind else {
+                        return false;
+                    };
+                    let ranges: Option<Vec<Range>> = match indexes.as_slice() {
+                        _ if moves => None,
+                        [_] => self.types.range(shape).map(|r| vec![r]),
+                        all => (all.iter())
+                            .map(|i| match i.range {
+                                IndexRange::Static(r) => Some(r),
+                                _ => None,
+                            })
+                            .collect(),
+                    };
+                    match ranges {
+                        Some(r) if !list.iter().zip(&r).all(|(x, r)| is_in(*x, r)) => return false,
+                        None if is_new => return false,
+                        _ => {}
+                    }
+                    moves = false;
+                    Selector::Index(Vec::new())
+                }
+            };
+            let Some(next) = self.types.part(shape, &by) else {
+                return false;
+            };
+            shape = next;
+        }
+        true
+    }
+
+    /// Whether the aggregate `x` has a value for each element, and each is one of
+    /// the subtype of the element (LRM 9.3.3).
+    fn is_safe_aggregate(
+        &self,
+        entries: &Entries,
+        o: &Outcome,
+        x: ExprId,
+        list: &[design::Association],
+        is_new: &dyn Fn(ExprId) -> bool,
+    ) -> bool {
+        let ty = self.out.exprs[x.index()].ty;
+        if !is_new(x) {
+            return true;
+        }
+        if self.is_open_inside(ty) {
+            return false;
+        }
+        let fits = |x: ExprId, ty: TypeId| !is_new(x) || self.fits(entries, o, x, ty);
+        let (indexes, element) = match &self.types.get(ty).kind {
+            TypeKind::Record { fields } => {
+                let fits = |f: usize, x: ExprId| fields.get(f).is_some_and(|f| fits(x, f.ty));
+                return list.iter().enumerate().all(|(i, a)| {
+                    // One without a choice is by its position.
+                    let by_name = |c: &Choice| match c {
+                        Choice::Field(f) => fits(*f as usize, a.value),
+                        Choice::Others => (0..fields.len()).all(|f| fits(f, a.value)),
+                        Choice::Value(_)
+                        | Choice::Range(_)
+                        | Choice::Expr(_)
+                        | Choice::Dynamic(_) => false,
+                    };
+                    match a.choices.as_slice() {
+                        [] => fits(i, a.value),
+                        list => list.iter().all(by_name),
+                    }
+                });
+            }
+            TypeKind::Array { indexes, element } => (indexes, *element),
+            _ => return false,
+        };
+        let [index] = indexes.as_slice() else {
+            return false;
+        };
+        let own = match index.range {
+            IndexRange::Static(r) => Some(r),
+            IndexRange::Open => None,
+            IndexRange::Dynamic(_) | IndexRange::Unknown(_) => return false,
+        };
+        let place = own.or(self.discrete(index.ty));
+        // The number of elements without `others`; none where it is that of a
+        // value that is as in the source.
+        let (mut count, mut others) = (Some(0i128), false);
+        for a in list {
+            // A value of the type itself has several elements.
+            let is_part =
+                self.types.get(self.out.exprs[a.value.index()].ty).base == self.types.get(ty).base;
+            let n = match is_part {
+                true => self.count_of(entries, a.value),
+                false => Some(1),
+            };
+            if is_part && n.is_none() && is_new(a.value) || !is_part && !fits(a.value, element) {
+                return false;
+            }
+            let mut add = |n: Option<i128>| count = count.zip(n).map(|(a, b)| a + b);
+            if a.choices.is_empty() {
+                add(n);
+            }
+            for c in &a.choices {
+                let is_there = |i: i64| place.is_some_and(|r| position(&r, i).is_some());
+                match c {
+                    Choice::Value(Value::Integer(i)) if !is_part => {
+                        if !is_there(*i) {
+                            return false;
+                        }
+                        add(Some(1));
+                    }
+                    Choice::Range(r) => {
+                        let is_null = length(r) == 0;
+                        if !is_null && !(is_there(r.left) && is_there(r.right))
+                            || is_part && n.is_some_and(|n| n != length(r))
+                        {
+                            return false;
+                        }
+                        add(Some(length(r)));
+                    }
+                    Choice::Others if !is_part => others = true,
+                    // A single one, so the aggregate has this index value alone.
+                    Choice::Expr(x) if !is_part && !is_new(*x) => add(Some(1)),
+                    Choice::Expr(_)
+                    | Choice::Dynamic(_)
+                    | Choice::Value(_)
+                    | Choice::Field(_)
+                    | Choice::Others => return false,
+                }
+            }
+        }
+        match (own, count) {
+            (Some(r), Some(n)) if others => n <= length(&r),
+            (Some(r), Some(n)) => n == length(&r),
+            (None, _) => !others,
+            (Some(_), None) => true,
+        }
+    }
+
+    /// The same for the operation `of` with the operands `list`. The length of
+    /// each array among them is the one in the source.
     fn is_safe_call(
         &self,
         entries: &Entries,
@@ -689,11 +791,11 @@ impl<'a> Lower<'a> {
         is_new: &dyn Fn(ExprId) -> bool,
     ) -> bool {
         use BinaryOp as B;
+        use UnaryOp as U;
         let ty = self.out.exprs[x.index()].ty;
         let is_array = |ty: TypeId| matches!(self.types.get(ty).kind, TypeKind::Array { .. });
         let of_array = |x: &ExprId| is_array(self.out.exprs[x.index()].ty);
-        // The lengths do not depend on the values of the operands, but the
-        // source can have left such an operation out.
+        // The source can have left such an operation out.
         let same_lengths = || {
             let arrays = list.iter().filter(|x| of_array(x));
             let mut lengths = arrays.map(|x| self.count_of(entries, *x));
@@ -708,8 +810,9 @@ impl<'a> Lower<'a> {
         };
         match (of, list) {
             (Operation::Unary(op), [_]) => match op {
-                UnaryOp::Minus | UnaryOp::Abs => is_in_type(),
-                _ => true,
+                U::Minus | U::Abs => is_in_type(),
+                U::Condition | U::Plus | U::Not => true,
+                U::And | U::Or | U::Nand | U::Nor | U::Xor | U::Xnor => true,
             },
             (Operation::Binary(op), [_, _]) => match op {
                 B::And | B::Or | B::Nand | B::Nor | B::Xor | B::Xnor => same_lengths(),
@@ -717,7 +820,10 @@ impl<'a> Lower<'a> {
                 B::Sll | B::Srl | B::Sla | B::Sra | B::Rol | B::Ror => true,
                 B::Concat => self.extent(entries, x).length().is_some(),
                 B::Add | B::Sub | B::Mul | B::Div | B::Mod | B::Rem => is_in_type(),
-                _ => false,
+                B::MatchEq | B::MatchNe | B::MatchLt | B::MatchLe | B::MatchGt | B::MatchGe => {
+                    false
+                }
+                B::Pow => false,
             },
             (Operation::Predefined(name), [_, _]) => {
                 matches!(name.as_str(), "minimum" | "maximum") && !is_array(ty)
@@ -805,6 +911,9 @@ impl<'a> Lower<'a> {
             self.types.get(own).base == self.types.get(ty).base
                 && self.types.difference(ty, own) != Difference::Inner
         };
+        if self.is_open_inside(ty) {
+            return false;
+        }
         match &self.types.get(ty).kind {
             TypeKind::Integer { range } | TypeKind::Enumeration { range, .. } => match range {
                 Bounds::Static(r) => self.is_within(o, x, r),
@@ -814,39 +923,46 @@ impl<'a> Lower<'a> {
                 let TypeKind::Array { indexes: of, .. } = &self.types.get(own).kind else {
                     return false;
                 };
-                if !is_same() {
-                    return self.is_like(own, ty);
+                if !is_same() && !self.is_like(own, ty) {
+                    return false;
                 }
-                let count = |i: &design::Index| match i.range {
-                    IndexRange::Static(r) => Some(length(&r)),
-                    _ => None,
+                let is_one = indexes.len() == 1;
+                // The bounds are values of its index subtype (LRM 9.3.6).
+                let is_index = |r: &Range, to: TypeId| {
+                    (self.discrete(to)).is_some_and(|of| {
+                        position(&of, r.left).is_some() && position(&of, r.right).is_some()
+                    })
                 };
-                match indexes.as_slice() {
-                    [i] => match count(i) {
-                        Some(n) => self.count_of(entries, x) == Some(n),
-                        None => true,
-                    },
-                    _ => indexes.iter().zip(of).all(|(a, b)| count(a) == count(b)),
-                }
+                indexes.len() == of.len()
+                    && (indexes.iter().zip(of).zip(0..)).all(|((to, of), d)| match to.range {
+                        IndexRange::Static(r) => {
+                            let own = || self.index_range(entries, x, d);
+                            let count = match is_one {
+                                true => self.count_of(entries, x),
+                                false => own().map(|r| length(&r)),
+                            };
+                            count == Some(length(&r)) && is_index(&r, to.ty)
+                        }
+                        IndexRange::Open => to.ty == of.ty && self.is_firm(entries, x),
+                        IndexRange::Dynamic(_) | IndexRange::Unknown(_) => false,
+                    })
             }
             TypeKind::Record { .. } => is_same(),
             _ => false,
         }
     }
 
-    /// Whether the array subtypes `a` and `b` of two types have the same length
-    /// and the same subtype of their elements.
+    /// Whether the array subtypes `a` and `b` of two types have the same subtype
+    /// of their elements.
     fn is_like(&self, a: TypeId, b: TypeId) -> bool {
         let (TypeKind::Array { element: x, .. }, TypeKind::Array { element: y, .. }) =
             (&self.types.get(a).kind, &self.types.get(b).kind)
         else {
             return false;
         };
-        let count = |t: TypeId| self.types.range(t.into()).map(|r| length(&r));
         let (x, y) = (self.types.get(*x), self.types.get(*y));
         // A conversion from STD_ULOGIC to STD_LOGIC keeps the values.
-        (x == y || x.base == y.base && x.kind == y.kind)
-            && (count(b).is_none() || count(a) == count(b))
+        x == y || x.base == y.base && x.kind == y.kind
     }
 
     /// Whether each value that `x` can have is one of the range `r`.
@@ -855,18 +971,21 @@ impl<'a> Lower<'a> {
         (self.values_of(o, x, 0)).is_some_and(|(a, b)| a >= low && b <= high)
     }
 
-    /// The least and the greatest value of the subtype of a discrete expression.
-    fn type_span(&self, x: ExprId) -> Option<Span> {
-        match &self.types.get(self.out.exprs[x.index()].ty).kind {
-            TypeKind::Integer {
-                range: Bounds::Static(r),
-            }
-            | TypeKind::Enumeration {
-                range: Bounds::Static(r),
-                ..
-            } => Some(ends(r)),
+    /// The range of the discrete subtype `ty`, if it is static.
+    fn discrete(&self, ty: TypeId) -> Option<Range> {
+        match &self.types.get(ty).kind {
+            TypeKind::Integer { range } | TypeKind::Enumeration { range, .. } => match range {
+                Bounds::Static(r) => Some(*r),
+                Bounds::Dynamic(_) => None,
+            },
             _ => None,
         }
+    }
+
+    /// The least and the greatest value of the subtype of a discrete expression.
+    fn type_span(&self, x: ExprId) -> Option<Span> {
+        self.discrete(self.out.exprs[x.index()].ty)
+            .map(|r| ends(&r))
     }
 
     /// The least and the greatest value that the discrete expression `x` can
@@ -1014,6 +1133,21 @@ impl<'a> Lower<'a> {
         let first = run.early.reads.entry(i).or_insert(span);
         if at(span) < at(*first) {
             *first = span;
+        }
+    }
+}
+
+/// Whether a slice is null or has its bounds in the index range `of` of its prefix
+/// (LRM 8.5), where `is_in` tells it of a value.
+fn is_slice(r: &Bounds, of: &Range, is_in: &dyn Fn(ExprId, &Range) -> bool) -> bool {
+    match r {
+        Bounds::Static(r) => {
+            length(r) == 0 || position(of, r.left).is_some() && position(of, r.right).is_some()
+        }
+        Bounds::Dynamic(r) => {
+            let mut bounds = Vec::new();
+            range_operands(r, &mut bounds);
+            bounds.iter().all(|x| is_in(*x, of))
         }
     }
 }
