@@ -240,6 +240,14 @@ fn a_settled_value_is_that_of_repeated_statements() {
         ("variable r : integer range 0 to 2;",
             "w <= d; w(1 downto 0) <= e(r + 1 downto r); r := i mod 3;", 2,
             &["w(1 downto 0): e((expr 6 + 1) downto expr 6) as type 13"], &["w(3 downto 2): d(3 downto 2)"]),
+        // A call behind each operator that can leave it out.
+        ("variable r : boolean;\nfunction f(p : integer range 0 to 3) return boolean is begin return p = 1; \
+            end function;", "s <= r nand f(i); r := t;", 2, &["s: (t nand (i = 1))"], &[]),
+        ("variable r : boolean;\nfunction f(p : integer range 0 to 3) return boolean is begin return p = 1; \
+            end function;", "s <= r nor f(i); r := t;", 2, &["s: (t nor (i = 1))"], &[]),
+        ("variable r : boolean;\nfunction f(p : natural) return boolean is begin return p = 1; \
+            end function;", "s <= t nand f(i - 1); k <= 1 when r else 0; r := t;", 2,
+            &["k: select t: 1, else 0"], &["s: (t nand ((i - 1) = 1))"]),
         // Each transport delay leaves the transaction of the last run alone.
         ("variable r : std_logic;", "y <= transport r xor b after 2 ns; r := a;", 2, &["y: xor(a, b)"], &[]),
         ("variable r : std_logic;", "y <= reject 0 ns inertial r xor b after 2 ns; r := a;", 2, &["y: xor(a, b)"], &[]),
@@ -289,6 +297,8 @@ fn what_does_not_settle_is_refused() {
     const OWN: &str = "which the process drives itself";
     const DELAY: &str = "has a pulse rejection limit";
     const BIT: &str = "variable r : std_logic;";
+    const CALL: &str = "variable r : boolean;\n\
+        function f(p : natural) return boolean is begin return p mod 2 = 1; end function;";
     let cases: &[(&str, &str, &str, &str)] = &[
         ("all", "variable r : std_logic;", "y <= r; r := r xor a;", AGAIN),
         ("all", "variable r, q : std_logic;", "y <= r; r := q; q := r and a;", AGAIN),
@@ -406,6 +416,22 @@ fn what_does_not_settle_is_refused() {
             "w <= d; w(r downto j) <= e(1 downto 0); r := i;", ERROR),
         ("all", BIT, "w <= d; if r = '1' then w(i downto j) <= e(1 downto 0); end if; r := b;", ERROR),
         ("all", BIT, "w <= d; if r = '1' then w(1 downto 0) <= e(i downto j); end if; r := b;", ERROR),
+        // The source evaluates the right operand for some values of the left one
+        // alone, which holds for these four (LRM 9.2.2).
+        ("all", CALL, "s <= r and f(i - 1); r := t;", ERROR),
+        ("all", CALL, "s <= r or f(i - 1); r := t;", ERROR),
+        ("all", CALL, "s <= r nand f(i - 1); r := t;", ERROR),
+        ("all", CALL, "s <= r nor f(i - 1); r := t;", ERROR),
+        ("all", CALL, "if r nand f(i - 1) then k <= 1; else k <= 0; end if; r := t;", ERROR),
+        ("all", CALL, "s <= t and not (r nor f(i - 1)); r := t;", ERROR),
+        ("all", CALL, "s <= (r nand f(i - 1)) or t; r := t;", ERROR),
+        ("all", CALL, "s <= not (t nor (r nand f(i - 1))); r := t;", ERROR),
+        ("all", CALL, "m <= boolean'pos(r nand f(i - 1)); r := t;", ERROR),
+        ("all", CALL, "s <= f(boolean'pos(r nor f(i - 1))); r := t;", ERROR),
+        ("all", "variable r : bit;\nfunction f(p : natural) return bit is begin return bit'val(p mod 2); \
+            end function;", "s <= (r nand f(i - 1)) = '1'; r := to_bit(a);", ERROR),
+        ("all", "variable r : boolean;\nfunction f(p : natural) return boolean is begin return p = 1; end function;\n\
+            procedure g(p : in boolean) is begin s <= p; end procedure;", "g(r nand f(i - 1)); r := t;", ERROR),
         // The value of the first run for the same signals would remove one that is
         // still to come (LRM 10.5.2.2).
         ("all", BIT, "y <= r xor b after 2 ns; r := a;", DELAY),

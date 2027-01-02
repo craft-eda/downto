@@ -1398,11 +1398,11 @@ impl<'a> Lower<'a> {
                         continue;
                     }
                     todo.push(Eval::Build(e));
-                    if let (true, [a, b]) = (self.is_short(e), below.as_slice()) {
+                    if let Some(s) = self.short(e) {
                         todo.extend([
-                            Eval::Enter(*b, true),
-                            Eval::Right(*a),
-                            Eval::Enter(*a, true),
+                            Eval::Enter(s.right, true),
+                            Eval::Right(s.left),
+                            Eval::Enter(s.left, true),
                         ]);
                         continue;
                     }
@@ -1463,25 +1463,31 @@ impl<'a> Lower<'a> {
             run.put(e, value.flatten());
             return true;
         }
-        let Some((a, ..)) = self.short(e) else {
+        let Some(s) = self.short(e) else {
             return false;
         };
-        todo.extend([Eval::Short(e), Eval::Enter(a, true)]);
+        todo.extend([Eval::Short(e), Eval::Enter(s.left, true)]);
         true
     }
 
-    /// Go on with the `and` or `or` `e`, whose left operand has its value.
+    /// Go on with the operation `e`, whose left operand has its value and can
+    /// decide about the result.
     #[inline(never)]
-    fn after_left(&self, run: &mut Run<'a>, e: ExprId, todo: &mut Vec<Eval>) {
-        let Some((a, b, decides)) = self.short(e) else {
+    fn after_left(&mut self, run: &mut Run<'a>, e: ExprId, todo: &mut Vec<Eval>) {
+        let Some(s) = self.short(e) else {
             return;
         };
-        let left = run.value(a);
-        if left.and_then(|x| self.decided(run, x)) == Some(decides) {
+        let left = run.value(s.left);
+        if left.and_then(|x| self.decided(run, x)) != Some(s.decides) {
+            todo.extend([Eval::Build(e), Eval::Enter(s.right, true)]);
+            self.enter_right(run, s.left, todo);
+        } else if s.decides == s.result {
             run.put(e, left);
         } else {
-            todo.extend([Eval::Build(e), Eval::Enter(b, true)]);
-            self.enter_right(run, a, todo);
+            let kind = design::ExprKind::Value(Value::Integer(i64::from(s.result)));
+            let span = self.unit.exprs[e.index()].span;
+            let x = self.entry(&mut run.entries, s.ty, ExprKind::Design(kind), span);
+            run.put(e, Some(x));
         }
     }
 

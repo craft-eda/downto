@@ -48,6 +48,17 @@ pub(super) enum Step {
     },
 }
 
+/// An operation that evaluates its right operand only where the left one does not
+/// decide.
+pub(super) struct Short {
+    pub left: ExprId,
+    pub right: ExprId,
+    /// The value of the left operand that decides, and the result then.
+    pub decides: bool,
+    pub result: bool,
+    pub ty: design::TypeId,
+}
+
 /// Steps in [`Calls::list`], from the first to the one behind the last.
 #[derive(Clone, Copy)]
 pub(super) struct Steps(u32, u32);
@@ -523,38 +534,34 @@ impl<'a> Lower<'a> {
         steps
     }
 
-    /// The operands of `and` and `or` for BOOLEAN or BIT, and the value of the
-    /// left one that decides (LRM 9.2.2).
-    pub(super) fn short(&self, e: ExprId) -> Option<(ExprId, ExprId, bool)> {
+    /// Whether the left operand of `e` can decide that the right one is not
+    /// evaluated. That holds for `and`, `or`, `nand` and `nor` of BOOLEAN and BIT
+    /// (LRM 9.2.2).
+    pub(super) fn short(&self, e: ExprId) -> Option<Short> {
         let x = &self.unit.exprs[e.index()];
         let ExprKind::Call(c) = &x.kind else {
             return None;
         };
-        let (
-            Callee::Operation(Operation::Binary(op @ (BinaryOp::And | BinaryOp::Or))),
-            [Some(a), Some(b)],
-        ) = (&c.callee, c.arguments.as_slice())
+        let (Callee::Operation(Operation::Binary(op)), [Some(left), Some(right)]) =
+            (&c.callee, c.arguments.as_slice())
         else {
             return None;
         };
-        let kind = &self.types.get(*x.ty.known()?).kind;
-        matches!(kind, TypeKind::Enumeration { .. }).then_some((*a, *b, *op == BinaryOp::Or))
-    }
-
-    /// Whether the left operand of `e` can decide that the right one is not
-    /// evaluated (LRM 9.2.2).
-    pub(super) fn is_short(&self, e: ExprId) -> bool {
-        use BinaryOp as B;
-        let x = &self.unit.exprs[e.index()];
-        let ExprKind::Call(Call {
-            callee: Callee::Operation(Operation::Binary(B::And | B::Or | B::Nand | B::Nor)),
-            ..
-        }) = &x.kind
-        else {
-            return false;
+        let (decides, result) = match op {
+            BinaryOp::And => (false, false),
+            BinaryOp::Or => (true, true),
+            BinaryOp::Nand => (false, true),
+            BinaryOp::Nor => (true, false),
+            _ => return None,
         };
-        let kind = x.ty.known().map(|t| &self.types.get(*t).kind);
-        matches!(kind, Some(TypeKind::Enumeration { .. }))
+        let ty = *x.ty.known()?;
+        matches!(self.types.get(ty).kind, TypeKind::Enumeration { .. }).then_some(Short {
+            left: *left,
+            right: *right,
+            decides,
+            result,
+            ty,
+        })
     }
 
     /// Add the calls in `e` to `out`, each after those it needs.
@@ -562,7 +569,7 @@ impl<'a> Lower<'a> {
         enum Task {
             Enter(ExprId),
             Call(ExprId),
-            /// Between the operands of an `and` or `or`.
+            /// Between the operands of a [`Short`].
             Skip(ExprId, bool),
             Land(usize),
         }
@@ -597,15 +604,15 @@ impl<'a> Lower<'a> {
             if !self.calls.has(e) {
                 continue;
             }
-            if let Some((a, b, decides)) = self.short(e)
-                && self.calls.has(b)
-                && !self.has_edge(a)
+            if let Some(s) = self.short(e)
+                && self.calls.has(s.right)
+                && !self.has_edge(s.left)
             {
                 todo.extend([
                     Task::Land(usize::MAX),
-                    Task::Enter(b),
-                    Task::Skip(a, decides),
-                    Task::Enter(a),
+                    Task::Enter(s.right),
+                    Task::Skip(s.left, s.decides),
+                    Task::Enter(s.left),
                 ]);
                 continue;
             }
