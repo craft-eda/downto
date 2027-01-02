@@ -19,6 +19,7 @@
 //! What a process reads and does is looked at as it is executed. Its
 //! expressions stand behind those of the unit until the end. Then only those
 //! stay that an item uses, and none if the process is refused.
+use super::aggregates::Context;
 use super::calls::{Active, Do};
 use super::cases::{Cases, Test};
 use super::edges::{Edges, Truth};
@@ -225,6 +226,8 @@ pub(super) struct Run<'a> {
     origins: Vec<Origin>,
     /// The values of the expressions of the statement.
     pub values: Values,
+    /// What gives the aggregate of the statement its index range.
+    pub context: Option<Context>,
     /// The expressions that are evaluated, and the operands of one of them.
     todo: Vec<Eval>,
     below: Vec<ExprId>,
@@ -423,6 +426,7 @@ impl<'a> Lower<'a> {
             entries: spare.entries,
             origins: Vec::new(),
             values: spare.values,
+            context: None,
             todo: spare.todo,
             below: spare.below,
             steps: 0,
@@ -1526,6 +1530,10 @@ impl<'a> Lower<'a> {
             Known::Known(ty) if known => {
                 let mut kind = super::renamed(&x.kind, &|x| run.value(x).unwrap_or(x));
                 let ty = self.fixed_ranges(&run.entries, &mut kind, ty);
+                let ty = match &run.context {
+                    Some(c) if c.of == e => self.in_context(&run.entries, c, &kind, ty, faults),
+                    _ => ty,
+                };
                 self.with_ranges(&mut run.entries, ty, &mut kind, x.span, faults);
                 // A body can ask for the index range of an actual in a condition.
                 let fixed = match CALLS && !run.has_loop && self.is_boolean(ty) {
@@ -1853,6 +1861,7 @@ impl<'a> Lower<'a> {
         span: SpanId,
         faults: &mut Faults<'_>,
     ) -> bool {
+        self.expect_of_target(run, target, value, faults);
         let data = value.and_then(|v| self.evaluate(run, v, faults));
         self.evaluate_indexes(run, target, faults);
         if let Some(value) = value {

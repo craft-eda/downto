@@ -2519,6 +2519,15 @@ fn range(b: &eval::value::Bounds) -> Range {
     }
 }
 
+/// The bounds of the range `r`.
+fn bounds(r: &Range) -> eval::value::Bounds {
+    let dir = match r.direction {
+        Direction::To => Dir::To,
+        Direction::Downto => Dir::Downto,
+    };
+    eval::value::Bounds::new(r.left, dir, r.right)
+}
+
 /// Whether the constraint of each access subtype in `s` is evaluated.
 fn is_evaluated(s: &Sub) -> bool {
     !s.any(|s| matches!(s, Sub::Other(o) if matches!(o.designated, Some(Err(_)))))

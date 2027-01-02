@@ -7,6 +7,7 @@
 //! [`Lower::plan`] executes its statement and finds the reasons against items
 //! for it. Only where there is none are its expressions copied and its items
 //! made, so nothing is left of a process that is refused.
+mod aggregates;
 mod calls;
 mod cases;
 mod edges;

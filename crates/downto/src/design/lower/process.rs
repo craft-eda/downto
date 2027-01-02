@@ -12,7 +12,8 @@ use crate::resolve::{Def, Pos, ScopeId};
 /// What an assignment assigns to.
 pub(super) struct Assigned {
     pub target: ExprId,
-    /// The subtype of the object that is the target, where it is known.
+    /// The subtype of the object that is the target, where it is known. That of
+    /// a slice with a bound that is not static leaves the index range open.
     pub sub: Option<Sub>,
     pub how: How,
     pub span: SpanId,
@@ -503,9 +504,10 @@ impl Build<'_> {
             Some(g) => Some(self.guard_name(g.as_ref(), span)?),
             None => None,
         };
+        let into = self.target(*target, span)?;
         let to = Assigned {
-            target: self.target(*target, span)?,
-            sub: self.target_sub(*target)?,
+            target: into,
+            sub: self.target_sub(*target, into)?,
             how: How::Signal(match delay {
                 Some(hir::Delay::Transport) => Delay::Transport,
                 None | Some(hir::Delay::Inertial { reject: None }) => {
@@ -739,9 +741,10 @@ impl Build<'_> {
     }
 
     /// The subtype of the object the target `x` names, also of an element
-    /// whose index is not static; none for an aggregate and for a slice with
-    /// a bound that is not static.
-    pub(super) fn target_sub(&mut self, x: Hir) -> R<Option<Sub>> {
+    /// whose index is not static, and of a slice; none for an aggregate. The
+    /// index range of a slice is that of `target`, which `x` stands for, and is
+    /// left open where that has a bound that is not static.
+    pub(super) fn target_sub(&mut self, x: Hir, target: ExprId) -> R<Option<Sub>> {
         let arena = self.statement_arena();
         let mut sub = self.object_sub(arena, x)?;
         if sub.is_err() {
@@ -756,13 +759,32 @@ impl Build<'_> {
                     (Some(Via::Element(n)), Ok(Some(Sub::Record(r)))) => {
                         Ok(r.field(&n).map(|i| r.fields[i].1.clone()))
                     }
-                    // A slice whose bounds have no value.
+                    // Its elements have a subtype, also where its bounds have no
+                    // value.
+                    (Some(Via::Slice), Ok(Some(Sub::Array(a)))) => {
+                        let mut a = ArraySub::clone(a);
+                        a.name = None;
+                        a.bounds = None;
+                        Ok(Some(Sub::Array(Arc::new(a))))
+                    }
                     _ => Ok(None),
                 };
             }
         }
         self.replay()?.ev(arena).take_issues();
-        Ok(sub.ok().flatten())
+        let sub = sub.ok().flatten();
+        // A slice with static bounds has them also where it is one of a slice
+        // whose bounds are not.
+        Ok(
+            match (sub, self.array_type(&self.exprs[target.index()].ty)) {
+                (Some(Sub::Array(a)), Some(IndexRange::Static(r)))
+                    if a.bounds.is_none() && a.index.len() == 1 =>
+                {
+                    Some(Sub::constrained(&a, vec![bounds(&r)]))
+                }
+                (sub, _) => sub,
+            },
+        )
     }
 
     /// The elements of a waveform. `unaffected` has none, for it leaves the
@@ -819,7 +841,7 @@ impl Build<'_> {
             // gives when it runs.
             HirExpr::Aggregate(_) if open => {
                 let at = self.at_expr(arena, x, span);
-                self.tree(arena, x, None, what, at)?
+                self.tree(arena, x, sub, what, at)?
             }
             _ => self.actual(x, None, sub, what)?,
         };

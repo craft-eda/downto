@@ -27,7 +27,7 @@
 -- CHECK-NEXT: data: "00000000" (0 to 7) with (n to expr 54) => (0 => a, 1 => b) as type 14
 -- CHECK-NEXT: process unrolled in block 0 at t.vhd:{{[0-9.]+}}: items 7
 -- CHECK-NEXT: item 7: assign z : type 4, start run, from t.vhd:{{[0-9.]+}}, t.vhd:{{[0-9.]+}}
--- CHECK-NEXT: data: "00000000" (7 downto 0) with ((expr 75 + 1) downto expr 75) => (1 downto 0 => expr 71) with ((expr 79 + 1) downto expr 79) => (2 downto 1 => expr 71) as type 11
+-- CHECK-NEXT: data: "00000000" (7 downto 0) with ((expr 71 + 1) downto expr 71) => (1 downto 0 => expr 75) with ((expr 78 + 1) downto expr 78) => (2 downto 1 => expr 75) as type 11
 -- CHECK-NEXT: sources of x0: item 4; unresolved
 -- CHECK-NEXT: sources of x1: item 5; unresolved
 -- CHECK-NEXT: sources of y: item 6; unresolved
