@@ -31,6 +31,6 @@ Consequences:
 - Consumers meet a slice with `dynamic` bounds in the parts of an `update`. One that knew static bounds alone has to read the number of elements from the subtype of the value, and one of the bounds.
 - The index range of an aggregate in the output of `downto design` changes for such a target.
 - A process with a read of a slice in the wrong direction has no items any more, unless a static condition excludes the read.
-- A condition that an attribute of an index range decides at a call is not in the items any more.
+- A condition that an attribute of an index range decides at a call is not in the items any more. In a process with a loop or a call that holds too where a constant decides, as in `if valid = '1' or not SIM then`: a branch that is never taken is left out of the item, with its place.
 - Limits: concurrent assignments with such a slice or an index that is not static in the target, aliases with index values of their own, aggregates that are targets, and a `'Z'` in the value are refused. So is a slice whose number of elements depends on a signal.
 - Revert path: the change alters no stored data, so reverting the commits restores the refusals, and with them the exchanged elements in loops.
