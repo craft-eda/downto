@@ -927,11 +927,13 @@ impl<'a> Lower<'a> {
                     return false;
                 }
                 let is_one = indexes.len() == 1;
-                // The bounds are values of its index subtype (LRM 9.3.6).
+                // The bounds are values of its index subtype (LRM 9.3.6). Without a
+                // conversion those of a null range need not be (LRM 5.2.1).
                 let is_index = |r: &Range, to: TypeId| {
-                    (self.discrete(to)).is_some_and(|of| {
-                        position(&of, r.left).is_some() && position(&of, r.right).is_some()
-                    })
+                    length(r) == 0 && is_same()
+                        || (self.discrete(to)).is_some_and(|of| {
+                            position(&of, r.left).is_some() && position(&of, r.right).is_some()
+                        })
                 };
                 indexes.len() == of.len()
                     && (indexes.iter().zip(of).zip(0..)).all(|((to, of), d)| match to.range {

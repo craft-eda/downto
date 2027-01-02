@@ -273,6 +273,15 @@ fn a_settled_value_is_that_of_repeated_statements() {
         ("variable r : std_logic;", "if r = '1' then y <= b; else y <= b; end if; r := a;", 0, &[], &["y: b"]),
         ("variable r : std_logic;", "y <= r; if r = '1' then z <= n; else z <= n; end if; n <= b; r := a;", 0,
             &["y: a"], &["z: n", "n: b"]),
+        // An aggregate for a slice, with the index range that it has there.
+        ("variable r : integer range 0 to 3;", "w <= d; w(r + 1 downto r) <= (1 => a, 0 => b); r := i / 2;", 2,
+            &["w: d with ((expr 7 + 1) downto expr 7) => (1 => a, 0 => b)"], &[]),
+        ("variable r : integer range 0 to 3;", "w <= d; w(r + 1 downto r) <= (others => a); r := i / 2;", 2,
+            &["w: d with ((expr 6 + 1) downto expr 6) => (others => a)"], &[]),
+        ("variable r : std_logic;", "for z in 0 to 1 loop w(2 * z + 1 downto 2 * z) <= (1 => r, 0 => b); end loop; \
+            r := a;", 2, &["w(3 downto 2): expr 2 as type 15", "w(1 downto 0): expr 2"], &[]),
+        ("variable r : std_logic;", "w <= d; for z in 0 to 1 loop w(z - 1 downto 0) <= (others => r); end loop; \
+            r := a;", 2, &["w(0 downto 0): (others => a)"], &["w(3 downto 1): d(3 downto 1)"]),
         // Another driver that reads a signal of the process.
         ("variable r : std_logic;", "y <= r; n <= b; z <= n; r := a;", 2, &["y: a"], &["z: n", "n: b"]),
     ];
@@ -469,6 +478,22 @@ fn what_does_not_settle_is_refused() {
         ("all", UP, "w <= (d(r downto 0), others => '0'); r := i;", ERROR),
         ("all", UP, "w <= ('1', d(r downto 0)); r := i;", ERROR),
         ("all", UP, "w <= (3 downto 2 => d(r downto 0), others => '0'); r := i;", ERROR),
+        // An aggregate for a slice that moves, or in a loop.
+        ("all", UP, "w <= d; w(r + 1 downto r) <= (others => a); r := i;", ERROR),
+        ("all", UP, "w <= d; w(r + 1 downto r) <= (1 => a, 0 => b); r := i;", ERROR),
+        ("all", UP, "w <= d; w(r + 1 downto r)(1 downto 0) <= (1 => a, 0 => b); r := i / 2;", ERROR),
+        ("all", BIT, "w <= d; for z in 0 to 1 loop if r = '1' then \
+            w(2 * z + 1 downto 2 * z) <= (others => d(i - 1)); end if; end loop; r := b;", ERROR),
+        ("all", BIT, "w <= d; for z in 0 to 0 loop if r = '1' then \
+            w(z + 2 downto z) <= (d(i downto 0), others => b); end if; end loop; r := b;", ERROR),
+        ("all", BIT, "w <= d; for z in 0 to 0 loop if r = '1' then \
+            w(z + 2 downto z) <= (b, d(i downto 0)); end if; end loop; r := b;", ERROR),
+        // The one for a null slice has no element for the choice, which is no error
+        // (LRM 9.3.3.3), but it has no range that holds the choice either.
+        ("all", BIT, "w <= d; for z in 0 to 1 loop w(z - 1 downto 0) <= (0 => r, others => b); end loop; \
+            r := a;", ERROR),
+        ("all", BIT, "w <= d; for z in 0 to 1 loop if r = '1' then w(z - 1 downto 0) <= (others => d(i - 1)); \
+            end if; end loop; r := b;", ERROR),
         // Operands of other operations.
         ("all", UP, "s <= (d(r downto 0) and e(1 downto 0)) = \"00\"; r := i;", ERROR),
         ("all", UP, "w <= d(3 downto r + 1) & e(r downto 0); r := i;", ERROR),
@@ -556,6 +581,34 @@ fn what_does_not_settle_is_refused() {
     let report = words(&design("b", "variable r : std_logic;", "y <= r and b; r := a;"));
     let r = &report.units[0].refusals[0];
     assert_eq!(r.reason.word(), "sensitivity", "{}", r.message);
+}
+
+/// The choice of an aggregate for a slice that moves can be outside it in another
+/// run, and the number of its elements can be another one. Such a process has no
+/// item in any case.
+#[test]
+fn aggregates_for_slices_with_early_bounds_are_refused() {
+    let cases = [
+        "w(r + 1 downto r) <= (1 => a, others => b);",
+        "w(r + 1 downto r) <= (a, others => b);",
+        "w(r + 1 downto r) <= (d(1 downto 0), others => b);",
+        "w(r downto 0) <= (others => a);",
+        "w(r downto 0) <= (a, others => b);",
+        "w(r downto 0) <= (1 => a, 0 => b);",
+        "w(d(r downto 0)'range) <= (1 => a, 0 => b);",
+        "w(d(r + 1 downto r)'range) <= (others => a);",
+        "for z in 0 to 1 loop w(r + z downto r) <= (1 => a, others => b); end loop;",
+    ];
+    for statement in cases {
+        let text = design(
+            "all",
+            "variable r : integer range 0 to 3;",
+            &format!("w <= d; {statement} r := i / 2;"),
+        );
+        let report = words(&text);
+        check_report(&report);
+        assert_eq!(report.units[0].refusals.len(), 1, "{statement}");
+    }
 }
 
 /// The warning is at the first read, in the order of the source, that can have a
