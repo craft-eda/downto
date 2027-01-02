@@ -5,7 +5,7 @@
 -- (WS-2, LRM 14.7.3.1, 14.7.4, 16.2.4).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.callee(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (activity) at t.vhd:{{[0-9.]+}}: the design has something it does not know, which can read the activity of s

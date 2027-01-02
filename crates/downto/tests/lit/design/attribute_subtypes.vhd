@@ -3,7 +3,7 @@
 -- 16.2.2, 16.2.3), in each instance and for each value of a generate
 -- parameter. For an alias it is the subtype of the alias.
 -- RUN: downto design --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-design 5
+-- CHECK: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK-NEXT: unit 0: work.leaf(rtl)
 -- CHECK-NEXT: entity t.vhd:{{[0-9.]+}}

@@ -4,7 +4,7 @@
 -- refused with `limit`. An index with a signal is no reason against a loop (WS-9, WS-12, WS-15, LRM 10.10).
 -- RUN: downto word --top work.top --max-steps 2000 t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: process in block 0 at t.vhd:{{[0-9.]+}}: refused (loop) at t.vhd:{{[0-9.]+}}: the condition of the loop is not static, so the number of its iterations is not known

@@ -11,7 +11,7 @@
 -- called, beside or in one that is (LRM 14.7.2), or an instance of a generic one.
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: file log : type 5 at t.vhd:{{[0-9.]+}}

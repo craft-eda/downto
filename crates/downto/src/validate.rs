@@ -34,14 +34,16 @@ mod calls;
 mod files;
 mod parents;
 pub(crate) use calls::{
-    BodyCalls, Callee, actuals_of, body_calls, callee, in_generic_subprogram, is_generic,
+    BodyCalls, Call, Callee, actuals_of, body_calls, callee, in_generic_subprogram, is_generic,
 };
 pub use calls::{body_calls_query, package_calls_query};
+pub(crate) use files::issue_diagnostic;
 pub use files::{
     FileLinks, cycle_notes, file_diagnostics_query, file_links_query, project_cycles, shared_paths,
     unit_cycle_notes_query, unit_diagnostics_query, unit_links_query,
 };
 pub use parents::{all_calls_query, readers_query};
+pub(crate) use parents::{calls_of_processes, leading};
 
 /// Counts of static evaluation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -106,7 +108,7 @@ pub struct EvalReport {
 }
 
 /// The unit's arena, then every body, nested bodies after their parent.
-fn arenas(db: &dyn Db, unit: UnitSource) -> Vec<Arena> {
+pub(crate) fn arenas(db: &dyn Db, unit: UnitSource) -> Vec<Arena> {
     let mut out = vec![Arena::Unit(unit)];
     fn walk(db: &dyn Db, unit: UnitSource, b: BodyId, out: &mut Vec<Arena>, depth: u32) {
         out.push(Arena::Body(b));
@@ -170,7 +172,14 @@ fn obligations(
 
 /// What a diagnostic says of the place in a called body that it refers to.
 fn related_note(severity: eval::Severity, code: &str) -> &'static str {
-    if code == eval::ops::code::PARENT_READS || code == crate::base::strict::ENTITY_READER {
+    use crate::base::strict::{ENTITY_READER, INDEX_IN_PREFIX};
+    if [
+        eval::ops::code::PARENT_READS,
+        ENTITY_READER,
+        INDEX_IN_PREFIX,
+    ]
+    .contains(&code)
+    {
         "the signal is read here"
     } else if severity == eval::Severity::Warning || crate::base::strict::row(code).is_some() {
         // A deviation of the strict table lets evaluation continue too.
@@ -383,18 +392,23 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
         &mut out.exprs.types.diagnostics,
         &mut out.exprs.types.bundled,
     ] {
-        list.sort_by(|(pa, a), (pb, b)| {
-            (pa, a.span.range.start, a.span.range.end, a.code, &a.message).cmp(&(
-                pb,
-                b.span.range.start,
-                b.span.range.end,
-                b.code,
-                &b.message,
-            ))
-        });
-        list.dedup();
+        sort_by_path(list);
     }
     out
+}
+
+/// Put the diagnostics of several files in the order of a report.
+pub(crate) fn sort_by_path(list: &mut Vec<(Arc<str>, Diagnostic)>) {
+    list.sort_by(|(pa, a), (pb, b)| {
+        (pa, a.span.range.start, a.span.range.end, a.code, &a.message).cmp(&(
+            pb,
+            b.span.range.start,
+            b.span.range.end,
+            b.code,
+            &b.message,
+        ))
+    });
+    list.dedup();
 }
 
 /// The constants the direct evaluator evaluated, compared with the same

@@ -102,19 +102,10 @@ fn calls_of_all(db: &dyn Db, project: Project, arena: Arena) -> &[Call] {
 #[salsa::tracked(returns(ref))]
 pub fn readers_query(db: &dyn Db, project: Project) -> Readers {
     db.note_execution("signal_readers");
-    let mut calls: Vec<Arc<[Call]>> = Vec::new();
-    for &file in project.files(db).iter() {
-        if matches!(file.origin(db), Origin::Bundled(_)) {
-            continue;
-        }
-        for s in file_units(db, file).units() {
-            if resolve::unit_id(db, UnitSource { file, ast: s.ast }).is_some() {
-                calls.push(all_calls_query(db, project, file, s.ast));
-            }
-        }
-    }
+    let calls = calls_of_processes(db, project);
     let calls: Vec<&Call> = calls.iter().flat_map(|c| c.iter()).collect();
-    let leading = leading(db, project, &calls);
+    let reads = |b| body_calls(db, project, b).reads.is_some();
+    let leading = leading(db, project, &calls, reads);
     if leading.is_empty() {
         return Readers::default();
     }
@@ -128,11 +119,33 @@ pub fn readers_query(db: &dyn Db, project: Project) -> Readers {
     .readers(&calls)
 }
 
-/// The bodies that read a signal or call one of these, of those that `calls`
+/// The calls of the processes with `all` of each unit that is not of a library
+/// that comes with the tool.
+pub(crate) fn calls_of_processes(db: &dyn Db, project: Project) -> Vec<Arc<[Call]>> {
+    let mut calls: Vec<Arc<[Call]>> = Vec::new();
+    for &file in project.files(db).iter() {
+        if matches!(file.origin(db), Origin::Bundled(_)) {
+            continue;
+        }
+        for s in file_units(db, file).units() {
+            if resolve::unit_id(db, UnitSource { file, ast: s.ast }).is_some() {
+                calls.push(all_calls_query(db, project, file, s.ast));
+            }
+        }
+    }
+    calls
+}
+
+/// The bodies that are `wanted` or call one of these, of those that `calls`
 /// lead to.
-fn leading(db: &dyn Db, project: Project, calls: &[&Call]) -> FastSet<BodyId> {
+pub(crate) fn leading(
+    db: &dyn Db,
+    project: Project,
+    calls: &[&Call],
+    wanted: impl Fn(BodyId) -> bool,
+) -> FastSet<BodyId> {
     let mut callers: FastMap<BodyId, Vec<BodyId>> = FastMap::default();
-    let mut reading = Vec::new();
+    let mut found = Vec::new();
     let mut seen: FastSet<BodyId> = FastSet::default();
     let mut todo: Vec<BodyId> = calls.iter().map(|c| c.body).collect();
     while let Some(b) = todo.pop() {
@@ -141,8 +154,8 @@ fn leading(db: &dyn Db, project: Project, calls: &[&Call]) -> FastSet<BodyId> {
         }
         let own = body_calls(db, project, b);
         db.note_steps("signal readers", 1 + own.calls.len());
-        if own.reads.is_some() {
-            reading.push(b);
+        if wanted(b) {
+            found.push(b);
         }
         for c in &own.calls {
             callers.entry(c.body).or_default().push(b);
@@ -150,9 +163,9 @@ fn leading(db: &dyn Db, project: Project, calls: &[&Call]) -> FastSet<BodyId> {
         }
     }
     let mut out: FastSet<BodyId> = FastSet::default();
-    while let Some(b) = reading.pop() {
+    while let Some(b) = found.pop() {
         if out.insert(b) {
-            reading.extend(callers.remove(&b).into_iter().flatten());
+            found.extend(callers.remove(&b).into_iter().flatten());
         }
     }
     out

@@ -3,7 +3,7 @@
 -- process has items (WS-2, WS-13, DS-14).
 -- RUN: not downto word --top work.top --max-depth 1 t.vhd 2>&1 | FileCheck %s
 -- CHECK: downto-word 1
--- CHECK-NEXT: downto-design 5
+-- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.mid(rtl)
 -- CHECK: unit 1: work.top(rtl)

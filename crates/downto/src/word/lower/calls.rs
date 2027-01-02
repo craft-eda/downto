@@ -211,8 +211,13 @@ fn inner<'a>(s: &'a StmtKind, todo: &mut Vec<&'a [StmtId]>) {
 fn exprs_of(s: &StmtKind) -> Vec<ExprId> {
     let mut out = Vec::new();
     match s {
-        StmtKind::Wait { on, until, timeout } => {
-            out.extend(on);
+        StmtKind::Wait {
+            on,
+            also,
+            until,
+            timeout,
+        } => {
+            out.extend(on.iter().chain(also));
             out.extend(until.iter().chain(timeout));
         }
         StmtKind::Assert {

@@ -442,7 +442,7 @@ structs! {
     BlackBoxGeneric { name, kind, span }
     BlackBoxPort { name, mode, ty, default, span }
     Connection { port, part, conversions, actual }
-    Process { label, region, origin, postponed, sensitivity, locals, body, span }
+    Process { label, region, origin, postponed, sensitivity, also, locals, body, span }
     Stmt { label, kind, span }
     WaveformElement { value, after }
     Branch { condition, body }
@@ -511,7 +511,7 @@ enums! {
     Sensitivity { None; List, Inferred; }
     StmtKind {
         Null; Call, Unknown;
-        Wait { on, until, timeout }, Assert { condition, report, severity },
+        Wait { on, also, until, timeout }, Assert { condition, report, severity },
         Report { message, severity }, SignalAssign { target, delay, waveform },
         Force { target, effective, value }, Release { target, effective },
         VariableAssign { target, value }, If { branches, otherwise },

@@ -140,7 +140,7 @@ macro_rules! table {
 #[test]
 fn a_table_is_null_while_its_part_is_pending() {
     let head = concat!(
-        r#"{"format":"downto-design","version":5,"files":[{"path":"a.vhd","library":"work"}],"#,
+        r#"{"format":"downto-design","version":6,"files":[{"path":"a.vhd","library":"work"}],"#,
         r#""configuration":"cfg","top":0,"units":[{"library":"work","entity":"top","#,
         r#""architecture":"rtl","entity_span":[0,1,2],"architecture_span":[0,1,2],"#,
         r#""declarations":[],"types":[],"unknowns":[],"generics":[],"ports":[],"objects":[],"#,
@@ -615,28 +615,29 @@ fn the_structure_has_a_json_form() {
 
 #[test]
 fn processes_and_subprograms_have_a_json_form() {
-    let process = |origin, sensitivity| Process {
+    let process = |origin, sensitivity, also| Process {
         label: None,
         region: RegionId(0),
         origin,
         postponed: false,
         sensitivity,
+        also,
         locals: vec![ObjectId(0)],
         body: vec![StmtId(0)],
         span: AT,
     };
     table!(
         processes = vec![
-            process(ProcessOrigin::Process, Sensitivity::None),
-            process(ProcessOrigin::Assignment, Sensitivity::Inferred(vec![e(0)])),
-            process(ProcessOrigin::Call, Sensitivity::List(vec![e(0), e(1)])),
-            process(ProcessOrigin::Assertion, Sensitivity::None),
+            process(ProcessOrigin::Process, Sensitivity::None, vec![]),
+            process(ProcessOrigin::Assignment, Sensitivity::Inferred(vec![e(0)]), vec![e(1)]),
+            process(ProcessOrigin::Call, Sensitivity::List(vec![e(0), e(1)]), vec![]),
+            process(ProcessOrigin::Assertion, Sensitivity::None, vec![]),
         ],
         r#"
-        {"label":null,"region":0,"origin":"process","postponed":false,"sensitivity":"none","locals":[0],"body":[0],"span":[0,1,2]}
-        {"label":null,"region":0,"origin":"assignment","postponed":false,"sensitivity":{"inferred":[0]},"locals":[0],"body":[0],"span":[0,1,2]}
-        {"label":null,"region":0,"origin":"call","postponed":false,"sensitivity":{"list":[0,1]},"locals":[0],"body":[0],"span":[0,1,2]}
-        {"label":null,"region":0,"origin":"assertion","postponed":false,"sensitivity":"none","locals":[0],"body":[0],"span":[0,1,2]}
+        {"label":null,"region":0,"origin":"process","postponed":false,"sensitivity":"none","also":[],"locals":[0],"body":[0],"span":[0,1,2]}
+        {"label":null,"region":0,"origin":"assignment","postponed":false,"sensitivity":{"inferred":[0]},"also":[1],"locals":[0],"body":[0],"span":[0,1,2]}
+        {"label":null,"region":0,"origin":"call","postponed":false,"sensitivity":{"list":[0,1]},"also":[],"locals":[0],"body":[0],"span":[0,1,2]}
+        {"label":null,"region":0,"origin":"assertion","postponed":false,"sensitivity":"none","also":[],"locals":[0],"body":[0],"span":[0,1,2]}
         "#
     );
     let subprogram = |within, kind, parameters, body| Subprogram {
@@ -712,6 +713,7 @@ fn statements_have_a_json_form() {
         StmtKind::Null,
         StmtKind::Wait {
             on: vec![e(0)],
+            also: vec![e(1)],
             until: None,
             timeout: Some(e(1)),
         },
@@ -807,7 +809,7 @@ fn statements_have_a_json_form() {
             .collect::<Vec<_>>(),
         r#"
         {"label":"l","kind":"null","span":[0,1,2]}
-        {"label":"l","kind":{"wait":{"on":[0],"until":null,"timeout":1}},"span":[0,1,2]}
+        {"label":"l","kind":{"wait":{"on":[0],"also":[1],"until":null,"timeout":1}},"span":[0,1,2]}
         {"label":"l","kind":{"assert":{"condition":0,"report":null,"severity":1}},"span":[0,1,2]}
         {"label":"l","kind":{"report":{"message":0,"severity":null}},"span":[0,1,2]}
         {"label":"l","kind":{"signal_assign":{"target":0,"delay":"transport","waveform":[{"value":1,"after":null}]}},"span":[0,1,2]}

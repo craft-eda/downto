@@ -883,11 +883,14 @@ impl<'a> Walk<'a> {
             self.facts.push(format!("process {ppath}"));
             let postponed = if p.postponed { "postponed " } else { "" };
             out.push(Work::Line(depth, format!("{label}: {postponed}{}", p.word)));
-            if let Some((all, names)) = &p.sensitivity {
-                let names = names.join(", ");
+            if let Some(s) = &p.sensitivity {
+                let mut names = s.names.join(", ");
+                if !s.also.is_empty() {
+                    names = format!("{names}; also {}", s.also.join(", "));
+                }
                 out.push(Work::Line(
                     depth + 1,
-                    if *all {
+                    if s.all {
                         format!("sensitivity all: {names}")
                     } else {
                         format!("sensitivity {names}")

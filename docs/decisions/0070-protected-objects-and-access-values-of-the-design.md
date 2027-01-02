@@ -73,7 +73,7 @@ Decision: the third. A subtype with static ranges is complete in the table and t
 
 ## Version
 
-The version of the format becomes 6. By the rule of DS-1 a member or variant that is added or changed raises it, and this record adds the table `states` and the place `state`, of subprograms and of states, gives the variant `protected` a member, and changes `allocate`. That access types, `null` and dereferences become known does not raise it, as version 5 has their forms. All new forms arrive with the first slice that needs one (D4d), so consumers adapt once; what the next slice fills is unknown until then.
+The version of the format grows by one, to 7 after that of [0073](0073-index-expressions-in-prefixes-and-sensitivity.md). By the rule of DS-1 a member or variant that is added or changed raises it, and this record adds the table `states` and the place `state`, of subprograms and of states, gives the variant `protected` a member, and changes `allocate`. That access types, `null` and dereferences become known does not raise it, as version 5 has their forms. All new forms arrive with the first slice that needs one (D4d), so consumers adapt once; what the next slice fills is unknown until then.
 
 ## Consequences
 
