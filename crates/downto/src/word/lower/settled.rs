@@ -818,7 +818,7 @@ impl<'a> Lower<'a> {
                 B::And | B::Or | B::Nand | B::Nor | B::Xor | B::Xnor => same_lengths(),
                 B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge => true,
                 B::Sll | B::Srl | B::Sla | B::Sra | B::Rol | B::Ror => true,
-                B::Concat => self.extent(entries, x).length().is_some(),
+                B::Concat => self.is_safe_concat(entries, o, x, list, is_new),
                 B::Add | B::Sub | B::Mul | B::Div | B::Mod | B::Rem => is_in_type(),
                 B::MatchEq | B::MatchNe | B::MatchLt | B::MatchLe | B::MatchGt | B::MatchGe => {
                     false
@@ -899,6 +899,40 @@ impl<'a> Lower<'a> {
             }
             _ => false,
         }
+    }
+
+    /// Whether the concatenation `x` of `list` has elements of its element subtype
+    /// alone, and no bound outside its index subtype (LRM 9.2.5). The elements of
+    /// an operand of its type are some already.
+    fn is_safe_concat(
+        &self,
+        entries: &Entries,
+        o: &Outcome,
+        x: ExprId,
+        list: &[ExprId],
+        is_new: &dyn Fn(ExprId) -> bool,
+    ) -> bool {
+        let ty = self.out.exprs[x.index()].ty;
+        let TypeKind::Array { indexes, element } = &self.types.get(ty).kind else {
+            return false;
+        };
+        let ([index], Some(count)) = (indexes.as_slice(), self.extent(entries, x).length()) else {
+            return false;
+        };
+        // It begins at the left bound of the index subtype.
+        let has_bounds =
+            count == 0 || (self.discrete(index.ty)).is_some_and(|all| count <= length(&all));
+        // No conversion gives an array the index range of the element subtype.
+        let has_range = |y: ExprId| match &self.types.get(*element).kind {
+            TypeKind::Array { indexes, .. } => (indexes.iter().zip(0..)).all(|(i, d)| {
+                matches!(i.range, IndexRange::Static(r)
+                    if self.index_range(entries, y, d) == Some(r))
+            }),
+            _ => true,
+        };
+        let is_element = |y: ExprId| self.fits(entries, o, y, *element) && has_range(y);
+        has_bounds
+            && (list.iter()).all(|y| !is_new(*y) || self.is_part_of(*y, ty) || is_element(*y))
     }
 
     /// Whether the value `x` is one of the subtype `ty`, whose index ranges it

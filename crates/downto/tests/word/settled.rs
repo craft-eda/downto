@@ -243,6 +243,8 @@ fn a_settled_value_is_that_of_repeated_statements() {
         // A slice whose bounds alone move, by its position.
         ("variable r : integer range 0 to 2;", "w <= (d(r + 1 downto r), others => a); r := i mod 3;", 2,
             &["w: (d((expr 5 + 1) downto expr 5), others => a)"], &[]),
+        ("variable r : integer range 0 to 2;", "w <= (3 downto 2 => d(r + 1 downto r), 1 => a, 0 => b); r := i mod 3;", 2,
+            &["w: (3 downto 2 => d((expr 6 + 1) downto expr 6), 1 => a, 0 => b)"], &[]),
         ("variable r : integer range 0 to 2;", "s <= d(r + 1 downto r) = e(1 downto 0); r := i mod 3;", 2,
             &["s: (d((expr 6 + 1) downto expr 6) = e(1 downto 0))"], &[]),
         // Its range does not depend on the variable, and neither does what is an
@@ -273,6 +275,19 @@ fn a_settled_value_is_that_of_repeated_statements() {
         ("variable r : std_logic;", "if r = '1' then y <= b; else y <= b; end if; r := a;", 0, &[], &["y: b"]),
         ("variable r : std_logic;", "y <= r; if r = '1' then z <= n; else z <= n; end if; n <= b; r := a;", 0,
             &["y: a"], &["z: n", "n: b"]),
+        // A concatenation of what is in the element and the index subtype.
+        ("variable r : std_logic;", "w <= d(2 downto 0) & r; r := a;", 2, &["w: (d(2 downto 0) & a) as type 3"], &[]),
+        ("variable r : std_logic;", "w <= r & d(1 downto 0) & r; r := a;", 2, &["w: ((a & d(1 downto 0)) & a) as type 3"], &[]),
+        ("variable r : std_logic;", "v <= u(2 downto 0) & r; r := a;", 2, &["v: (u(2 downto 0) & a) as type 4"], &[]),
+        ("variable r : bit;", "s <= bit_vector'(\"01\") & r = \"011\"; r := '1' when t else '0';", 2, &["s: ((\"01\" (0 to 1) & (select t: '1', else '0')) = \"011\" (0 to 2))"], &[]),
+        ("type ints is array (natural range <>) of integer range 0 to 3; variable r : integer range 0 to 3;",
+            "s <= ints'(i, j) & r = ints'(i, j, 2); r := i;", 2, &["s: ((type 12'((i, j)) & i) = type 13'((i, j, 2)))"], &[]),
+        ("type ints is array (natural range <>) of integer range 0 to 3; variable r : integer range 0 to 3;",
+            "s <= (r - 1) & ints'(i, j) = ints'(2, i, j); r := i / 2 + 1;", 2, &["s: (((((i / 2) + 1) - 1) & type 13'((i, j))) = type 14'((2, i, j)))"], &[]),
+        ("subtype small is integer range 0 to 3; type flags is array (small range <>) of boolean; variable r : boolean;",
+            "y <= a when r and flags'(t, s) & flags'(t, t) = flags'(t, t, t, t) else b; r := t;", 2, &["y: select (t and ((type 13'((t, s)) & type 13'((t, t))) = type 14'((t, t, t, t)))): a, else b"], &[]),
+        ("type words is array (natural range <>) of std_logic_vector(3 downto 0); variable r : std_logic_vector(3 downto 0);",
+            "s <= words'(d, e) & r = words'(d, e, w); r := d;", 2, &["s: ((type 12'((d, e)) & d) = type 13'((d, e, w)))"], &[]),
         // An aggregate for a slice, with the index range that it has there.
         ("variable r : integer range 0 to 3;", "w <= d; w(r + 1 downto r) <= (1 => a, 0 => b); r := i / 2;", 2,
             &["w: d with ((expr 7 + 1) downto expr 7) => (1 => a, 0 => b)"], &[]),
@@ -324,6 +339,14 @@ fn what_does_not_settle_is_refused() {
         function f(p : std_logic_vector) return std_logic is begin return p(2); end function;";
     const CALL: &str = "variable r : boolean;\n\
         function f(p : natural) return boolean is begin return p mod 2 = 1; end function;";
+    const INTS: &str = "type ints is array (natural range <>) of integer range 0 to 3;\n\
+        variable p : ints(0 to 1); variable q : ints(0 to 2); variable r : integer range 0 to 3; variable e : boolean;";
+    const COLORS: &str = "type color is (red, green, blue); subtype warm is color range red to green;\n\
+        type colors is array (natural range <>) of warm; variable p : colors(0 to 1); variable r : color;";
+    const FLAGS: &str = "subtype small is integer range 0 to 3; type flags is array (small range <>) of boolean;\n\
+        variable p, q : flags(0 to 2); variable r : boolean;";
+    const WORDS: &str = "type words is array (natural range <>) of std_logic_vector(3 downto 0);\n\
+        variable p : words(0 to 3); variable r : boolean;";
     let cases: &[(&str, &str, &str, &str)] = &[
         ("all", "variable r : std_logic;", "y <= r; r := r xor a;", AGAIN),
         ("all", "variable r, q : std_logic;", "y <= r; r := q; q := r and a;", AGAIN),
@@ -478,6 +501,32 @@ fn what_does_not_settle_is_refused() {
         ("all", UP, "w <= (d(r downto 0), others => '0'); r := i;", ERROR),
         ("all", UP, "w <= ('1', d(r downto 0)); r := i;", ERROR),
         ("all", UP, "w <= (3 downto 2 => d(r downto 0), others => '0'); r := i;", ERROR),
+        ("all", UP, "w <= (d(r + 1 downto r), a, b); r := i / 2;", ERROR),
+        ("all", UP, "w <= d(r + 1 downto r) & \"00\"; r := i / 2;", ERROR),
+        // Each element of a concatenation is one of the element subtype, and its
+        // bounds are values of the index subtype (LRM 9.2.5).
+        ("all", INTS, "p := (i, j); q := (r - 1) & p; m <= q(0); r := i;", ERROR),
+        ("all", INTS, "p := (i, j); q := p & (r - 1); m <= q(0); r := i;", ERROR),
+        ("all", INTS, "p := (i, j); s <= p & (r - 1) = p & 2; r := i;", ERROR),
+        ("all", INTS, "p := (i, j); s <= (r + 1) & p = 2 & p; r := i;", ERROR),
+        ("all", INTS, "p := (i, j); s <= (r - 1) & j = p; r := i;", ERROR),
+        ("all", INTS, "p := (i, j); s <= j & (r - 1) = p; r := i;", ERROR),
+        ("all", INTS, "p := (i, j); s <= e and p & (i - 1) = p & 2; e := t;", ERROR),
+        ("all", INTS, "p := (i, j); s <= e and (i - 1) & p = 2 & p; e := t;", ERROR),
+        ("all", INTS, "p := (i, j); q := (1, 1, 1); if e then q := p & o; end if; m <= q(2); e := t;", ERROR),
+        ("all", "type many is array (natural range <>) of natural; variable p : many(0 to 1);\n\
+            variable r : integer range 0 to 3;", "p := (i, j); s <= p & (r - 1) = p & 2; r := i;", ERROR),
+        ("all", "type many is array (natural range <>) of natural; variable p : many(0 to 1); variable r : boolean;",
+            "p := (i, j); s <= r and (i - 1) & p = 2 & p; r := t;", ERROR),
+        ("all", COLORS, "s <= p & r = p & red; r := blue when t else red;", ERROR),
+        ("all", COLORS, "s <= r & p = red & p; r := blue when t else red;", ERROR),
+        ("all", FLAGS, "p := (t, t, t); q := (t, false, t); s <= r and p & q = q & p; r := t;", ERROR),
+        ("all", FLAGS, "p := (t, t, t); s <= r and p & p(0 to 1) = p(0 to 1) & p; r := t;", ERROR),
+        ("all", FLAGS, "p := (t, t, t); q := p; s <= r and (p & t) & t = (t & q) & t; r := t;", ERROR),
+        ("all", WORDS, "p := (others => d); s <= r and p(0 to 2) & d(2 downto 0) = p; r := t;", ERROR),
+        ("all", WORDS, "p := (others => d); s <= r and d(2 downto 0) & p(0 to 2) = p; r := t;", ERROR),
+        // An element that is an array has the index range of the element subtype.
+        ("all", WORDS, "p := (others => d); s <= r and p(0 to 2) & x(i / 4 + 3 downto i / 4) = p; r := t;", ERROR),
         // An aggregate for a slice that moves, or in a loop.
         ("all", UP, "w <= d; w(r + 1 downto r) <= (others => a); r := i;", ERROR),
         ("all", UP, "w <= d; w(r + 1 downto r) <= (1 => a, 0 => b); r := i;", ERROR),
