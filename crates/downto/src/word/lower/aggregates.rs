@@ -136,6 +136,10 @@ impl<'a> Lower<'a> {
         let named = low <= high;
         let size = length(slice);
         if others {
+            // The choices of a null array are not checked (LRM 9.3.3.3).
+            if size == 0 {
+                return Ok(Some(*slice));
+            }
             let is_in = |i: i64| position(slice, i).is_some();
             let is_over = count.is_some_and(|n| n > size);
             return match is_over || named && !(is_in(low) && is_in(high)) {

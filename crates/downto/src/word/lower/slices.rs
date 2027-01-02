@@ -210,18 +210,19 @@ impl<'a> Lower<'a> {
 
     /// Look at the value of an assignment to the slice `target` for an aggregate
     /// with a part that has the other direction. Both are expressions of the
-    /// design.
+    /// design. A target in which the bounds of each slice are static is not
+    /// looked at.
     pub(super) fn check_parts(&self, target: ExprId, value: ExprId, faults: &mut Faults<'_>) {
         let exprs = &self.unit.exprs;
-        let (
-            design::ExprKind::Slice {
-                range: Bounds::Dynamic(DynamicRange::Bounds { direction, .. }),
-                ..
-            },
-            design::ExprKind::Aggregate(list),
-        ) = (&exprs[target.index()].kind, &exprs[value.index()].kind)
+        let (design::ExprKind::Slice { prefix, range }, design::ExprKind::Aggregate(list)) =
+            (&exprs[target.index()].kind, &exprs[value.index()].kind)
         else {
             return;
+        };
+        let direction = match range {
+            Bounds::Dynamic(DynamicRange::Bounds { direction, .. }) => direction,
+            Bounds::Static(Range { direction, .. }) if self.has_moving_slice(*prefix) => direction,
+            _ => return,
         };
         let base = |x: ExprId| Some(self.types.get(*exprs[x.index()].ty.known()?).base);
         let is_other = |c: &Choice| match c {
@@ -233,6 +234,23 @@ impl<'a> Lower<'a> {
         if parts.any(|a| a.choices.iter().any(is_other)) {
             let span = exprs[value.index()].span;
             faults.add(Reason::Unknown, span, other_part(*direction));
+        }
+    }
+
+    /// Whether the name `x` of the design has a slice in it with bounds that are
+    /// not static there.
+    fn has_moving_slice(&self, mut x: ExprId) -> bool {
+        loop {
+            x = match &self.unit.exprs[x.index()].kind {
+                design::ExprKind::Slice {
+                    range: Bounds::Dynamic(_),
+                    ..
+                } => return true,
+                design::ExprKind::Slice { prefix, .. }
+                | design::ExprKind::Index { prefix, .. }
+                | design::ExprKind::Field { prefix, .. } => *prefix,
+                _ => return false,
+            };
         }
     }
 

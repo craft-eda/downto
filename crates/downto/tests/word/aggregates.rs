@@ -65,6 +65,9 @@ fn design(ty: &str, body: &str) -> String {
          type recs is array (natural range <>) of rec;\n\
          type open_rec is record f : bit_vector; g : bit; end record;\n\
          type open_recs is array (natural range <>) of open_rec;\n\
+         subtype part is natural range 4 downto 3;\n\
+         constant c : bit_vector(4 downto 3) := \"00\";\n\
+         constant r : bit_vector(3 to 4) := \"00\";\n\
          end package;\n\
          use work.p.all;\n\
          entity top is port (d : in bit_vector(7 downto 0); a, b : in bit; n : in natural range 0 to 7; q : out {ty}); end entity;\n\
@@ -204,6 +207,77 @@ fn aggregates_in_other_assignments_have_the_ranges_of_the_ones_written_out() {
             "for j in 0 to 1 loop\nu(2 * K + j downto 2 * K) := (b, others => a);\nend loop;\n",
         ),
     ];
+    compare(&forms);
+}
+
+/// A slice with static bounds of a slice that moves with the loop keeps them, and
+/// so does what has its index range from it.
+#[test]
+fn a_static_slice_of_a_moving_one_gives_an_aggregate_its_range() {
+    let vector = [
+        "u(K + 4 downto K)(4 downto 3) := (4 => a, 3 => b);\n",
+        "u(K + 4 downto K)(4 downto 3) := (3 => a, 4 => b);\n",
+        "u(K + 4 downto K)(4 downto 3) := (others => a);\n",
+        "u(K + 4 downto K)(4 downto 3) := (4 => a, others => d(K));\n",
+        "u(K + 4 downto K)(4 downto 3) := (a, b);\n",
+        "u(K + 4 downto K)(4 downto 3) := (4 downto 3 => d(K));\n",
+        // The range as a subtype, and as an attribute.
+        "u(K + 4 downto K)(natural range 4 downto 3) := (4 => a, 3 => b);\n",
+        "u(K + 4 downto K)(part) := (4 => a, 3 => b);\n",
+        "u(K + 4 downto K)(c'range) := (4 => a, 3 => b);\n",
+        "u(K + 4 downto K)(r'reverse_range) := (4 => a, 3 => b);\n",
+        // More slices.
+        "u(7 downto K)(K + 4 downto K)(4 downto 3) := (4 => a, 3 => b);\n",
+        "u(7 downto 0)(K + 4 downto K)(4 downto 3)(4 downto 3) := (4 => a, 3 => b);\n",
+        "u(K + 4 downto K)(4 downto 3) := (4 => a, 3 => b) when d(K) = '1' else (others => b);\n",
+    ];
+    let words_of = [
+        "u(K + 1 downto K)(K)(1 downto 0) := (1 => a, 0 => b);\n",
+        "u(n)(K / 2 downto 0)(0 downto 0) := (0 => d(K));\n",
+        "u(K + 4 downto K)(4 downto 3) := (4 => d(1 downto 0), 3 => (1 => a, 0 => b));\n",
+        "u(K + 4 downto K)(4 downto 3) := (others => (1 => a, others => b));\n",
+        "u(K + 4 downto K)(4 downto 3)(3)(1 downto 0) := (1 => a, 0 => b);\n",
+    ];
+    let records = [
+        "u(K + 4 downto K)(4 downto 3) := (4 => (f => (1 => a, 0 => b), g => a), 3 => (d(1 downto 0), b));\n",
+        "u(K + 4 downto K)(4 downto 3)(4).f := (1 => a, 0 => b);\n",
+        "u(K + 4 downto K)(4).f(1 downto 0) := (1 => a, 0 => b);\n",
+    ];
+    let lists: [(&str, &str, &[&str]); 5] = [
+        ("bit_vector(7 downto 0)", "d", &vector),
+        ("words(7 downto 0)", "(others => d(1 downto 0))", &words_of),
+        ("open_words(7 downto 0)(1 downto 0)", "(others => d(1 downto 0))", &words_of),
+        ("recs(7 downto 0)", "(others => (d(1 downto 0), a))", &records),
+        ("open_recs(7 downto 0)(f(1 downto 0))", "(others => (d(1 downto 0), a))", &records),
+    ];
+    for (ty, all, list) in lists {
+        for form in list {
+            compare(&[(ty, &format!("if K = 0 then\nu := {all};\nend if;\n{form}"))]);
+        }
+    }
+}
+
+/// An aggregate for a null slice is a null array, whose choices are not checked
+/// (LRM 9.3.3.3). Its elements are evaluated.
+#[test]
+fn the_choices_of_an_aggregate_for_a_null_slice_are_not_checked() {
+    let forms = [
+        "u(K - 1 downto 0) := (0 => a, others => b);\n",
+        "u(K - 1 downto 0) := (a, others => b);\n",
+        "u(K - 1 downto 0) := (0 downto 0 => a, others => b);\n",
+        "u(K - 1 downto 0) := (d(0 downto 0), others => b);\n",
+        "u(K + 3 downto K)(K + 2 downto 3) := (3 => a, others => b);\n",
+    ];
+    for form in forms {
+        compare(&[(
+            "bit_vector(7 downto 0)",
+            &format!("if K = 0 then\nu := d;\nend if;\n{form}"),
+        )]);
+    }
+}
+
+/// Each form in a loop has the items of the same form written out.
+fn compare(forms: &[(&str, &str)]) {
     for (ty, pass) in forms {
         let in_loop = format!("for k in 0 to 3 loop\n{}end loop;\n", pass.replace('K', "k"));
         let by_hand: String = (0..4).map(|k| pass.replace('K', &k.to_string())).collect();
