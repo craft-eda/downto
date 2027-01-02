@@ -12,7 +12,8 @@ use crate::resolve::{Def, Pos, ScopeId};
 /// What an assignment assigns to.
 pub(super) struct Assigned {
     pub target: ExprId,
-    /// The subtype of the object that is the target, where it is known.
+    /// The subtype of the object that is the target, where it is known. That of
+    /// a slice with a bound that is not static leaves the index range open.
     pub sub: Option<Sub>,
     pub how: How,
     pub span: SpanId,
@@ -739,8 +740,8 @@ impl Build<'_> {
     }
 
     /// The subtype of the object the target `x` names, also of an element
-    /// whose index is not static; none for an aggregate and for a slice with
-    /// a bound that is not static.
+    /// whose index is not static, and of a slice with a bound that is not
+    /// static, without its index range; none for an aggregate.
     pub(super) fn target_sub(&mut self, x: Hir) -> R<Option<Sub>> {
         let arena = self.statement_arena();
         let mut sub = self.object_sub(arena, x)?;
@@ -756,7 +757,14 @@ impl Build<'_> {
                     (Some(Via::Element(n)), Ok(Some(Sub::Record(r)))) => {
                         Ok(r.field(&n).map(|i| r.fields[i].1.clone()))
                     }
-                    // A slice whose bounds have no value.
+                    // Its elements have a subtype, also where its bounds have no
+                    // value.
+                    (Some(Via::Slice), Ok(Some(Sub::Array(a)))) => {
+                        let mut a = ArraySub::clone(a);
+                        a.name = None;
+                        a.bounds = None;
+                        Ok(Some(Sub::Array(Arc::new(a))))
+                    }
                     _ => Ok(None),
                 };
             }
@@ -819,7 +827,7 @@ impl Build<'_> {
             // gives when it runs.
             HirExpr::Aggregate(_) if open => {
                 let at = self.at_expr(arena, x, span);
-                self.tree(arena, x, None, what, at)?
+                self.tree(arena, x, sub, what, at)?
             }
             _ => self.actual(x, None, sub, what)?,
         };
