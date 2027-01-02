@@ -72,6 +72,12 @@ impl<'a> Lower<'a> {
         *self.boolean.get_or_init(|| boolean(self.unit))
     }
 
+    /// Whether `ty` is BOOLEAN or a subtype of it.
+    pub(super) fn is_boolean(&self, ty: TypeId) -> bool {
+        let base = |t: TypeId| self.types.get(t).base;
+        self.boolean().is_some_and(|b| base(b) == base(ty))
+    }
+
     /// What the outcome leaves in the atom `i`.
     pub(super) fn left(&mut self, run: &mut Run<'a>, o: &Outcome, i: usize) -> ExprId {
         match o.slots[i].held {

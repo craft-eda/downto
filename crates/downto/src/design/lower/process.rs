@@ -791,7 +791,10 @@ impl Build<'_> {
     /// The value `x` assigned, converted to the subtype of the target.
     pub(super) fn assigned(&mut self, to: &Assigned, x: Hir) -> R<ExprId> {
         let ty = self.exprs[to.target.index()].ty;
-        self.converted_to(ty, to.sub.as_ref(), x, "the value assigned", to.span)
+        let before = self.mark();
+        let e = self.converted_to(ty, to.sub.as_ref(), x, "the value assigned", to.span)?;
+        self.directed(&before, to.target, e);
+        Ok(e)
     }
 
     /// The value of `x` converted to the subtype `ty`, which is `sub` where
@@ -805,7 +808,11 @@ impl Build<'_> {
         span: SpanId,
     ) -> R<ExprId> {
         let arena = self.statement_arena();
-        let written = self.replay()?.ev(arena).expr_of(x);
+        let ev = self.replay()?.ev(arena);
+        let mut written = ev.expr_of(x);
+        while let HirExpr::Paren(y) = written {
+            written = ev.expr_of(y);
+        }
         let open = self.is_open(ty);
         let e = match written {
             // The index range is that of the target, which only the design

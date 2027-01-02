@@ -18,6 +18,7 @@ mod process;
 mod ranges;
 mod register;
 mod signals;
+mod slices;
 mod stored;
 mod switched;
 

@@ -12,7 +12,7 @@
 use downto::SourceId;
 use downto::api::{Severity, ElabRequest, Session, WordLimits, WordReport};
 use downto::design::{
-    self, BaseType, BinaryOp, Bounds, Callee, Choice, DesignUnit, Direction, Elements, ExprId,
+    self, BaseType, BinaryOp, Bounds, Callee, Choice, DesignUnit, Direction, DynamicRange, Elements, ExprId,
     IndexRange, Init, Known, ObjectId, ObjectKind, Operation, Range, Segment, Selector, TypeId,
     TypeKind, UnaryOp, Value,
 };
@@ -35,6 +35,8 @@ mod guards;
 mod impedance;
 #[path = "word/instances.rs"]
 pub mod instances;
+#[path = "word/slices.rs"]
+mod slices;
 #[path = "word/signals.rs"]
 pub mod signals;
 
@@ -618,7 +620,8 @@ impl Eval<'_> {
             (Step::Field(f), TypeKind::Record { fields }) => {
                 (*f as usize, fields[*f as usize].ty)
             }
-            (Step::Slice(Bounds::Static(r)), _) => {
+            (Step::Slice(bounds), _) => {
+                let r = &self.bounds(bounds)?;
                 let at: Option<Vec<usize>> = values(r).into_iter().map(place).collect();
                 let at = at?;
                 let of = V::List(at.iter().map(|i| list[*i].clone()).collect());
@@ -632,6 +635,19 @@ impl Eval<'_> {
         };
         list[at] = self.updated(t, None, list[at].clone(), rest, v)?;
         Some(V::List(list))
+    }
+
+    /// The range of a slice.
+    fn bounds(&self, of: &Bounds) -> Option<Range> {
+        Some(match *of {
+            Bounds::Static(r) => r,
+            Bounds::Dynamic(DynamicRange::Bounds { left, direction, right }) => Range {
+                left: self.expr(left)?.int(),
+                direction,
+                right: self.expr(right)?.int(),
+            },
+            Bounds::Dynamic(DynamicRange::Attribute { .. }) => panic!("{of:?}"),
+        })
     }
 
     fn form(&self, e: ExprId, k: &design::ExprKind) -> Option<V> {
@@ -652,10 +668,8 @@ impl Eval<'_> {
                 let at = values(&self.range(*prefix, v.list().len()));
                 v.list()[at.iter().position(|a| *a == i)?].clone()
             }
-            K::Slice {
-                prefix,
-                range: Bounds::Static(r),
-            } => {
+            K::Slice { prefix, range } => {
+                let r = &self.bounds(range)?;
                 let v = self.expr(*prefix)?;
                 let at = values(&self.range(*prefix, v.list().len()));
                 let of = |i: i64| Some(v.list()[at.iter().position(|a| *a == i)?].clone());
@@ -2870,6 +2884,11 @@ fn words_have_a_json_form() {
                 part: vec![
                     Step::Index(vec![e(1)]),
                     Step::Slice(Bounds::Static(range)),
+                    Step::Slice(Bounds::Dynamic(DynamicRange::Bounds {
+                        left: e(0),
+                        direction: Direction::Downto,
+                        right: e(1),
+                    })),
                     Step::Field(1),
                 ],
                 value: e(2),
@@ -3061,7 +3080,9 @@ fn words_have_a_json_form() {
                 ),
                 (
                     "{\"update\":{\"base\":0,\"part\":[{\"index\":[1]},\
-                     {\"slice\":{\"static\":[3,\"downto\",0]}},{\"field\":1}],\"value\":2}}",
+                     {\"slice\":{\"static\":[3,\"downto\",0]}},\
+                     {\"slice\":{\"dynamic\":{\"bounds\":{\"left\":0,\"direction\":\"downto\",\"right\":1}}}},\
+                     {\"field\":1}],\"value\":2}}",
                     "null"
                 ),
             ])
