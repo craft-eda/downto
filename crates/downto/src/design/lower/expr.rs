@@ -1106,7 +1106,7 @@ impl<'a> Build<'a> {
     }
 
     /// The range of the first index of an array subtype.
-    fn array_type(&self, t: &Known<TypeId>) -> Option<IndexRange> {
+    pub(super) fn array_type(&self, t: &Known<TypeId>) -> Option<IndexRange> {
         let Known::Known(t) = t else {
             return None;
         };
@@ -2443,15 +2443,21 @@ impl<'a> Build<'a> {
 
     /// Give the aggregate `x` the direction of the slice `target` that it is
     /// assigned to, where that has bounds that are not static (LRM 9.3.3.3).
-    /// The choices tell the bounds. By position only the number of elements
-    /// matters. `before` is from before the aggregate.
+    /// The choices tell the bounds. Where the range of the slice is that of an
+    /// array its direction is not known, and the index range is left open. By
+    /// position only the number of elements matters. `before` is from before the
+    /// aggregate.
     pub(super) fn directed(&mut self, before: &Mark, target: ExprId, x: ExprId) {
         let ExprKind::Slice {
-            range: Bounds::Dynamic(DynamicRange::Bounds { direction, .. }),
+            range: Bounds::Dynamic(slice),
             ..
-        } = self.exprs[target.index()].kind
+        } = &self.exprs[target.index()].kind
         else {
             return;
+        };
+        let direction = match slice {
+            DynamicRange::Bounds { direction, .. } => Some(*direction),
+            DynamicRange::Attribute { .. } => None,
         };
         let ExprKind::Aggregate(list) = &self.exprs[x.index()].kind else {
             return;
@@ -2468,18 +2474,20 @@ impl<'a> Build<'a> {
             Known::Known(t) => base(t) == base(ty),
             Known::Unknown(_) => true,
         };
-        if r.direction == direction
+        if Some(r.direction) == direction
             || list.iter().any(|a| a.choices.is_empty() || is_part(a))
             || length(&r) == 0
         {
             return;
         }
-        let range = Range {
-            left: r.right,
-            direction,
-            right: r.left,
-        };
-        let ty = self.replaced(before, ty, IndexRange::Static(range));
+        let range = direction.map_or(IndexRange::Open, |direction| {
+            IndexRange::Static(Range {
+                left: r.right,
+                direction,
+                right: r.left,
+            })
+        });
+        let ty = self.replaced(before, ty, range);
         self.exprs[x.index()].ty = Known::Known(ty);
     }
 }
