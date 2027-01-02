@@ -3,7 +3,7 @@
 -- guarded, is a register. A level before an or is the asynchronous branch. The items
 -- wait for the signals of the guard and for the data (WS-7, WS-10, LRM 14.7.4).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

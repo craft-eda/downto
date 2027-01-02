@@ -2,7 +2,7 @@
 -- values decide that they go on: literals, constants, parameters of loops, and
 -- variables that have such a value there (WS-9, LRM 10.10).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

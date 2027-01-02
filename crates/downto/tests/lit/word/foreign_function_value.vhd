@@ -1,7 +1,7 @@
 -- An item does not carry the value that the VHDL body of a foreign function would give:
 -- the function is implemented elsewhere (WS-2, LRM 4.3, 14.6).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK-NEXT: unit 0: work.top(rtl)

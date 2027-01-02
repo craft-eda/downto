@@ -1,7 +1,7 @@
 -- As in `refused_foreign_subprogram`, for an impure function that is called while a
 -- process is elaborated, a call the design does not show (WS-2, LRM 4.2.1, 14.6).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

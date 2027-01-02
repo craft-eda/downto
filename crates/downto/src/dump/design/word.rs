@@ -18,7 +18,7 @@ const ELEMENTS: usize = 64;
 /// users is printed once, as `expr N`.
 ///
 /// ```text
-/// downto-word 1
+/// downto-word 2
 /// downto-design 6
 /// top: work.top(rtl)
 /// unit 0: work.top(rtl)
@@ -157,6 +157,15 @@ impl Words<'_> {
                 Outcome::Items(items) => {
                     let list: Vec<String> = items.iter().map(|i| i.0.to_string()).collect();
                     let _ = writeln!(out, "items {}", list.join(", "));
+                    for e in &w.early {
+                        let _ = writeln!(
+                            out,
+                            "    read before assigned: {} at {}, assigned at {}",
+                            shown(u, Driven::Object(e.variable), &[]),
+                            self.place(e.read),
+                            self.place(e.assigned)
+                        );
+                    }
                     for i in items {
                         let number = format!("item {}: ", i.0);
                         self.item(&number, &self.words.items[i.index()], out);
@@ -357,6 +366,9 @@ impl Words<'_> {
                     write!(out, ", reject {reject} fs inertial after {after} fs")
                 }
             };
+        }
+        if i.settled {
+            out.push_str(", settled");
         }
         let places: Vec<String> = i.spans.iter().map(|s| self.place(*s)).collect();
         let _ = writeln!(out, ", from {}", places.join(", "));

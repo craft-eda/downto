@@ -3,7 +3,7 @@
 -- a variable too. A target that others can drive is read like any other signal (WS-6,
 -- WS-8, WS-9, LRM 10.5.2.1, 10.5.4, 10.6.4, 10.9, 11.6).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

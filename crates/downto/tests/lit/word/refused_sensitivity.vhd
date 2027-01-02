@@ -3,7 +3,7 @@
 -- reads. The process of such an assignment keeps an old value where an item
 -- would not, and is refused (WS-5, LRM 10.2, 11.6).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK-NEXT: unit 0: work.top(rtl)

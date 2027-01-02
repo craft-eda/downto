@@ -4,7 +4,7 @@
 -- aggregate has an open index range (type 7) and is converted to the subtype of
 -- each slice (WS-9, LRM 9.3.3.3, 10.5.2.2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK: type 7: std.standard.bit_vector array (type 0 range <>) of type 1
 -- CHECK-NEXT: type 8: std.standard.bit_vector array (type 0 range 1 downto 0) of type 1
 -- CHECK-NEXT: type 9: std.standard.bit_vector array (type 0 range 0 to 2) of type 1

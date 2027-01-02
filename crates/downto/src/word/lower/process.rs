@@ -27,6 +27,7 @@ use super::flow::{self, End, Goal, Jump, Loop, Names, Written};
 use super::parts::{Assigned, Atoms, Part, joined};
 use super::ranges::{Extent, NOT_KNOWN, VARIES, is_measure};
 use super::register::Kept;
+use super::settled::{Check, Early};
 use super::stored::{HOLD, STATE};
 use super::{
     Alone, Assigns, Data, Entries, Fault, Faults, Lost, Lower, OFF, Off, Piece, Waits, When, Why,
@@ -40,8 +41,8 @@ use crate::design::{
 use crate::word::activity::is_edge;
 use crate::word::expr::operands;
 use crate::word::model::{
-    Arm, Delay, Driven, ExprKind, Item, ItemKind, Mechanism, Reason, Start, State, StateId, Step,
-    Target,
+    Arm, Delay, Driven, EarlyRead, ExprKind, Item, ItemKind, Mechanism, Reason, Start, State,
+    StateId, Step, Target,
 };
 use crate::word::names::{
     Difference, End as NameEnd, Exprs, Name, Shape, name, name_in, overlap, shown,
@@ -94,7 +95,7 @@ pub(super) struct Outcome {
 }
 
 /// The assignments that a value is from.
-enum Origin {
+pub(super) enum Origin {
     At(SpanId),
     Of(Vec<u32>),
 }
@@ -117,10 +118,12 @@ pub(super) struct Frame<'a> {
     ends: Vec<Vec<End>>,
     /// The jump, for what is executed where that is not taken.
     pub jump: Option<Jump>,
+    /// Whether a variable from before the run decides that it is executed.
+    late: bool,
 }
 
 impl Frame<'_> {
-    pub fn of_jump(span: SpanId, serial: u32, jump: Jump) -> Self {
+    pub fn of_jump(span: SpanId, serial: u32, jump: Jump, late: bool) -> Self {
         Self {
             span,
             conditions: Vec::new(),
@@ -130,6 +133,7 @@ impl Frame<'_> {
             left: Vec::new(),
             ends: Vec::new(),
             jump: Some(jump),
+            late,
         }
     }
 }
@@ -157,6 +161,11 @@ enum Eval {
     Build(ExprId),
     /// The left operand of `and` or `or` has its value.
     Short(ExprId),
+    /// The left operand, which has its value, can decide that the right one is
+    /// not evaluated. That one is the next step.
+    Right(ExprId),
+    /// The right one has its value.
+    Leave,
     /// The name of a part of a variable, whose indexes have theirs.
     Read(ExprId),
     /// The signal GUARD, whose condition has its value.
@@ -224,6 +233,16 @@ pub(super) struct Run<'a> {
     below: Vec<ExprId>,
     pub(super) steps: u64,
     assertions: Vec<SpanId>,
+    pub early: Early,
+    /// What the run evaluates with a variable from before it or because of one,
+    /// each with whether such a variable decides that it does.
+    pub checks: Vec<(Check, bool)>,
+    /// How many conditions of that kind decide about what is evaluated now, but
+    /// for those of the frames and calls.
+    pub under: u32,
+    /// The drivers that have a settled value, and the variables it is for.
+    pub settled: FastSet<usize>,
+    pub found: Vec<EarlyRead>,
 }
 
 /// The values of the expressions of the design in the statement that is
@@ -301,6 +320,17 @@ impl Run<'_> {
         }
     }
 
+    /// Whether a variable from before the run decides that what comes now is
+    /// executed.
+    pub fn is_late(&self) -> bool {
+        let of_call = self.calls.around(self.frames.len());
+        self.under > 0 || of_call.unwrap_or_else(|| self.frames.last().is_some_and(|f| f.late))
+    }
+
+    pub fn origins(&self) -> &[Origin] {
+        &self.origins
+    }
+
     pub fn put(&mut self, e: ExprId, value: Option<ExprId>) {
         self.values.put(e, value);
     }
@@ -346,6 +376,7 @@ impl Exprs for Now<'_, '_> {
 pub(super) struct Done {
     pub items: Vec<Item>,
     pub assertions: Vec<SpanId>,
+    pub early: Vec<EarlyRead>,
 }
 
 impl<'a> Lower<'a> {
@@ -400,6 +431,11 @@ impl<'a> Lower<'a> {
             below: spare.below,
             steps: 0,
             assertions: Vec::new(),
+            early: Early::default(),
+            checks: Vec::new(),
+            under: 0,
+            settled: FastSet::default(),
+            found: Vec::new(),
         };
         let outcomes = match &kept {
             None => self.outcomes(&mut run, waits, faults),
@@ -411,7 +447,7 @@ impl<'a> Lower<'a> {
                     let all = start.iter_mut().chain(&mut outcomes).collect();
                     self.kept_when_off(&mut run, id, all, faults);
                 }
-                self.results(&mut run, id, waits, &start, &outcomes, first, faults)
+                self.results_or_settled(&mut run, id, waits, &start, outcomes, first, faults)
             }
             None => Default::default(),
         };
@@ -450,6 +486,7 @@ impl<'a> Lower<'a> {
         Some(Done {
             items: self.number_states(items, id, &run.atoms, &states, first),
             assertions: run.assertions,
+            early: run.found,
         })
     }
 
@@ -503,6 +540,8 @@ impl<'a> Lower<'a> {
         run.cases = Cases::default();
         run.origins.clear();
         run.assertions.clear();
+        run.early = Early::default();
+        run.checks.clear();
         if run.has_call {
             run.calls = Active::default();
             self.bound.clear();
@@ -780,7 +819,7 @@ impl<'a> Lower<'a> {
                         run.values.forget(self.unit.exprs.len());
                         run.calls.results.clear();
                         todo.push(Task::Ready(id));
-                        todo.push(Task::Call(Do::Steps(steps)));
+                        todo.push(Task::Call(Do::Steps(steps, 0)));
                         continue;
                     }
                     s
@@ -928,6 +967,7 @@ impl<'a> Lower<'a> {
         let mut conditions = Vec::new();
         let mut bodies: Vec<&[StmtId]> = Vec::new();
         let mut last = otherwise;
+        let under = run.under;
         for (c, body) in branches {
             let truth = match c {
                 Test::Condition(c) => self.condition(run, c, faults),
@@ -942,6 +982,9 @@ impl<'a> Lower<'a> {
                 Some(Truth::Value(x)) => {
                     // The next conditions are evaluated where it is FALSE.
                     run.facts.insert(x, false);
+                    if self.reads_of(run, x) & STATE != 0 {
+                        run.under += 1;
+                    }
                     Some(x)
                 }
                 None => None,
@@ -949,6 +992,7 @@ impl<'a> Lower<'a> {
             conditions.push(c);
             bodies.push(body);
         }
+        run.under = under;
         if conditions.is_empty() {
             return Some(last);
         }
@@ -966,6 +1010,7 @@ impl<'a> Lower<'a> {
             left: Vec::new(),
             ends: Vec::new(),
             jump: None,
+            late: run.is_late(),
         });
         None
     }
@@ -1043,6 +1088,8 @@ impl<'a> Lower<'a> {
         if frame.left.len() < frame.bodies.len() {
             if let Some(x) = condition(next) {
                 run.facts.insert(x, true);
+                // It decides about the branches after this one too.
+                frame.late |= self.reads_of(run, x) & STATE != 0;
             }
             run.branches += 1;
             frame.serial = run.branches;
@@ -1143,6 +1190,7 @@ impl<'a> Lower<'a> {
                 }
             }
         };
+        run.keep_early(atom, slots, held);
         // Only the item of a value names its assignments.
         let origin = match held {
             Held::Value(_) => run.joined(slots.iter().map(|s| s.origin)),
@@ -1354,6 +1402,14 @@ impl<'a> Lower<'a> {
                         continue;
                     }
                     todo.push(Eval::Build(e));
+                    if let Some(s) = self.short(e) {
+                        todo.extend([
+                            Eval::Enter(s.right, true),
+                            Eval::Right(s.left),
+                            Eval::Enter(s.left, true),
+                        ]);
+                        continue;
+                    }
                     let list = below.iter().enumerate().rev();
                     todo.extend(list.map(|(i, b)| Eval::Enter(*b, !(prefix && i == 0))));
                 }
@@ -1363,6 +1419,8 @@ impl<'a> Lower<'a> {
                     self.build_value::<CALLS>(run, e, &below, faults);
                 }
                 Eval::Short(e) => self.after_left(run, e, &mut todo),
+                Eval::Right(a) => self.enter_right(run, a, &mut todo),
+                Eval::Leave => run.under -= 1,
                 Eval::Guard(e, c) => {
                     let value = run.value(c);
                     if let (Some(x), design::ExprKind::Object(o)) =
@@ -1409,24 +1467,45 @@ impl<'a> Lower<'a> {
             run.put(e, value.flatten());
             return true;
         }
-        let Some((a, ..)) = self.short(e) else {
+        let Some(s) = self.short(e) else {
             return false;
         };
-        todo.extend([Eval::Short(e), Eval::Enter(a, true)]);
+        todo.extend([Eval::Short(e), Eval::Enter(s.left, true)]);
         true
     }
 
-    /// Go on with the `and` or `or` `e`, whose left operand has its value.
+    /// Go on with the operation `e`, whose left operand has its value and can
+    /// decide about the result.
     #[inline(never)]
-    fn after_left(&self, run: &mut Run<'a>, e: ExprId, todo: &mut Vec<Eval>) {
-        let Some((a, b, decides)) = self.short(e) else {
+    fn after_left(&mut self, run: &mut Run<'a>, e: ExprId, todo: &mut Vec<Eval>) {
+        let Some(s) = self.short(e) else {
             return;
         };
-        let left = run.value(a);
-        if left.and_then(|x| self.decided(run, x)) == Some(decides) {
+        let left = run.value(s.left);
+        if left.and_then(|x| self.decided(run, x)) != Some(s.decides) {
+            todo.extend([Eval::Build(e), Eval::Enter(s.right, true)]);
+            self.enter_right(run, s.left, todo);
+        } else if s.decides == s.result {
             run.put(e, left);
         } else {
-            todo.extend([Eval::Build(e), Eval::Enter(b, true)]);
+            let kind = design::ExprKind::Value(Value::Integer(i64::from(s.result)));
+            let span = self.unit.exprs[e.index()].span;
+            let x = self.entry(&mut run.entries, s.ty, ExprKind::Design(kind), span);
+            run.put(e, Some(x));
+        }
+    }
+
+    /// Begin with the right operand, which is the next step, of an operation that
+    /// evaluates it only for some values of the left one, `a`.
+    #[inline]
+    fn enter_right(&self, run: &mut Run<'a>, a: ExprId, todo: &mut Vec<Eval>) {
+        if run
+            .value(a)
+            .is_some_and(|x| self.reads_of(run, x) & STATE != 0)
+            && let Some(right) = todo.pop()
+        {
+            todo.extend([Eval::Leave, right]);
+            run.under += 1;
         }
     }
 
@@ -1472,6 +1551,13 @@ impl<'a> Lower<'a> {
             }
             _ => None,
         };
+        // An operand that stands for the whole is no operation of its own.
+        if let Some(x) = value
+            && !below.is_empty()
+            && below.iter().all(|b| run.value(*b) != value)
+        {
+            self.note(run, Check::Operation(x));
+        }
         run.put(e, value);
     }
 
@@ -1624,6 +1710,7 @@ impl<'a> Lower<'a> {
             let ty = self.fixed_ranges(&run.entries, &mut kind, ty);
             self.with_ranges(&mut run.entries, ty, &mut kind, l.span, faults);
             value = self.entry(&mut run.entries, ty, ExprKind::Design(kind), l.span);
+            self.note(run, Check::Operation(value));
         }
         Some(value)
     }
@@ -1672,6 +1759,7 @@ impl<'a> Lower<'a> {
                     return self.or_fault(Err(fault), faults);
                 }
             };
+            self.read_early(run, i, x, span);
             let atom = &run.atoms.list[i].part;
             let common = atom.common(p);
             let (way, to) = (atom.way(&common), p.way(&common));
@@ -1928,6 +2016,7 @@ impl<'a> Lower<'a> {
             if is_off {
                 return x;
             }
+            self.note(run, Check::Fits(x, t));
             let at = self.out.exprs[x.index()].span;
             self.fitted(&mut run.entries, x, t, at)
         });
@@ -2086,6 +2175,9 @@ impl<'a> Lower<'a> {
         {
             let is_static = matches!(r, design::Bounds::Static(_));
             if p.path.is_empty() {
+                for x in self.lengths_of(&run.entries, r, x) {
+                    self.note(run, Check::Length(x));
+                }
                 match self.elements_of(&run.entries, r, x, new.span, faults) {
                     // A null slice has no elements to assign (LRM 8.5).
                     Some(0) => return true,
@@ -2133,6 +2225,8 @@ impl<'a> Lower<'a> {
                 held => held,
             };
             let atom = &run.atoms.list[i];
+            // The value of an aggregate fits its parts one by one.
+            let mut fit = None;
             let held = match (new.data, &rest) {
                 (Some(_), Some(_)) if new.is_off => match all {
                     true => {
@@ -2181,7 +2275,9 @@ impl<'a> Lower<'a> {
                     };
                     if all {
                         let v = self.taken(entries, x, way, whole, at);
-                        self.or_fault(v, faults).map_or(Held::Fault, Held::Value)
+                        let v = self.or_fault(v, faults);
+                        fit = v.map(|v| (v, whole));
+                        v.map_or(Held::Fault, Held::Value)
                     } else if let Held::Value(base) = base {
                         let mut steps = Vec::with_capacity(into.len() + rest.len());
                         for s in &into {
@@ -2203,6 +2299,10 @@ impl<'a> Lower<'a> {
                         }
                         let v = self.taken(entries, x, way, to, at);
                         let mut v = self.or_fault(v, faults);
+                        fit = v.map(|v| match rest.is_empty() {
+                            true => (v, to),
+                            false => (v, self.types.of(n.view)),
+                        });
                         if !rest.is_empty() {
                             let of = self.prefix(whole.into(), &steps, new.span, faults);
                             v = match (count, v, of) {
@@ -2229,6 +2329,12 @@ impl<'a> Lower<'a> {
                 }
                 _ => Held::Fault,
             };
+            if let (Some((x, to)), false) = (fit, p.path.is_empty()) {
+                self.note(run, Check::Fits(x, to));
+            }
+            if let (Held::Value(x), false) = (held, all) {
+                self.note(run, Check::Operation(x));
+            }
             let origin = match all {
                 true => new.origin,
                 false => run.joined([old.origin, new.origin]),
@@ -2238,6 +2344,9 @@ impl<'a> Lower<'a> {
                 delay: old.delay.or(new.delay),
                 origin,
             };
+            if !all {
+                run.keep_early(i, &[old], held);
+            }
             run.set(i, slot);
         }
         true
@@ -2323,7 +2432,7 @@ impl<'a> Lower<'a> {
     /// states. Their expressions are still among those from `first` on that no
     /// item uses.
     #[allow(clippy::too_many_arguments)]
-    fn results(
+    pub(super) fn results(
         &mut self,
         run: &mut Run<'a>,
         id: ProcessId,
@@ -2379,6 +2488,7 @@ impl<'a> Lower<'a> {
                     kind,
                     start: Start::Run,
                     delay: delay.flatten(),
+                    settled: run.settled.contains(&i),
                     spans,
                 };
                 item.operands(&mut below);
@@ -2597,7 +2707,11 @@ impl<'a> Lower<'a> {
     }
 
     /// The assignments below the origins `of`, in the order of the source.
-    fn places(&self, origins: &[Origin], of: impl Iterator<Item = Option<u32>>) -> Vec<SpanId> {
+    pub(super) fn places(
+        &self,
+        origins: &[Origin],
+        of: impl Iterator<Item = Option<u32>>,
+    ) -> Vec<SpanId> {
         let mut out = Vec::new();
         let mut seen = FastSet::default();
         let mut todo: Vec<u32> = of.flatten().collect();

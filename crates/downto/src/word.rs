@@ -28,9 +28,9 @@ mod sources;
 pub use model::*;
 pub(crate) use names::shown;
 
-use crate::base::{Diagnostic, FastSet, Severity};
+use crate::base::{Diagnostic, FastSet, Severity, strict};
 use crate::db::{Db, Project};
-use crate::design::{Design, DesignReport, DesignUnit, SourceSpan};
+use crate::design::{Design, DesignReport, DesignUnit, Lowered, SourceSpan};
 use crate::elab::ElabRequest;
 use activity::Observed;
 use external::Externals;
@@ -43,7 +43,7 @@ pub const FORMAT: &str = "downto-word";
 
 /// The version of the format. It grows by the rules of the format of the
 /// design (DS-1).
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// Limits of the stage (WS-15).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,8 +52,9 @@ pub struct WordLimits {
     /// statement executed, a call with its parameters and local objects, a
     /// value joined, once for each choice where a case statement chooses it, a
     /// part that an assignment or a read takes beyond the first, an expression
-    /// followed to a value that a driver keeps, or one looked at to compare
-    /// what two runs leave. How a signal is resolved has the same limit.
+    /// followed to a value that a driver keeps, one looked at to compare what
+    /// two runs leave, or one rewritten or looked at for a settled value.
+    /// How a signal is resolved has the same limit.
     pub max_steps: u64,
 }
 
@@ -78,26 +79,52 @@ pub(crate) fn report(
         mut design,
         mut diagnostics,
     } = report;
-    let failed = (diagnostics.iter()).any(|(_, d)| d.severity == Severity::Error);
+    let is_error = |d: &(Arc<str>, Diagnostic)| d.1.severity == Severity::Error;
+    let failed = diagnostics.iter().any(is_error);
+    let (mut units, mut own) = words(db, project, &mut design, &lowered, limits, failed);
+    strict::apply(&mut own, project.strict(db));
+    if !failed && own.iter().any(is_error) {
+        // The diagnostics stay those of the default mode.
+        units = words(db, project, &mut design, &lowered, limits, true).0;
+    }
+    diagnostics.append(&mut own);
+    crate::design::sort(&mut diagnostics);
+    Ok(WordReport {
+        design,
+        units,
+        diagnostics,
+    })
+}
+
+/// The words of the units of `design` with their diagnostics, or those of a run
+/// that has `failed`.
+fn words(
+    db: &dyn Db,
+    project: Project,
+    design: &mut Design,
+    lowered: &[Arc<Lowered>],
+    limits: WordLimits,
+    failed: bool,
+) -> (Vec<WordUnit>, Vec<(Arc<str>, Diagnostic)>) {
     let without = match failed {
         true => {
             let why = "the run has an error, and only a design without one has items";
             vec![Some((Reason::Unknown, why)); design.units.len()]
         }
-        false => outside(&design),
+        false => outside(design),
     };
-    let mut expansion = implicit::expand(&mut design, &lowered, &without);
-    let own = expansion.own(&design);
-    let hidden = Drivers::new(db, project, &design);
-    let externals = Externals::new(&design, &lowered);
-    let functions = Functions::new(db, project, &design, limits.max_steps);
+    let mut expansion = implicit::expand(design, lowered, &without);
+    let own = expansion.own(design);
+    let hidden = Drivers::new(db, project, design);
+    let externals = Externals::new(design, lowered);
+    let functions = Functions::new(db, project, design, limits.max_steps);
     let observed = match failed {
         true => Observed::default(),
-        false => Observed::new(&design, Sources::new(db, project, &design), &externals),
+        false => Observed::new(design, Sources::new(db, project, design), &externals),
     };
     let (mut units, types) = units(
         &lower::Of {
-            design: &design,
+            design,
             own: &own,
             externals: &externals,
             observed: &observed,
@@ -110,14 +137,10 @@ pub(crate) fn report(
     for (w, refusals) in units.iter_mut().zip(&mut expansion.refusals) {
         w.refusals.append(refusals);
     }
-    diagnostics.extend(warnings(&design, &units));
-    implicit::restore(&mut design, expansion, &mut units, &types);
-    crate::design::sort(&mut diagnostics);
-    Ok(WordReport {
-        design,
-        units,
-        diagnostics,
-    })
+    let mut diagnostics = warnings(design, &units);
+    diagnostics.extend(early_reads(design, &units));
+    implicit::restore(design, expansion, &mut units, &types);
+    (units, diagnostics)
 }
 
 /// Why no statement of a unit has items, if that is so.
@@ -198,6 +221,37 @@ fn warnings(design: &Design, units: &[WordUnit]) -> Vec<(Arc<str>, Diagnostic)> 
                 warning.related.push((span(e.span), note));
             }
             out.push((design.files[at.file as usize].path.clone(), warning));
+        }
+    }
+    out
+}
+
+/// The place of each variable that a process reads before it assigns it and that
+/// an item depends on, once for those of several units that are the same.
+fn early_reads(design: &Design, units: &[WordUnit]) -> Vec<(Arc<str>, Diagnostic)> {
+    let mut seen: FastSet<(SourceSpan, String)> = FastSet::default();
+    let mut out = Vec::new();
+    for (d, w) in design.units.iter().zip(units) {
+        for e in w.processes.iter().flat_map(|p| &p.early) {
+            let at = d.span(e.read);
+            let message = format!(
+                "variable {} is read before the process assigns it, so it has the value of the run \
+                 before; the items have the value of the process after further runs for the same \
+                 signals (LRM 6.4.2.4) (in {})",
+                shown(&d.unit, Driven::Object(e.variable), &[]),
+                d.name()
+            );
+            if !seen.insert((at, message.clone())) {
+                continue;
+            }
+            let span = |s: SourceSpan| crate::Span {
+                source: design.files[s.file as usize].id,
+                range: s.start..s.end,
+            };
+            let mut found = Diagnostic::error(strict::EARLY_VARIABLE, span(at), message);
+            let note = "it is assigned here".to_owned();
+            found.related.push((span(d.span(e.assigned)), note));
+            out.push((design.files[at.file as usize].path.clone(), found));
         }
     }
     out

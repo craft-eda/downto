@@ -3,7 +3,7 @@
 -- same one there, it is known like that of an array. Where the subtype of the result
 -- or of a variable has one, the value is converted to it (LRM 10.13, 10.6.2.1).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

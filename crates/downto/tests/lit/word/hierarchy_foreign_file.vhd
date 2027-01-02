@@ -3,7 +3,7 @@
 -- the design (LRM 14.5.1, 20.5). So where the sources have such an architecture,
 -- the driver of `s` is refused though no other unit names `s` (WS-2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.mid(rtl)

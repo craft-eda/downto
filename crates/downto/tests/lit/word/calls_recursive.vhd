@@ -4,7 +4,7 @@
 -- a call, in a condition before it or on the left of `and` or `or`, can leave it out
 -- (LRM 9.2.2), and that ends a recursion too.
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

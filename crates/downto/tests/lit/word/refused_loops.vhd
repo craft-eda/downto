@@ -3,7 +3,7 @@
 -- is left by a condition on a signal alone or never. One that takes too many steps is
 -- refused with `limit`. An index with a signal is no reason against a loop (WS-9, WS-12, WS-15, LRM 10.10).
 -- RUN: downto word --top work.top --max-steps 2000 t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

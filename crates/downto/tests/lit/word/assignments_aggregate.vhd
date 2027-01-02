@@ -2,7 +2,7 @@
 -- of the value, in the order of the objects. An element that is named twice is
 -- an error (WS-6, LRM 9.3.3.3, 10.5.2.1).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

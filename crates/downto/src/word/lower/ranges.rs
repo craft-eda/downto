@@ -537,7 +537,7 @@ impl<'a> Lower<'a> {
     }
 
     /// The name of a declaration and of the IEEE package it is in.
-    fn packaged(&self, d: DeclarationId) -> Option<(&'a str, &'a str)> {
+    pub(super) fn packaged(&self, d: DeclarationId) -> Option<(&'a str, &'a str)> {
         let d = &self.unit.declarations[d.index()];
         match d.path.as_slice() {
             [

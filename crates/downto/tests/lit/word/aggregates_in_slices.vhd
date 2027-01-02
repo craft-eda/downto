@@ -5,7 +5,7 @@
 -- slice. The slice can be a null one, and can have the range of an array (WS-9,
 -- LRM 8.5, 9.3.3.3, 10.5.2.2, 10.6.2.2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK: type 8: ieee.std_logic_1164.std_ulogic_vector array (type 0 range <>) of type 1
 -- CHECK-NEXT: type 9: ux01 = ieee.std_logic_1164.std_ulogic enumeration ('U', 'X', '0', '1', 'Z', 'W', 'L', 'H', '-') range 'U' to '1'
 -- CHECK-NEXT: type 10: ieee.std_logic_1164.std_ulogic_vector array (type 0 range 1 downto 0) of type 1

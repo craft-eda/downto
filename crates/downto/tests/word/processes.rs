@@ -941,7 +941,9 @@ fn source(p: &Process, missing: usize) -> String {
 /// the other, where some keep a value of a signal or read one that an earlier
 /// execution has left in a variable (WS-5, WS-6, WS-8). A process that does
 /// neither has items, and one without a signal in its list has some just where
-/// no result reads it. `WORD_SEED`, `WORD_PROCESSES` and `WORD_SETS` run others.
+/// no result reads it. Where items have settled values they are those of the
+/// process after further runs for the same inputs, none of which is an error, until
+/// nothing changes. `WORD_SEED`, `WORD_PROCESSES` and `WORD_SETS` run others.
 #[test]
 fn processes_leave_what_their_statements_do() {
     let count = number("WORD_PROCESSES", if cfg!(debug_assertions) { 40 } else { 600 });
@@ -1058,13 +1060,15 @@ fn processes_leave_what_their_statements_do() {
             }
         }
 
-        let (mut compared, mut left) = (0, 0);
+        let (mut compared, mut left, mut later) = (0, 0, 0);
         let names = objects(find("e0"));
         let outer = [first, second].map(objects);
         let items = [first, second].map(|p| match &w.processes[p].outcome {
             Outcome::Items(list) => list.iter().map(|i| &w.items[i.index()]).collect(),
             Outcome::Refused(_) => Vec::new(),
         });
+        let is_settled = items[0].iter().any(|i| i.settled);
+        assert_eq!(is_settled, !w.processes[first].early.is_empty(), "{}", shown());
         // What the items have stored, each in its place, and the states.
         let stored = |i: &&Item| match &i.kind {
             ItemKind::Latch { initial, .. } => Some(from_value(&initial.value)),
@@ -1110,6 +1114,16 @@ fn processes_leave_what_their_statements_do() {
                 (m.values, m.signals) = before;
                 continue;
             }
+            let mut runs = 0;
+            let mut is_open = is_settled;
+            while is_open {
+                let before = m.values.clone();
+                assert!(m.run(&p.body).is_some(), "an error in a further run: {}", shown());
+                is_open = m.values != before;
+                runs += usize::from(is_open);
+                assert!(runs <= 64, "it does not settle: {}", shown());
+            }
+            later += usize::from(runs > 0);
             let mut expected = HashMap::new();
             let mut is_kept = false;
             for (k, o) in p.objects.iter().enumerate().filter(|o| o.1.is_signal) {
@@ -1167,13 +1181,15 @@ fn processes_leave_what_their_statements_do() {
             }
         }
         let count = usize::from(refusal(first).is_none());
-        (count, usize::from(refusal(second).is_none()), compared, left)
+        let second = usize::from(refusal(second).is_none());
+        [count, second, compared, left, usize::from(is_settled), later]
     });
-    let sum = |f: fn(&(usize, usize, usize, usize)) -> usize| results.iter().map(f).sum::<usize>();
-    let (items, second, compared, left) = (sum(|r| r.0), sum(|r| r.1), sum(|r| r.2), sum(|r| r.3));
+    let sum = |i: usize| results.iter().map(|r| r[i]).sum::<usize>();
+    let [items, second, compared, left, settled, later] = [0, 1, 2, 3, 4, 5].map(sum);
     println!(
         "{items} of {count} processes with items, {second} with a signal missing, {compared} \
-         executions compared, {left} of them after one that keeps a value"
+         executions compared, {left} of them after one that keeps a value; {settled} processes \
+         with settled values, {later} executions of them that take more than one run"
     );
     assert!(items as u64 * 3 > count, "{items} of {count} have items");
     assert!(compared > items && left > 0 && second > 0 && second < items);

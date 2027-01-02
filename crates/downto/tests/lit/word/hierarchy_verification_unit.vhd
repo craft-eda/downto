@@ -2,7 +2,7 @@
 -- entity it is bound to and can name the signals of it, so where a source has one,
 -- every driver is refused (WS-2, LRM 12.2, 14.2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

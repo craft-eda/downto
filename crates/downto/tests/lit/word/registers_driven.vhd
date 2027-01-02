@@ -2,7 +2,7 @@
 -- ports, or in a package. A clock that a refused process drives, or none, has no
 -- mark (WS-7, LRM 14.7.3.1, 14.7.3.4).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.gate(rtl)

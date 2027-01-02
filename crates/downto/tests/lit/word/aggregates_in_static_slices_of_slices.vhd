@@ -5,7 +5,7 @@
 -- for a null slice, the last one here, are not checked (DS-9, WS-9, LRM 8.5,
 -- 9.3.3.3).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK: type 9: std.standard.bit_vector array (type 0 range 3 downto 2) of type 1
 -- CHECK-NEXT: type 10: std.standard.bit_vector array (type 0 range 2 downto 1) of type 1
 -- CHECK-NEXT: type 11: std.standard.bit_vector array (type 0 range 1 downto 0) of type 1

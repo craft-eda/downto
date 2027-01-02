@@ -1153,7 +1153,8 @@ struct Defined<'a> {
 
 /// The items of a process with edges drive in every cycle what the process
 /// does, for any events and all nine values on clocks, resets and enables
-/// (WS-2, WS-7, WS-8). `WORD_SEED`, `WORD_REGISTERS` and `WORD_CYCLES` run others.
+/// (WS-2, WS-7, WS-8). Those without an edge whose items have settled values are
+/// repeated until nothing changes (WS-5). `WORD_SEED`, `WORD_REGISTERS` and `WORD_CYCLES` run others.
 #[test]
 fn registers_change_when_their_source_does() {
     let count = number("WORD_REGISTERS", if cfg!(debug_assertions) { 150 } else { 1500 });
@@ -1332,6 +1333,20 @@ fn compare(count: u64, kind: Kind) -> (Forms, usize, usize, usize) {
             if runs && run(&p.body, &mut source, &mut drives) == Flow::Error {
                 // The source ends here.
                 break;
+            }
+            // The items have the values of the source with its statements
+            // repeated, where it reads a variable before it assigns it (WS-2).
+            let is_settled = !w.processes[0].early.is_empty();
+            for further in 0.. {
+                let before = (source.variables.clone(), drives.clone());
+                if !runs || !is_settled {
+                    break;
+                }
+                assert!(run(&p.body, &mut source, &mut drives) != Flow::Error, "an error: {}", shown());
+                if before == (source.variables.clone(), drives.clone()) {
+                    break;
+                }
+                assert!(further < 64, "it does not settle: {}", shown());
             }
             let seen: HashMap<ObjectId, V> = (signals.iter())
                 .map(|(o, s)| {

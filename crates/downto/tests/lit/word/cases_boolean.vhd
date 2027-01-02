@@ -2,7 +2,7 @@
 -- unit that does not use the type only a case statement that needs no such condition is
 -- lowered (WS-8, WS-9). An alternative that is left out of a condition is one of the others.
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

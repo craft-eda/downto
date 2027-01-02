@@ -14,6 +14,8 @@
 use super::flow::{Goal, Names};
 use super::parts::{Assigned, Part};
 use super::process::{Held, New, Run, Slot, Task};
+use super::settled::Check;
+use super::stored::STATE;
 use super::{Body, Call, Callee, Class, Faults, Lower, Piece, edges, later};
 use crate::base::{FastMap, FastSet};
 use crate::design::{
@@ -46,6 +48,17 @@ pub(super) enum Step {
     },
 }
 
+/// An operation that evaluates its right operand only where the left one does not
+/// decide.
+pub(super) struct Short {
+    pub left: ExprId,
+    pub right: ExprId,
+    /// The value of the left operand that decides, and the result then.
+    pub decides: bool,
+    pub result: bool,
+    pub ty: design::TypeId,
+}
+
 /// Steps in [`Calls::list`], from the first to the one behind the last.
 #[derive(Clone, Copy)]
 pub(super) struct Steps(u32, u32);
@@ -53,8 +66,9 @@ pub(super) struct Steps(u32, u32);
 /// What is left to do for a call.
 #[derive(Clone, Copy)]
 pub(super) enum Do<'a> {
-    /// Execute the calls before a statement or expression.
-    Steps(Steps),
+    /// Execute the calls before a statement or expression. A variable from
+    /// before the run decides about those before the step with the number.
+    Steps(Steps, usize),
     /// Elaborate the local objects of the innermost call.
     Locals(&'a [ObjectId]),
     /// Give one of them its value, whose calls are done.
@@ -99,6 +113,8 @@ pub(super) struct Activation {
     function: Option<usize>,
     shared: usize,
     outer: Option<SpanId>,
+    /// Whether a variable from before the run decides about it.
+    late: bool,
     /// The variables that get the values of parameters in the end.
     out: Vec<Out>,
 }
@@ -132,6 +148,15 @@ pub(super) struct Active {
     shared: Vec<Shared>,
     /// Whether an assertion is looked at.
     pub asserts: bool,
+}
+
+impl Active {
+    /// Whether a variable from before the run decides about the innermost call,
+    /// if none of the `frames` is in it.
+    pub fn around(&self, frames: usize) -> Option<bool> {
+        let a = self.list.last().filter(|a| a.frames == frames)?;
+        Some(a.late)
+    }
 }
 
 impl Calls {
@@ -509,22 +534,34 @@ impl<'a> Lower<'a> {
         steps
     }
 
-    /// The operands of `and` and `or` for BOOLEAN or BIT, and the value of the
-    /// left one that decides (LRM 9.2.2).
-    pub(super) fn short(&self, e: ExprId) -> Option<(ExprId, ExprId, bool)> {
+    /// Whether the left operand of `e` can decide that the right one is not
+    /// evaluated. That holds for `and`, `or`, `nand` and `nor` of BOOLEAN and BIT
+    /// (LRM 9.2.2).
+    pub(super) fn short(&self, e: ExprId) -> Option<Short> {
         let x = &self.unit.exprs[e.index()];
         let ExprKind::Call(c) = &x.kind else {
             return None;
         };
-        let (
-            Callee::Operation(Operation::Binary(op @ (BinaryOp::And | BinaryOp::Or))),
-            [Some(a), Some(b)],
-        ) = (&c.callee, c.arguments.as_slice())
+        let (Callee::Operation(Operation::Binary(op)), [Some(left), Some(right)]) =
+            (&c.callee, c.arguments.as_slice())
         else {
             return None;
         };
-        let kind = &self.types.get(*x.ty.known()?).kind;
-        matches!(kind, TypeKind::Enumeration { .. }).then_some((*a, *b, *op == BinaryOp::Or))
+        let (decides, result) = match op {
+            BinaryOp::And => (false, false),
+            BinaryOp::Or => (true, true),
+            BinaryOp::Nand => (false, true),
+            BinaryOp::Nor => (true, false),
+            _ => return None,
+        };
+        let ty = *x.ty.known()?;
+        matches!(self.types.get(ty).kind, TypeKind::Enumeration { .. }).then_some(Short {
+            left: *left,
+            right: *right,
+            decides,
+            result,
+            ty,
+        })
     }
 
     /// Add the calls in `e` to `out`, each after those it needs.
@@ -532,7 +569,7 @@ impl<'a> Lower<'a> {
         enum Task {
             Enter(ExprId),
             Call(ExprId),
-            /// Between the operands of an `and` or `or`.
+            /// Between the operands of a [`Short`].
             Skip(ExprId, bool),
             Land(usize),
         }
@@ -567,15 +604,15 @@ impl<'a> Lower<'a> {
             if !self.calls.has(e) {
                 continue;
             }
-            if let Some((a, b, decides)) = self.short(e)
-                && self.calls.has(b)
-                && !self.has_edge(a)
+            if let Some(s) = self.short(e)
+                && self.calls.has(s.right)
+                && !self.has_edge(s.left)
             {
                 todo.extend([
                     Task::Land(usize::MAX),
-                    Task::Enter(b),
-                    Task::Skip(a, decides),
-                    Task::Enter(a),
+                    Task::Enter(s.right),
+                    Task::Skip(s.left, s.decides),
+                    Task::Enter(s.left),
                 ]);
                 continue;
             }
@@ -599,18 +636,23 @@ impl<'a> Lower<'a> {
         &mut self,
         run: &mut Run<'a>,
         Steps(at, end): Steps,
+        mut late: usize,
         todo: &mut Vec<Task<'a>>,
         faults: &mut Faults<'_>,
     ) -> bool {
         let mut at = at as usize;
         while at < end as usize {
+            run.under = u32::from(at < late);
             let step = self.calls.list[at];
             at += 1;
             match step {
                 Step::Skip { left, decides, to } => {
                     let x = self.evaluate(run, left, faults);
-                    if x.and_then(|x| self.decided(run, x)) == Some(decides) {
+                    let decided = x.and_then(|x| self.decided(run, x));
+                    if decided == Some(decides) {
                         at = to;
+                    } else if x.is_some_and(|x| self.reads_of(run, x) & STATE != 0) {
+                        late = late.max(to);
                     }
                 }
                 Step::Call(e) => {
@@ -619,8 +661,10 @@ impl<'a> Lower<'a> {
                         continue;
                     };
                     let count = todo.len();
-                    todo.push(Task::Call(Do::Steps(Steps(at as u32, end))));
-                    match self.call(run, c, Some(e), x.span, todo, faults) {
+                    todo.push(Task::Call(Do::Steps(Steps(at as u32, end), late)));
+                    let result = self.call(run, c, Some(e), x.span, todo, faults);
+                    run.under = 0;
+                    match result {
                         None => return false,
                         Some(true) => return true,
                         Some(false) => {
@@ -631,6 +675,7 @@ impl<'a> Lower<'a> {
                 }
             }
         }
+        run.under = 0;
         true
     }
 
@@ -644,7 +689,7 @@ impl<'a> Lower<'a> {
         faults: &mut Faults<'_>,
     ) -> bool {
         match what {
-            Do::Steps(steps) => self.next_step(run, steps, todo, faults),
+            Do::Steps(steps, late) => self.next_step(run, steps, late, todo, faults),
             Do::Locals(list) => self.local(run, list, todo, faults),
             Do::Local(o, e) => self.local_value(run, o, e, faults),
             Do::Leave => self.end_call(run, faults),
@@ -835,6 +880,7 @@ impl<'a> Lower<'a> {
         }
         // From here on the names in the body have their meaning.
         let number = run.calls.list.len();
+        let late = run.is_late();
         let calls = &mut run.calls;
         let activation = Activation {
             of: s,
@@ -849,9 +895,11 @@ impl<'a> Lower<'a> {
             function: calls.function,
             shared: calls.shared.len(),
             outer: run.entries.call.replace(span),
+            late,
             out,
         };
         calls.list.push(activation);
+        run.under = 0;
         if is_function {
             calls.function = Some(number);
         }
@@ -968,6 +1016,7 @@ impl<'a> Lower<'a> {
         t: design::TypeId,
         span: SpanId,
     ) -> ExprId {
+        self.note(run, Check::Binds(x, t));
         let x = self.fitted(&mut run.entries, x, t, span);
         self.ranged(&mut run.entries, x, span)
     }
@@ -1059,7 +1108,7 @@ impl<'a> Lower<'a> {
                     todo.push(Task::Call(Do::Local(o, e)));
                     if let Some(steps) = self.before_value(e) {
                         run.calls.results.clear();
-                        todo.push(Task::Call(Do::Steps(steps)));
+                        todo.push(Task::Call(Do::Steps(steps, 0)));
                     }
                     return true;
                 }
@@ -1122,6 +1171,9 @@ impl<'a> Lower<'a> {
             let x = self.returned(run, e, faults);
             let place = self.unit.exprs[e.index()].span;
             let x = x.zip(ty.known().copied());
+            if let Some((x, t)) = x {
+                self.note(run, Check::Binds(x, t));
+            }
             let x = x.map(|(x, t)| self.fitted(&mut run.entries, x, t, place));
             for i in run.atoms.over(result(s), &Part::whole()) {
                 let slot = Slot {

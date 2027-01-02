@@ -18,6 +18,7 @@ mod parts;
 mod process;
 mod ranges;
 mod register;
+mod settled;
 mod signals;
 mod slices;
 mod stored;
@@ -598,7 +599,7 @@ impl<'a> Lower<'a> {
             of: self.of,
             first: None,
         };
-        let mut assertions = Vec::new();
+        let (mut assertions, mut early) = (Vec::new(), Vec::new());
         let mut done = None;
         let plan = match self.without {
             Some((reason, why)) => {
@@ -634,7 +635,7 @@ impl<'a> Lower<'a> {
                 Err(fault) => Err(fault),
             },
             (None, None) => Ok(done.map_or(Vec::new(), |done| {
-                assertions = done.assertions;
+                (assertions, early) = (done.assertions, done.early);
                 self.number(done.items)
             })),
             (Some(fault), _) => Err(fault),
@@ -661,6 +662,7 @@ impl<'a> Lower<'a> {
         self.out.processes.push(Process {
             outcome,
             assertions,
+            early,
         });
     }
 
@@ -2177,6 +2179,7 @@ impl<'a> Lower<'a> {
                 kind: ItemKind::Assign { data },
                 start: Start::Run,
                 delay: leaves[0].delay.flatten(),
+                settled: false,
                 spans: spans.clone(),
             });
         }

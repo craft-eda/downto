@@ -2,7 +2,7 @@
 -- that is not static is an `update` of what the register holds, in the array that
 -- it selects from (WS-4, WS-5, WS-7, LRM 14.7.2, RTL 6.5.2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

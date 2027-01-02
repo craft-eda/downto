@@ -2,7 +2,7 @@
 -- source and could observe any signal. The limit is an error of the run, so no
 -- process has items (WS-2, WS-13, DS-14).
 -- RUN: not downto word --top work.top --max-depth 1 t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.mid(rtl)

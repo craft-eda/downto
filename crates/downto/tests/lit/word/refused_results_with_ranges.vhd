@@ -3,7 +3,7 @@
 -- parameter, a constant (LRM 5.3.2.2), an alias (LRM 6.6.2), an element of a composite
 -- value, and values of different lengths.
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

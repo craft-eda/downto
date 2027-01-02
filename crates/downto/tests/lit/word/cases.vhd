@@ -3,7 +3,7 @@
 -- value at an edge, one that all of them assign has neither. A selector with a static
 -- value chooses at once (WS-8, WS-9, LRM 10.9).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

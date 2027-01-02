@@ -3,7 +3,7 @@
 -- keeps its default value, which its driver has all the time. By hand there is no such
 -- driver (WS-5, WS-9, LRM 8.1, 9.4.3, 14.6, 14.7.2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

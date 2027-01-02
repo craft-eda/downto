@@ -4,7 +4,7 @@
 -- keeps its value in a latch. GUARD is replaced by its condition, also in the guard
 -- of a block inside and in a process (WS-10, LRM 11.2, 11.6, 14.7.3.2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

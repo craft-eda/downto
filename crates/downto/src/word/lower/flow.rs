@@ -16,6 +16,7 @@ use super::edges::Truth;
 use super::parts::{Assigned, Part};
 use super::process::{Frame, Run, Slot, Task};
 use super::ranges::VARIES;
+use super::stored::STATE;
 use super::{Faults, Lower, later};
 use crate::base::FastSet;
 use crate::design::{
@@ -305,7 +306,9 @@ impl<'a> Lower<'a> {
                         condition,
                         slots: e.slots,
                     };
-                    run.frames.push(Frame::of_jump(span, run.branches, jump));
+                    let late = run.is_late() || self.reads_of(run, condition) & STATE != 0;
+                    let frame = Frame::of_jump(span, run.branches, jump, late);
+                    run.frames.push(frame);
                 }
             }
         }
@@ -662,7 +665,7 @@ impl<'a> Lower<'a> {
                 todo.push(Task::Advance);
                 if let Some(steps) = self.before_value(c) {
                     run.calls.results.clear();
-                    todo.push(Task::Call(Do::Steps(steps)));
+                    todo.push(Task::Call(Do::Steps(steps, 0)));
                 }
                 return true;
             }

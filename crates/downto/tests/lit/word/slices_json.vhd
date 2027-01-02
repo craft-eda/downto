@@ -1,6 +1,6 @@
 -- The JSON form of an assignment to a slice with bounds that are not static (WS-13).
 -- RUN: downto word --format=json --top work.top t.vhd | FileCheck %s
--- CHECK: {"format":"downto-word","version":1,
+-- CHECK: {"format":"downto-word","version":2,
 -- CHECK-SAME: "kind":{"update":{"base":0,"part":[{"slice":{"dynamic":{"bounds":{"left":4,"direction":"downto","right":2}}}}],"value":1}}
 -- CHECK-SAME: ,"items":[{"process":0,"target":{"of":{"object":2},"part":[]},"type":4,"kind":{"assign":{"data":5}}
 -- FILE: t.vhd

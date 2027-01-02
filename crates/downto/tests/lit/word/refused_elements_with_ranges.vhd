@@ -3,7 +3,7 @@
 -- that has a result with several index ranges as an element (LRM 5.3.2.2, 9.2.5,
 -- 9.3.3).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

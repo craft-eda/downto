@@ -2,7 +2,7 @@
 -- different delays, an attribute that is no edge, a value of another type (WS-7,
 -- WS-12, LRM 16.2.4, RTL 6.3.1, 8.6.6).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

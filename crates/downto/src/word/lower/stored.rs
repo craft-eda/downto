@@ -29,7 +29,7 @@ pub(super) const STATE: u8 = 1;
 const SIGNAL: u8 = 2;
 pub(super) const HOLD: u8 = 4;
 /// A signal that the process drives.
-const OWN: u8 = 8;
+pub(super) const OWN: u8 = 8;
 
 /// Why an expression has no value in a case.
 enum Halt {
@@ -693,7 +693,7 @@ impl<'a> Lower<'a> {
                             self.entry(&mut run.entries, ty, ExprKind::Design(kind), span)
                         }
                         None => match self.element(&kind) {
-                            Some(x) => x,
+                            Some((_, x)) => x,
                             None => self.entry(&mut run.entries, ty, kind, span),
                         },
                     };
@@ -711,7 +711,7 @@ impl<'a> Lower<'a> {
 
     /// The value of a comparison of two scalar literals, or whether a literal
     /// has one of the choices of an alternative.
-    fn folded(&self, kind: &ExprKind) -> Option<bool> {
+    pub(super) fn folded(&self, kind: &ExprKind) -> Option<bool> {
         if let ExprKind::Case {
             matching,
             selector,
@@ -737,8 +737,8 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The element of an aggregate that an index or field names.
-    fn element(&self, kind: &ExprKind) -> Option<ExprId> {
+    /// The element of an aggregate that an index or field names, and its choice.
+    pub(super) fn element(&self, kind: &ExprKind) -> Option<(Choice, ExprId)> {
         let of = |x: ExprId| match &self.out.exprs[x.index()].kind {
             ExprKind::Design(k) => Some(k),
             _ => None,
@@ -761,7 +761,7 @@ impl<'a> Lower<'a> {
         };
         // The index values of an aggregate are those of its subtype.
         let found = list.iter().find(|a| a.choices.contains(&choice))?;
-        Some(found.value)
+        Some((choice, found.value))
     }
 
     /// The value of `x`, which reads states alone, at the start of the

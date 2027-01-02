@@ -4,7 +4,7 @@
 -- or value that is not known and is evaluated once, by elaboration, reads none
 -- (WS-2, LRM 14.7.3.1, 14.7.4, 16.2.4).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.callee(rtl)

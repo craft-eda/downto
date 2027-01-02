@@ -2,7 +2,7 @@
 -- One that passes through a conversion function is not (WS-7, WS-11, LRM 6.5.6.3,
 -- 14.7.3.3).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK: unit 0: work.leaf(rtl)
 -- CHECK: item 0: register q : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: rising c from '0' 'L' to '1' 'H' driven by an item: d

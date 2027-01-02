@@ -4,7 +4,7 @@
 -- part in the resolution, so its item is a latch that is never open (WS-4, WS-8,
 -- LRM 10.5.2.1, 14.7.2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

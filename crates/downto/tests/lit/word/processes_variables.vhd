@@ -2,7 +2,7 @@
 -- point: it changes at once, and a signal has the value it had before the run
 -- (WS-5, LRM 10.6.2.1, 14.7.1).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

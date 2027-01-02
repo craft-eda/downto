@@ -5,7 +5,7 @@
 -- attribute that no version lowers in its place, and a signal that a process does
 -- not wait for, have the reason of that (WS-6 to WS-10, WS-12).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

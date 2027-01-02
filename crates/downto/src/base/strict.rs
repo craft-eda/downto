@@ -101,6 +101,9 @@ pub const ENTITY_READER: &str = "DT0920";
 /// set leaves out, as it is in the prefix of a selected name or a slice name,
 /// and that the process waits for all the same.
 pub const INDEX_IN_PREFIX: &str = "DT0921";
+/// A variable that a process without an edge reads before it assigns it, where
+/// the words have the value that it has once the process has run again.
+pub const EARLY_VARIABLE: &str = "DT0922";
 
 /// The table, one row per deviation, in code order.
 pub const TABLE: &[Deviation] = &[
@@ -235,6 +238,12 @@ pub const TABLE: &[Deviation] = &[
         name: "index-in-prefix-of-sensitivity",
         clause: "10.2, 11.3 to 11.6",
         default: None,
+    },
+    Deviation {
+        code: EARLY_VARIABLE,
+        name: "variable-read-before-assigned",
+        clause: "6.4.2.4, 11.3",
+        default: Some(Severity::Warning),
     },
 ];
 

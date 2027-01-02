@@ -5,7 +5,7 @@
 -- another part of the variable, or is a value of its own, has an item. An alias with an
 -- index range of its own is no actual of mode `out` or `inout` in this version.
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 6
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
