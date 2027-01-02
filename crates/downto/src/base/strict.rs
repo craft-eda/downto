@@ -97,6 +97,9 @@ pub const FILE_OF_CONSTRAINED: &str = "DT0919";
 /// A process with the sensitivity list `all` in an architecture that is a
 /// parent of a subprogram which its entity declares and which reads a signal.
 pub const ENTITY_READER: &str = "DT0920";
+/// A variable that a process without an edge reads before it assigns it, where
+/// the words have the value that it has once the process has run again.
+pub const EARLY_VARIABLE: &str = "DT0921";
 
 /// The table, one row per deviation, in code order.
 pub const TABLE: &[Deviation] = &[
@@ -225,6 +228,12 @@ pub const TABLE: &[Deviation] = &[
         name: "signal-reader-of-the-entity",
         clause: "11.3, 13.1",
         default: None,
+    },
+    Deviation {
+        code: EARLY_VARIABLE,
+        name: "variable-read-before-assigned",
+        clause: "6.4.2.4, 11.3",
+        default: Some(Severity::Warning),
     },
 ];
 

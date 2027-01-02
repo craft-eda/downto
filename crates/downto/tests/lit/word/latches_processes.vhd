@@ -1,16 +1,16 @@
 -- A process that can leave a driver as it was has a latch for it, and so has a
 -- variable that can keep its value from an earlier run and is read. A second run
--- for the same signals has to leave the same, or there are no items (WS-5, WS-8,
--- LRM 6.4.2.4, 10.8, 14.7.3.2).
+-- for the same signals has to leave the same, or the item has the value of further
+-- runs (WS-5, WS-8, LRM 6.4.2.4, 10.8, 14.7.3.2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK: state 0: variable n(3 downto 1) of process 6 : type 9 at t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: expr 6 : type 6 = (en = '1')
--- CHECK-NEXT: expr 32 : type 6 = (en = '1')
--- CHECK-NEXT: expr 35 : type 9 = (others => a)(3 downto 1)
+-- CHECK-NEXT: expr 33 : type 6 = (en = '1')
+-- CHECK-NEXT: expr 36 : type 9 = (others => a)(3 downto 1)
 -- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 0
 -- CHECK-NEXT: item 0: latch q : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: enable: (en = '1')
@@ -44,28 +44,32 @@
 -- CHECK-NEXT: initial: 0, default
 -- CHECK-NEXT: item 8: assign u : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: a
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: refused (unsettled) at t.vhd:{{[0-9.]+}}: v can change in a second run for the same signals, as it depends on n from the run before (LRM 6.4.2.4)
--- CHECK-NEXT: without item: v
--- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 9, 10, 11
--- CHECK-NEXT: item 9: latch state 0 : type 9, start run, from t.vhd:{{[0-9.]+}}
--- CHECK-NEXT: enable: expr 32
--- CHECK-NEXT: data: expr 35
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 9
+-- CHECK-NEXT: read before assigned: n at t.vhd:{{[0-9.]+}}, assigned at t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 9: assign v : type 0, start run, settled, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: a
+-- CHECK-NEXT: process in block 0 at t.vhd:{{[0-9.]+}}: items 10, 11, 12
+-- CHECK-NEXT: item 10: latch state 0 : type 9, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: enable: expr 33
+-- CHECK-NEXT: data: expr 36
 -- CHECK-NEXT: initial: (0, 0, 0) (3 downto 1), default
--- CHECK-NEXT: item 10: assign w : type 0, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: item 11: assign w : type 0, start run, from t.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: data: b
--- CHECK-NEXT: item 11: assign z : type 4, start run, from t.vhd:{{[0-9.]+}}
--- CHECK-NEXT: data: (3 downto 1 => (select expr 32: expr 35, else state 0), 0 => b)
+-- CHECK-NEXT: item 12: assign z : type 4, start run, from t.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: data: (3 downto 1 => (select expr 33: expr 36, else state 0), 0 => b)
 -- CHECK-NEXT: sources of q: item 0; resolved
 -- CHECK-NEXT: sources of r: item 1; resolved
 -- CHECK-NEXT: sources of s: item 2; resolved
 -- CHECK-NEXT: sources of t: item 7; resolved
 -- CHECK-NEXT: sources of u: item 8; resolved
--- CHECK-NEXT: sources of v: process 5; resolved
--- CHECK-NEXT: sources of w: item 10; resolved
+-- CHECK-NEXT: sources of v: item 9; resolved
+-- CHECK-NEXT: sources of w: item 11; resolved
 -- CHECK-NEXT: sources of x: item 3; elements resolved
 -- CHECK-NEXT: sources of y: item 4, item 5, item 6; elements resolved
--- CHECK-NEXT: sources of z: item 11; elements resolved
--- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0714]: the driver of v has no item: v can change in a second run for the same signals, as it depends on n from the run before (LRM 6.4.2.4) (in work.top(rtl))
+-- CHECK-NEXT: sources of z: item 12; elements resolved
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: warning[DT0921]: variable n is read before the process assigns it
+-- CHECK-NEXT: t.vhd:{{[0-9.]+}}: note: it is assigned here
+-- CHECK-NOT: warning
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

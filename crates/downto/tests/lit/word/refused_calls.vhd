@@ -10,7 +10,7 @@
 -- condition of a wait statement, and a procedure that drives a signal and is not
 -- called, beside or in one that is (LRM 14.7.2), or an instance of a generic one.
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

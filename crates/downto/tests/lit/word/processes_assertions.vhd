@@ -2,7 +2,7 @@
 -- lists its place. So does a concurrent assertion, and one of the entity (WS-4,
 -- WS-5, LRM 10.3, 10.4, 11.5, RTL 8.8.2, 8.8.3, 8.9.4).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

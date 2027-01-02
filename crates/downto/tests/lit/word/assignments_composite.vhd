@@ -1,7 +1,7 @@
 -- Records, arrays of arrays and signals of packages are assigned as a whole or
 -- in part (WS-3, WS-6).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

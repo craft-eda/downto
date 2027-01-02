@@ -2,7 +2,7 @@
 -- aggregate as target, and `unaffected`, which assigns nothing (WS-5, LRM
 -- 10.5.2.1, 10.5.3, 10.6.2.1, 10.6.3).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

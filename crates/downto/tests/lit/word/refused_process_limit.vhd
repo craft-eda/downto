@@ -2,7 +2,7 @@
 -- each part that a branch assigns, a value of each branch. The process that takes
 -- more is refused with `limit` (WS-15).
 -- RUN: downto word --max-steps 8 --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

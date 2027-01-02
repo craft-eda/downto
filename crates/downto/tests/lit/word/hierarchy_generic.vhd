@@ -2,7 +2,7 @@
 -- the unit, so where such a unit has something the design does not know, as the
 -- call of that subprogram here, every driver is refused (WS-2, LRM 6.5.4).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.mid(rtl)

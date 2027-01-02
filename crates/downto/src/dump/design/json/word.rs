@@ -99,7 +99,7 @@ structs! {
     Arm { condition, value }
     Alternative { choices, value }
     Target { of, part }
-    Item { process, target, ty, kind, start, delay, spans }
+    Item { process, target, ty, kind, start, delay, settled, spans }
     Clock { edge, data, driven, span }
     Edge { clock, direction, from, to }
     Initial { value, given }
@@ -107,7 +107,8 @@ structs! {
     Signal { signal, sources, forced, resolution }
     Forced { driving, effective }
     Merge { value, next }
-    Process { outcome, assertions }
+    Process { outcome, assertions, early }
+    EarlyRead { variable, read, assigned }
     Refusal { of, reason, span, message, unknown, drivers }
 }
 

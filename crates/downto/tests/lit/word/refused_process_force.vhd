@@ -4,7 +4,7 @@
 -- the procedure the reason is `force`, and the signal is among those left without an
 -- item, although no run reaches the call.
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

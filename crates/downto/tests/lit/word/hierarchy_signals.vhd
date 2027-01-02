@@ -4,7 +4,7 @@
 -- driver of `s` has its item: nothing that is missing can name `s` (WS-2). The
 -- attribute `foreign` of the user says nothing.
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.mid(rtl)

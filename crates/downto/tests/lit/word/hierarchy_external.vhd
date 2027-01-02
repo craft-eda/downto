@@ -2,7 +2,7 @@
 -- external name, which can denote `s` in the unit above (LRM 8.7), so where a
 -- source has one, the driver of `s` is refused (WS-2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.mid(rtl)

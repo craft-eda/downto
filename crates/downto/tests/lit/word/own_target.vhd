@@ -4,7 +4,7 @@
 -- delay, or for a port of mode `inout`. One that keeps a part inside of another
 -- value is not lowered (WS-6, WS-8, LRM 14.7.3.3).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

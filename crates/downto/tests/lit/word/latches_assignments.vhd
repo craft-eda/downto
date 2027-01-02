@@ -3,7 +3,7 @@
 -- value of another driver, so that one that takes its own value is no latch (WS-8,
 -- LRM 6.5.2, 10.5.3, 11.6, 14.7.3.3).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

@@ -4,7 +4,7 @@
 -- the alternative of the value. A value outside the subtype of a qualified expression is an
 -- error, so such an expression stays as it is (WS-9, LRM 9.2.2, 9.2.7, 9.3.5, 10.9).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

@@ -2,7 +2,7 @@
 -- where an item would not. It is refused with the names of all of them (WS-5,
 -- WS-12, LRM 11.3, RTL 6.2.1.1, 6.4).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

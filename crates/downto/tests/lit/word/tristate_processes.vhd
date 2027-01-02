@@ -2,7 +2,7 @@
 -- where the value comes by way of a variable, a function, a procedure, an alias or a
 -- loop. The last assignment decides (WS-10, LRM 10.5.2.2, 16.8.2.4.10).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

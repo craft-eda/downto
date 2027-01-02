@@ -1,7 +1,7 @@
 -- Equal expressions of a process are one entry, printed once. Those of two
 -- processes are not (WS-14, WS-15).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

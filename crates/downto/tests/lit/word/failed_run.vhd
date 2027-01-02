@@ -2,7 +2,7 @@
 -- units the error says nothing of too, so what is on stdout alone never passes for
 -- the words of a legal design (WS-13).
 -- RUN: not downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.below(rtl)

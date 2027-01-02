@@ -2,7 +2,7 @@
 -- what the packages say, so a design that calls them has its items (WS-2, LRM 16.3
 -- to 16.5). The process that calls them has none.
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

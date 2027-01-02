@@ -5,7 +5,7 @@
 -- element of a constant with a static index is what it is in the constant (WS-10, LRM
 -- 16.8.2.4.10).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

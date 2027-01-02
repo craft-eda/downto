@@ -26,6 +26,7 @@ use super::flow::{self, End, Goal, Jump, Loop, Names, Written};
 use super::parts::{Assigned, Atoms, Part, joined};
 use super::ranges::{Extent, NOT_KNOWN, VARIES, is_measure};
 use super::register::Kept;
+use super::settled::Early;
 use super::stored::{HOLD, STATE};
 use super::{
     Alone, Assigns, Data, Entries, Fault, Faults, Lost, Lower, OFF, Off, Piece, Waits, When, Why,
@@ -39,8 +40,8 @@ use crate::design::{
 use crate::word::activity::is_edge;
 use crate::word::expr::operands;
 use crate::word::model::{
-    Arm, Delay, Driven, ExprKind, Item, ItemKind, Mechanism, Reason, Start, State, StateId, Step,
-    Target,
+    Arm, Delay, Driven, EarlyRead, ExprKind, Item, ItemKind, Mechanism, Reason, Start, State,
+    StateId, Step, Target,
 };
 use crate::word::names::{
     Difference, End as NameEnd, Exprs, Name, Shape, name, name_in, overlap, shown,
@@ -93,7 +94,7 @@ pub(super) struct Outcome {
 }
 
 /// The assignments that a value is from.
-enum Origin {
+pub(super) enum Origin {
     At(SpanId),
     Of(Vec<u32>),
 }
@@ -221,6 +222,10 @@ pub(super) struct Run<'a> {
     below: Vec<ExprId>,
     pub(super) steps: u64,
     assertions: Vec<SpanId>,
+    pub early: Early,
+    /// The drivers that have a settled value, and the variables it is for.
+    pub settled: FastSet<usize>,
+    pub found: Vec<EarlyRead>,
 }
 
 /// The values of the expressions of the design in the statement that is
@@ -298,6 +303,10 @@ impl Run<'_> {
         }
     }
 
+    pub fn origins(&self) -> &[Origin] {
+        &self.origins
+    }
+
     pub fn put(&mut self, e: ExprId, value: Option<ExprId>) {
         self.values.put(e, value);
     }
@@ -343,6 +352,7 @@ impl Exprs for Now<'_, '_> {
 pub(super) struct Done {
     pub items: Vec<Item>,
     pub assertions: Vec<SpanId>,
+    pub early: Vec<EarlyRead>,
 }
 
 impl<'a> Lower<'a> {
@@ -396,6 +406,9 @@ impl<'a> Lower<'a> {
             below: spare.below,
             steps: 0,
             assertions: Vec::new(),
+            early: Early::default(),
+            settled: FastSet::default(),
+            found: Vec::new(),
         };
         let outcomes = match &kept {
             None => self.outcomes(&mut run, waits, faults),
@@ -407,7 +420,7 @@ impl<'a> Lower<'a> {
                     let all = start.iter_mut().chain(&mut outcomes).collect();
                     self.kept_when_off(&mut run, id, all, faults);
                 }
-                self.results(&mut run, id, waits, &start, &outcomes, first, faults)
+                self.results_or_settled(&mut run, id, waits, &start, outcomes, first, faults)
             }
             None => Default::default(),
         };
@@ -446,6 +459,7 @@ impl<'a> Lower<'a> {
         Some(Done {
             items: self.number_states(items, id, &run.atoms, &states, first),
             assertions: run.assertions,
+            early: run.found,
         })
     }
 
@@ -499,6 +513,7 @@ impl<'a> Lower<'a> {
         run.cases = Cases::default();
         run.origins.clear();
         run.assertions.clear();
+        run.early = Early::default();
         if run.has_call {
             run.calls = Active::default();
             self.bound.clear();
@@ -1139,6 +1154,7 @@ impl<'a> Lower<'a> {
                 }
             }
         };
+        run.keep_early(atom, slots, held);
         // Only the item of a value names its assignments.
         let origin = match held {
             Held::Value(_) => run.joined(slots.iter().map(|s| s.origin)),
@@ -1658,6 +1674,7 @@ impl<'a> Lower<'a> {
                     return self.or_fault(Err(fault), faults);
                 }
             };
+            self.read_early(run, i, x, span);
             let atom = &run.atoms.list[i].part;
             let common = atom.common(p);
             let (way, to) = (atom.way(&common), p.way(&common));
@@ -2178,6 +2195,9 @@ impl<'a> Lower<'a> {
                 delay: old.delay.or(new.delay),
                 origin,
             };
+            if !all {
+                run.keep_early(i, &[old], held);
+            }
             run.set(i, slot);
         }
         true
@@ -2250,7 +2270,7 @@ impl<'a> Lower<'a> {
     /// states. Their expressions are still among those from `first` on that no
     /// item uses.
     #[allow(clippy::too_many_arguments)]
-    fn results(
+    pub(super) fn results(
         &mut self,
         run: &mut Run<'a>,
         id: ProcessId,
@@ -2306,6 +2326,7 @@ impl<'a> Lower<'a> {
                     kind,
                     start: Start::Run,
                     delay: delay.flatten(),
+                    settled: run.settled.contains(&i),
                     spans,
                 };
                 item.operands(&mut below);
@@ -2524,7 +2545,11 @@ impl<'a> Lower<'a> {
     }
 
     /// The assignments below the origins `of`, in the order of the source.
-    fn places(&self, origins: &[Origin], of: impl Iterator<Item = Option<u32>>) -> Vec<SpanId> {
+    pub(super) fn places(
+        &self,
+        origins: &[Origin],
+        of: impl Iterator<Item = Option<u32>>,
+    ) -> Vec<SpanId> {
         let mut out = Vec::new();
         let mut seen = FastSet::default();
         let mut todo: Vec<u32> = of.flatten().collect();

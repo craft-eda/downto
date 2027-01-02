@@ -1,6 +1,6 @@
 # 0067 • A word-level stage on two rules
 
-Status: accepted, with WS-1 to WS-15 of the [specification](../spec.md) and the slices W1 to W7c of the [plan](../plan.md).
+Status: accepted, with WS-1 to WS-15 of the [specification](../spec.md) and the slices W1 to W7c of the [plan](../plan.md). [0076](0076-variables-read-before-assigned.md) amends it for variables that a process reads before it assigns them.
 
 LRM stands for IEEE Std 1076-2008, RTL for IEEE Std 1076.6-2004, the standard for register transfer level synthesis from VHDL.
 

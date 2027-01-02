@@ -1,7 +1,7 @@
 -- A condition or value for some alternatives of a case statement has `others` for the
 -- rest, also where the last alternative of the source has choices of its own (WS-8, WS-9, LRM 10.9).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

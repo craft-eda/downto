@@ -3,7 +3,7 @@
 -- instance of a component that is bound to no design entity is no missing part, as
 -- its elaboration has no effect (WS-2, LRM 14.5.4).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.mid(rtl)

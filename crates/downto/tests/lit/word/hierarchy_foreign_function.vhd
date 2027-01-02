@@ -1,7 +1,7 @@
 -- As in `hierarchy_foreign_file`, for a condition that a subprogram outside VHDL
 -- gives (WS-2, LRM 11.8, 20.4.2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.mid(rtl)

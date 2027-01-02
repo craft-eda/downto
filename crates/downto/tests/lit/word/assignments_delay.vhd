@@ -2,7 +2,7 @@
 -- limit, which is the delay where the source gives none. A delay of zero is
 -- none (WS-4, LRM 10.5.2.1, 10.5.2.2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

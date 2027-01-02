@@ -1,7 +1,7 @@
 -- A unit stands once for all its instances, and a generate statement gives the
 -- processes of each value of its parameter (WS-1, WS-13).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.leaf(rtl)

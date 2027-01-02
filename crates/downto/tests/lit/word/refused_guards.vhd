@@ -4,7 +4,7 @@
 -- the value, null behind an edge or in a latch for a signal that does not keep its
 -- value, and what a later version lowers (WS-10, WS-12).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

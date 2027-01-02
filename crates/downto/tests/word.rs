@@ -10,6 +10,7 @@
 //! model of the sequential statements ([`processes`]), and those with edges by a
 //! model of the simulation cycle ([`registers`]).
 use downto::SourceId;
+use downto::base::strict;
 use downto::api::{Severity, ElabRequest, Session, WordLimits, WordReport};
 use downto::design::{
     self, BaseType, BinaryOp, Bounds, Callee, Choice, DesignUnit, Direction, Elements, ExprId,
@@ -31,6 +32,8 @@ mod ranges;
 mod registers;
 #[path = "word/guards.rs"]
 mod guards;
+#[path = "word/settled.rs"]
+mod settled;
 #[path = "word/impedance.rs"]
 mod impedance;
 #[path = "word/instances.rs"]
@@ -142,6 +145,7 @@ pub fn check_report(report: &WordReport) -> Counts<'static> {
         for (i, p) in w.processes.iter().enumerate() {
             let list = match &p.outcome {
                 Outcome::Refused(r) => {
+                    assert!(p.early.is_empty(), "a refused process with settled values");
                     assert_eq!(r.index(), refused);
                     refused += 1;
                     let r = &w.refusals[r.index()];
@@ -160,6 +164,15 @@ pub fn check_report(report: &WordReport) -> Counts<'static> {
                 Outcome::Items(list) => list,
             };
             *counts.entry("items").or_default() += 1;
+            // A value is settled because of some variable, which has a warning.
+            let has_settled = list.iter().any(|i| w.items[i.index()].settled);
+            assert_eq!(has_settled, !p.early.is_empty());
+            for e in &p.early {
+                let at = d.span(e.read);
+                assert!(warnings.contains(&(at.start, at.end, strict::EARLY_VARIABLE)));
+                let kind = &u.objects[e.variable.index()].kind;
+                assert!(matches!(kind, ObjectKind::Variable { shared: false }));
+            }
             let mut targets = Vec::new();
             for id in list {
                 assert_eq!(id.index(), next);
@@ -195,6 +208,19 @@ pub fn check_report(report: &WordReport) -> Counts<'static> {
                     ItemKind::Tristate { enable, data, .. } => vec![*enable, *data],
                     _ => values.clone(),
                 };
+                if item.settled {
+                    let mut todo = todo.clone();
+                    let mut seen = HashSet::new();
+                    while let Some(x) = todo.pop() {
+                        if seen.insert(x) {
+                            let kind = &w.exprs[x.index()].kind;
+                            assert!(!matches!(kind, ExprKind::State(_)), "a state in {item:?}");
+                            kind.operands(&mut todo);
+                        }
+                    }
+                    let form = &item.kind;
+                    assert!(matches!(form, ItemKind::Assign { .. } | ItemKind::Tristate { .. }));
+                }
                 if let (Driven::State(s), false) = (item.target.of, matches!(item.kind, ItemKind::Assign { .. })) {
                     let mut todo = values.clone();
                     let mut seen = HashSet::new();
@@ -1664,7 +1690,7 @@ const SHAPES: &[(&str, Gives)] = {
         ("process begin y <= a; wait for 1 ns; end process;", Refused(Wait)),
         ("process begin wait until rising_edge(c); y <= a; wait until rising_edge(c); end process;",
             Refused(Wait)),
-        ("process (all) variable x : std_logic; begin y <= x; x := a; end process;", Refused(Unsettled)),
+        ("process (all) variable x : std_logic; begin y <= x; x := a; end process;", Items(1)),
         ("process (all) begin y <= f(a); end process;", Items(1)),
         ("process (all) begin for j in 0 to 1 loop o.g(j) <= a; end loop; end process;", Items(2)),
         ("process (all) begin y <= '0'; for j in v'range loop next when v(j) = '0'; y <= a; \
@@ -2739,7 +2765,7 @@ fn an_assertion_in_a_procedure_is_listed_once() {
 #[test]
 fn words_have_a_json_form() {
     use downto::word::{
-        Alternative, Anonymous, AnonymousId, Arm, Assignment, Associated, Clock, Delay, Edge, EdgeDirection, Expr, Forced, Initial, Item, ItemId,
+        Alternative, Anonymous, AnonymousId, Arm, Assignment, Associated, Clock, Delay, EarlyRead, Edge, EdgeDirection, Expr, Forced, Initial, Item, ItemId,
         Mechanism, Off, Part, Process, Refusal, RefusalId, Signal, Source, Start, State, StateId,
         Step, Target, Merge, Rule,
     };
@@ -2771,6 +2797,7 @@ fn words_have_a_json_form() {
             part: vec![Selector::Index(vec![2]), Selector::Field(1), Selector::Slice(range)],
         },
         ty,
+        settled: matches!(kind, ItemKind::Assign { .. }),
         kind,
         start,
         delay,
@@ -2964,10 +2991,16 @@ fn words_have_a_json_form() {
             Process {
                 outcome: Outcome::Items((0..5).map(ItemId).collect()),
                 assertions: vec![at],
+                early: vec![EarlyRead {
+                    variable: ObjectId(0),
+                    read: at,
+                    assigned: at,
+                }],
             },
             Process {
                 outcome: Outcome::Refused(RefusalId(0)),
                 assertions: Vec::new(),
+                early: Vec::new(),
             },
         ],
         anonymous: vec![
@@ -3012,7 +3045,8 @@ fn words_have_a_json_form() {
             format!(
                 "{{\"process\":0,\"target\":{{\"of\":{{\"state\":0}},\"part\":[{{\"index\":[2]}},\
                  {{\"field\":1}},{{\"slice\":[3,\"downto\",0]}}]}},\"type\":0,\"kind\":{kind},\
-                 \"start\":{start},\"delay\":{delay},\"spans\":[@]}}"
+                 \"start\":{start},\"delay\":{delay},\"settled\":{},\"spans\":[@]}}",
+                kind.starts_with("{\"assign\"")
             )
         };
         list.iter().map(of).collect::<Vec<_>>().join(",")
@@ -3106,8 +3140,9 @@ fn words_have_a_json_form() {
          {\"function\":{\"function\":0,\"values\":[0,1],\
          \"merges\":[{\"value\":null,\"next\":[1,1]},{\"value\":1,\"next\":[null,1]}]}},{\"refused\":19}]}}]"
             .into(),
-        "\"processes\":[{\"outcome\":{\"items\":[0,1,2,3,4]},\"assertions\":[@]},\
-         {\"outcome\":{\"refused\":0},\"assertions\":[]}]"
+        "\"processes\":[{\"outcome\":{\"items\":[0,1,2,3,4]},\"assertions\":[@],\
+         \"early\":[{\"variable\":0,\"read\":@,\"assigned\":@}]},\
+         {\"outcome\":{\"refused\":0},\"assertions\":[],\"early\":[]}]"
             .into(),
         "\"anonymous\":[{\"of\":{\"block\":{\"region\":1,\"connection\":2}},\"object\":OBJECT,\
          \"outcome\":{\"items\":[]}},{\"of\":{\"instance\":{\"instance\":2,\"connection\":3}},\
@@ -3126,7 +3161,8 @@ fn words_have_a_json_form() {
     let text = dump::word(&report);
     let tail = text.split_once("items 0, 1, 2, 3, 4\n").unwrap().1;
     let (tail, at) = (tail.replace("state 0(2).1(3 downto 0) : type 0", "T"), "t.vhd:46..49");
-    let expected = "    item 0: assign T, start run, from @
+    let expected = "    read before assigned: p0 at @, assigned at @
+    item 0: assign T, start run, settled, from @
       data: null
     item 1: register T, start wait on null, transport after 5 fs, from @
       async state 0: hold

@@ -3,7 +3,7 @@
 -- every other value where the source asks for an event and a level (WS-7, LRM
 -- 5.2.6, 16.2.4, 16.7, RTL 6.1.1, 6.1.2).
 -- RUN: downto word --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

@@ -2,7 +2,7 @@
 -- the next one begins with a full budget. A step is an assignment executed or
 -- a value joined (WS-15).
 -- RUN: downto word --max-steps 4 --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: downto-word 1
+-- CHECK: downto-word 2
 -- CHECK-NEXT: downto-design 5
 -- CHECK-NEXT: top: work.top(rtl)
 -- CHECK: unit 0: work.top(rtl)

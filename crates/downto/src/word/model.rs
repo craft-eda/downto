@@ -281,6 +281,11 @@ pub struct Item {
     pub kind: ItemKind,
     pub start: Start,
     pub delay: Option<Delay>,
+    /// Whether the value is the settled one of a process that reads a variable
+    /// before it assigns it (WS-5): that which the driver has once the process
+    /// has run again for the same signals until nothing changes. The source
+    /// gives it that value in a later run, and not in the same cycle.
+    pub settled: bool,
     /// The assignments that contribute to it.
     pub spans: Vec<SpanId>,
 }
@@ -480,6 +485,21 @@ pub struct Process {
     /// The places of the assertion and report statements that no item stands
     /// for; none of a process that is refused.
     pub assertions: Vec<SpanId>,
+    /// The variables that it reads before it assigns them and that a settled
+    /// item depends on, in the order of their reads; none of a process that is
+    /// refused.
+    pub early: Vec<EarlyRead>,
+}
+
+/// A variable that a process without an edge reads before it assigns it, so
+/// that the read has the value of the run before (WS-5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EarlyRead {
+    pub variable: ObjectId,
+    /// The first read that has that value, on some path at least.
+    pub read: SpanId,
+    /// The first assignment of the value that a run leaves.
+    pub assigned: SpanId,
 }
 
 /// The items of a process, or its refusal.
