@@ -1106,7 +1106,7 @@ impl<'a> Build<'a> {
     }
 
     /// The range of the first index of an array subtype.
-    fn array_type(&self, t: &Known<TypeId>) -> Option<IndexRange> {
+    pub(super) fn array_type(&self, t: &Known<TypeId>) -> Option<IndexRange> {
         let Known::Known(t) = t else {
             return None;
         };

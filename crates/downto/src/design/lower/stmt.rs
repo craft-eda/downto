@@ -916,9 +916,10 @@ impl<'a> Build<'a> {
             Ok(c) => c,
             Err(u) => return Ok(self.stmt(StmtKind::Unknown(u), span)),
         };
+        let target = self.target(x, span)?;
         let to = Assigned {
-            target: self.target(x, span)?,
-            sub: self.target_sub(x)?,
+            target,
+            sub: self.target_sub(x, target)?,
             how,
             span,
         };
