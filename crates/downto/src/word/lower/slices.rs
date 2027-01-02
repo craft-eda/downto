@@ -75,13 +75,7 @@ impl<'a> Lower<'a> {
             Bounds::Static(r) => Some(length(r)),
             Bounds::Dynamic(r) => self.between(r),
         };
-        let own = match &self.out.exprs[x.index()].kind {
-            ExprKind::Design(design::ExprKind::Slice {
-                range: Bounds::Dynamic(r),
-                ..
-            }) => self.between(r),
-            _ => self.extent(entries, x).length(),
-        };
+        let own = self.count_of(entries, x);
         match (between, own) {
             (Some(n), Some(own)) if n != own => {
                 let message = format!(
@@ -96,6 +90,34 @@ impl<'a> Lower<'a> {
                 later(faults, span, NO_COUNT);
                 None
             }
+        }
+    }
+
+    /// The values that tell the number of elements of the slice `r` or of the
+    /// value `x` that is assigned to it, if these are not known to have the same
+    /// number in every execution.
+    pub(super) fn lengths_of(&self, entries: &Entries, r: &Bounds, x: ExprId) -> Vec<ExprId> {
+        let mut out = Vec::new();
+        if let Bounds::Dynamic(r) = r
+            && self.between(r).is_none()
+        {
+            crate::word::expr::range_operands(r, &mut out);
+        }
+        if self.count_of(entries, x).is_none() {
+            out.push(x);
+        }
+        out
+    }
+
+    /// How many elements the array `x` has, if that is the same in every execution
+    /// without an error.
+    pub(super) fn count_of(&self, entries: &Entries, x: ExprId) -> Option<i128> {
+        match &self.out.exprs[x.index()].kind {
+            ExprKind::Design(design::ExprKind::Slice {
+                range: Bounds::Dynamic(r),
+                ..
+            }) => self.between(r),
+            _ => self.extent(entries, x).length(),
         }
     }
 

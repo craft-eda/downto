@@ -9,6 +9,7 @@
 //! the same. In the end each choice by such conditions on one selector is a
 //! `case` with its choices again.
 use super::process::Run;
+use super::settled::Check;
 use super::{Faults, Lower, later, same};
 use crate::base::FastMap;
 use crate::design::{
@@ -131,7 +132,11 @@ impl<'a> Lower<'a> {
         }
         let mut conditions = Vec::with_capacity(others.len());
         for a in others {
-            conditions.push(x.map(|x| self.chosen_by(run, matching, x, &a.choices, span)));
+            let c = x.map(|x| self.chosen_by(run, matching, x, &a.choices, span));
+            if let Some(c) = c {
+                self.note(run, Check::Operation(c));
+            }
+            conditions.push(c);
         }
         if let Some(all) = conditions.iter().copied().collect::<Option<Vec<_>>>()
             && !all.is_empty()
@@ -336,21 +341,17 @@ impl<'a> Lower<'a> {
         // `and` and `or` of BOOLEAN evaluate their right operand only where the
         // left one does not decide (LRM 9.2.2). Where the right one decides, every
         // execution in which the left one is no error has its value.
-        if let design::ExprKind::Call(c) = &kind
-            && let (Callee::Operation(Operation::Binary(op)), [Some(a), Some(b)]) =
+        if let design::ExprKind::Call(c) = &kind {
+            if let Some(x) = self.deciding(c, ty, &|x| x) {
+                return Some(x);
+            }
+            if let (Callee::Operation(Operation::Binary(op)), [Some(a), Some(b)]) =
                 (&c.callee, c.arguments.as_slice())
-            && matches!(op, BinaryOp::And | BinaryOp::Or)
-            && self.is_boolean(ty)
-        {
-            let decides = |x: ExprId| match self.constant(x) {
-                Some(Value::Integer(i)) => Some((*i != 0) == (*op == BinaryOp::Or)),
-                _ => None,
-            };
-            match (decides(*a), decides(*b)) {
-                (Some(true), _) => return Some(*a),
-                (_, Some(true)) => return Some(*b),
-                (Some(false), _) if self.boolean() == Some(ty) => return Some(*b),
-                _ => {}
+                && matches!(op, BinaryOp::And | BinaryOp::Or)
+                && self.boolean() == Some(ty)
+                && self.constant(*a).is_some()
+            {
+                return Some(*b);
             }
         }
         let ty = self.fixed_ranges(&run.entries, &mut kind, ty);
@@ -364,6 +365,29 @@ impl<'a> Lower<'a> {
             kind = design::ExprKind::Value(v);
         }
         Some(self.entry(&mut run.entries, ty, ExprKind::Design(kind), span))
+    }
+
+    /// The operand of an `and` or `or` of BOOLEAN that alone decides about the
+    /// result, each with the value that `of` gives.
+    pub(super) fn deciding(
+        &self,
+        c: &design::Call,
+        ty: TypeId,
+        of: &dyn Fn(ExprId) -> ExprId,
+    ) -> Option<ExprId> {
+        let (Callee::Operation(Operation::Binary(op)), [Some(a), Some(b)]) =
+            (&c.callee, c.arguments.as_slice())
+        else {
+            return None;
+        };
+        if !matches!(op, BinaryOp::And | BinaryOp::Or) || !self.is_boolean(ty) {
+            return None;
+        }
+        let decides = |x: &&ExprId| match self.constant(of(**x)) {
+            Some(Value::Integer(i)) => (*i != 0) == (*op == BinaryOp::Or),
+            _ => false,
+        };
+        [a, b].into_iter().find(decides).copied()
     }
 
     /// The value of an operation whose operands are static.

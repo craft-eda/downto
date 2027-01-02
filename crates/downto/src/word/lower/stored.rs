@@ -693,7 +693,7 @@ impl<'a> Lower<'a> {
                             self.entry(&mut run.entries, ty, ExprKind::Design(kind), span)
                         }
                         None => match self.element(&kind) {
-                            Some(x) => x,
+                            Some((_, x)) => x,
                             None => self.entry(&mut run.entries, ty, kind, span),
                         },
                     };
@@ -737,8 +737,8 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The element of an aggregate that an index or field names.
-    pub(super) fn element(&self, kind: &ExprKind) -> Option<ExprId> {
+    /// The element of an aggregate that an index or field names, and its choice.
+    pub(super) fn element(&self, kind: &ExprKind) -> Option<(Choice, ExprId)> {
         let of = |x: ExprId| match &self.out.exprs[x.index()].kind {
             ExprKind::Design(k) => Some(k),
             _ => None,
@@ -761,7 +761,7 @@ impl<'a> Lower<'a> {
         };
         // The index values of an aggregate are those of its subtype.
         let found = list.iter().find(|a| a.choices.contains(&choice))?;
-        Some(found.value)
+        Some((choice, found.value))
     }
 
     /// The value of `x`, which reads states alone, at the start of the

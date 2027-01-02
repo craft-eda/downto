@@ -26,6 +26,8 @@ fn design(on: &str, declarations: &str, statements: &str) -> String {
          signal ps : pairs;\n\
          procedure both(p : in std_logic; variable q, r : inout std_logic) is\n\
          begin r := q; q := p; end procedure;\n\
+         type nums is array (0 to 3) of integer range 0 to 3;\n\
+         signal ks : nums;\n\
          begin\nprocess ({on})\n{declarations}\nbegin\n{statements}\nend process;\n\
          end architecture;\n"
     )
@@ -198,6 +200,58 @@ fn a_settled_value_is_that_of_repeated_statements() {
             &["l: select (en = '1'): 0, t: 1, else 2"],
             &["m: (o / i)"],
         ),
+        // A condition from the run before selects values that fit.
+        ("variable r : std_logic;", "if r = '1' then k <= i; else k <= 0; end if; r := b;", 2,
+            &["k: select (b = '1'): i, else 0"], &[]),
+        ("variable r : std_logic;", "if r = '1' then k <= 3 - i; else k <= (i + j) mod 3; end if; r := b;", 2,
+            &["k: select (b = '1'): (3 - i), else ((i + j) mod 3)"], &[]),
+        ("variable r : std_logic; variable q : integer range 0 to 3;",
+            "if r = '1' then q := i; else q := 3; end if; y <= d(q); r := b;", 2,
+            &["y: d((select (b = '1'): i, else 3))"], &[]),
+        // The source evaluates these in each run, whatever the variable has.
+        ("variable r : std_logic; variable q : integer;",
+            "q := o / i; if r = '1' then m <= q; else m <= 0; end if; r := b;", 2,
+            &["m: select (b = '1'): (o / i), else 0"], &[]),
+        ("variable r : std_logic; variable q : integer range 0 to 3;",
+            "q := o; m <= q when r = '1' else 0; r := b;", 2,
+            &["m: select (b = '1'): o, else 0"], &[]),
+        ("variable r : std_logic;", "k <= i - 1; y <= r; r := b;", 2, &["y: b"], &["k: (i - 1)"]),
+        // The path behind the join does not depend on the variable.
+        ("variable r : std_logic;", "if r = '1' then y <= a; else y <= b; end if; k <= i - 1; r := b;", 2,
+            &["y: select (b = '1'): a, else b"], &["k: (i - 1)"]),
+        ("variable r : std_logic;",
+            "y <= a; for q in 0 to 1 loop next when r = '1'; y <= b; end loop; k <= i - 1; r := b;", 2,
+            &["y: select expr 6: (select expr 6: a, else b), else b"], &["k: (i - 1)"]),
+        // Checks that are dropped, and hold for each value.
+        ("variable r : integer range 0 to 3; variable q : integer range 0 to 6;", "q := r + j; m <= q; r := i;", 2,
+            &["m: (i + j)"], &[]),
+        ("variable r : integer range 0 to 3;\nfunction f(p : integer range -3 to 3) return natural is\n\
+            begin return p + 3; end function;", "m <= f(r - j); r := i;", 2, &["m: ((i - j) + 3)"], &[]),
+        // An assertion has no result.
+        ("variable r : integer range 0 to 3;", "assert 3 / r = 1; k <= r; r := i;", 2, &["k: i"], &[]),
+        // Slices with bounds that are not static.
+        ("variable r : std_logic_vector(1 downto 0);", "w <= d; w(j + 1 downto j) <= r; r := e(1 downto 0);", 2,
+            &["w: d with ((j + 1) downto j) => e(1 downto 0)"], &[]),
+        ("variable r : std_logic_vector(3 downto 0);", "w <= d; w(j + 1 downto j) <= r(k + 1 downto k); r := e;", 2,
+            &["w: d with ((j + 1) downto j) => e((k + 1) downto k) as type 14"], &[]),
+        ("variable r : integer range 0 to 2;",
+            "w <= d; w(r + 1 downto r) <= e(1 downto 0); r := i mod 3;", 2,
+            &["w: d with ((expr 6 + 1) downto expr 6) => e(1 downto 0)"], &[]),
+        ("variable r : integer range 0 to 2;",
+            "w <= d; w(1 downto 0) <= e(r + 1 downto r); r := i mod 3;", 2,
+            &["w(1 downto 0): e((expr 6 + 1) downto expr 6) as type 13"], &["w(3 downto 2): d(3 downto 2)"]),
+        // Each transport delay leaves the transaction of the last run alone.
+        ("variable r : std_logic;", "y <= transport r xor b after 2 ns; r := a;", 2, &["y: xor(a, b)"], &[]),
+        ("variable r : std_logic;", "y <= reject 0 ns inertial r xor b after 2 ns; r := a;", 2, &["y: xor(a, b)"], &[]),
+        ("variable r : std_logic;", "y <= r; z <= b after 2 ns; r := a;", 0, &["y: a"], &["z: b"]),
+        // The value does not depend on the variable: the item is that of the
+        // source, and only the one of another driver is settled. Without the rule
+        // the choice stays, so there is nothing to compare with.
+        ("variable r : std_logic;", "if r = '1' then y <= b; else y <= b; end if; z <= r; r := a;", 0,
+            &["z: a"], &["y: b"]),
+        ("variable r : std_logic;", "if r = '1' then y <= b; else y <= b; end if; r := a;", 0, &[], &["y: b"]),
+        ("variable r : std_logic;", "y <= r; if r = '1' then z <= n; else z <= n; end if; n <= b; r := a;", 0,
+            &["y: a"], &["z: n", "n: b"]),
         // Another driver that reads a signal of the process.
         ("variable r : std_logic;", "y <= r; n <= b; z <= n; r := a;", 2, &["y: a"], &["z: n", "n: b"]),
     ];
@@ -233,6 +287,8 @@ fn what_does_not_settle_is_refused() {
     const ERROR: &str = "an operation can be an error that the process does not have";
     const AGAIN: &str = "can change in a second run for the same signals";
     const OWN: &str = "which the process drives itself";
+    const DELAY: &str = "has a pulse rejection limit";
+    const BIT: &str = "variable r : std_logic;";
     let cases: &[(&str, &str, &str, &str)] = &[
         ("all", "variable r : std_logic;", "y <= r; r := r xor a;", AGAIN),
         ("all", "variable r, q : std_logic;", "y <= r; r := q; q := r and a;", AGAIN),
@@ -271,6 +327,89 @@ fn what_does_not_settle_is_refused() {
         ("all", "variable r : boolean;", "if r then w <= d(7 downto 4); else w <= d; end if; r := t;", ERROR),
         ("all", "variable r : integer range 0 to 3;",
             "case r is when 0 => m <= 0; when others => m <= o / i; end case; r := i;", ERROR),
+        // A value that a condition from the run before selects, and that does not
+        // fit the target.
+        ("all", BIT, "if r = '1' then k <= i - 1; else k <= 0; end if; r := b;", ERROR),
+        ("all", BIT, "if r = '1' then k <= 0; else k <= i - 1; end if; r := b;", ERROR),
+        ("all", BIT, "k <= 0; if r = '1' then k <= i - 1; end if; r := b;", ERROR),
+        ("all", BIT, "case r is when '1' => k <= i - 1; when others => k <= 0; end case; r := b;", ERROR),
+        ("all", BIT, "k <= 0; if a = '1' then if r = '1' then k <= i - 1; end if; end if; r := b;", ERROR),
+        ("all", BIT, "k <= 0; if r = '1' then if a = '1' then k <= i - 1; end if; end if; r := b;", ERROR),
+        ("all", BIT, "if a = '1' then k <= 1; elsif r = '1' then k <= i - 1; else k <= 0; end if; r := b;", ERROR),
+        // The source looks at the second condition only where the first is not.
+        ("all", BIT, "if r = '1' then k <= 1; elsif i / j = 1 then k <= 2; else k <= 0; end if; r := b;", ERROR),
+        ("all", BIT, "k <= i - 1 when r = '1' else 0; r := b;", ERROR),
+        ("all", BIT, "h <= (0, a); if r = '1' then h.f <= i - 1; end if; r := b;", ERROR),
+        ("all", BIT, "h <= (i - 1, a) when r = '1' else (0, a); r := b;", ERROR),
+        ("all", BIT, "ks <= (others => 0); if r = '1' then ks(1) <= i - 1; end if; r := b;", ERROR),
+        ("all", BIT, "ks <= (others => 0); if r = '1' then ks(j) <= i - 1; end if; r := b;", ERROR),
+        ("all", BIT, "ks <= (others => 0); if r = '1' then ks(i - 1) <= 1; end if; r := b;", ERROR),
+        ("all", BIT, "ks <= (others => i - 1) when r = '1' else (others => 0); r := b;", ERROR),
+        ("all", BIT, "if r = '1' then (k, y) <= num'(i - 1, a); else k <= 0; y <= b; end if; r := b;", ERROR),
+        ("all", BIT, "if r = '1' then k <= to_integer(u); else k <= 0; end if; r := b;", ERROR),
+        ("all", BIT, "if r = '1' then k <= o; else k <= 0; end if; r := b;", ERROR),
+        ("all", "variable r : std_logic; variable q : integer;",
+            "if r = '1' then q := i - 1; else q := 0; end if; y <= d(q); r := b;", ERROR),
+        // Behind a jump, and in a call.
+        ("all", BIT, "k <= 0; for q in 0 to 1 loop exit when r = '1'; k <= i - 1; end loop; r := b;", ERROR),
+        ("all", "variable r : std_logic;\nprocedure p is begin if r = '1' then return; end if; k <= i - 1; \
+            end procedure;", "k <= 0; p; r := b;", ERROR),
+        ("all", "variable r : boolean;\nfunction f(p : integer) return boolean is begin return 3 / p = 1; \
+            end function;", "s <= r and f(i); r := t;", ERROR),
+        ("all", "variable r : boolean;\nfunction f(p : integer) return boolean is begin return 3 / p = 1; \
+            end function;", "if r then k <= 1; elsif f(i) then k <= 2; else k <= 0; end if; r := t;", ERROR),
+        // Checks of subtypes that the settled value does not have.
+        ("all", "variable r, q : integer range 0 to 3;", "q := r + j; m <= q; r := i;", ERROR),
+        ("all", "variable r, q : integer range 0 to 3;", "q := r + j; q := 0; m <= r; r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3; variable q : num;", "q.g := a; q.f := r + j; m <= q.f; r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3; variable q : nums;",
+            "q := (others => 0); q(j) := r + 1; m <= q(0); r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3; variable q : nums;",
+            "q := (others => 0); q(r + 1) := 1; q := (others => 1); m <= q(0) + r; r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3; variable q : num;",
+            "q := (r + j, a); m <= q.f; r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3; variable q : integer range 0 to 2; variable p : std_logic;",
+            "(q, p) := num'(r, a); m <= q; r := i;", ERROR),
+        // The index of a name in a variable.
+        ("all", "variable r : integer range 0 to 3; variable q : std_logic_vector(3 downto 0);",
+            "q := d; y <= q(r + 1); r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3;\nfunction f(p : integer range 0 to 3) return integer is\n\
+            begin return p; end function;", "m <= f(r + j); r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3;\nsubtype low is integer range 0 to 3;\n\
+            function f(p : integer) return low is begin return p; end function;",
+            "m <= f(r + j); r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3;\nfunction f(p : integer) return integer is\n\
+            variable q : integer range 0 to 3; begin q := p; return q; end function;",
+            "m <= f(r + j); r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3;\nfunction f(p : integer) return integer is\n\
+            variable q : integer range 0 to 3 := p; begin return q; end function;",
+            "m <= f(r + j); r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3;\nfunction f(p : integer) return integer is\n\
+            constant q : integer range 0 to 3 := p; begin return q; end function;",
+            "m <= f(r + j); r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3; variable q : integer;\n\
+            procedure f(p : in integer range 0 to 3; variable q : out integer) is begin q := p; end procedure;",
+            "f(r + j, q); m <= q; r := i;", ERROR),
+        ("all", "variable r, q : integer range 0 to 3;\n\
+            procedure f(p : in integer; variable q : out integer) is begin q := p; end procedure;",
+            "f(r + j, q); m <= q; r := i;", ERROR),
+        // One that no driver depends on.
+        ("all", "variable r : std_logic; variable q : integer;", "y <= r; q := q + 1; r := b;", ERROR),
+        // Slices whose bounds or whose length the source checks.
+        ("all", "variable r : integer range 0 to 3;",
+            "w <= d; w(r + 1 downto r) <= e(1 downto 0); r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3;",
+            "w <= d; w(1 downto 0) <= e(r + 1 downto r); r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3;",
+            "w <= d; w(j + 1 downto j)(r) <= a; r := i;", ERROR),
+        ("all", "variable r : integer range 0 to 3;",
+            "w <= d; w(r downto j) <= e(1 downto 0); r := i;", ERROR),
+        ("all", BIT, "w <= d; if r = '1' then w(i downto j) <= e(1 downto 0); end if; r := b;", ERROR),
+        ("all", BIT, "w <= d; if r = '1' then w(1 downto 0) <= e(i downto j); end if; r := b;", ERROR),
+        // The value of the first run for the same signals would remove one that is
+        // still to come (LRM 10.5.2.2).
+        ("all", BIT, "y <= r xor b after 2 ns; r := a;", DELAY),
+        ("all", BIT, "y <= reject 1 ns inertial r xor b after 2 ns; r := a;", DELAY),
     ];
     let mut failed = String::new();
     for (on, declarations, statements, why) in cases {
@@ -278,7 +417,8 @@ fn what_does_not_settle_is_refused() {
         check_report(&report);
         let refusals = &report.units[0].refusals;
         let message = refusals.first().map(|r| (r.reason.word(), r.message.as_str()));
-        if !message.is_some_and(|(word, m)| word == "unsettled" && m.contains(why)) {
+        let reason = if *why == DELAY { "delay" } else { "unsettled" };
+        if !message.is_some_and(|(word, m)| word == reason && m.contains(why)) {
             let _ = writeln!(failed, "{statements}\n  {message:?}");
         }
     }
@@ -329,6 +469,60 @@ fn the_first_early_read_is_told() {
         let list: Vec<_> = list.map(|(_, d)| (d.span.range.start, d.related[0].0.range.start)).collect();
         assert_eq!(list, [(at[0], at[1])], "{text}");
     }
+}
+
+/// A variable is named if the settled value of a driver depends on it, and no
+/// other one.
+#[test]
+fn only_variables_of_settled_values_are_told() {
+    let two = "variable r, q : std_logic;";
+    let cases: &[(&str, &str, &[&str])] = &[
+        (two, "if r = '1' then y <= q; else y <= q; end if; q := b; r := a;", &["q"]),
+        // The same value of two variables: the driver has it from both.
+        ("variable r, q, p : std_logic;",
+            "if r = '1' then y <= q; else y <= p; end if; q := b; p := b; r := a;", &["q", "p"]),
+        // The last condition chooses what is there without it.
+        (two, "if en = '1' then y <= r; elsif q = '1' then y <= b; else y <= b; end if; q := a; r := c;", &["r"]),
+        (two, "if q = '1' then y <= b; elsif en = '1' then y <= r; else y <= b; end if; q := a; r := c;", &["r", "q"]),
+        // A condition that the run decides, and the value it excludes.
+        (two, "if r = '1' then y <= a; else y <= q; end if; q := b; r := '1';", &["r"]),
+        (two, "if r = '0' then y <= q; else y <= a; end if; q := b; r := '1';", &["r"]),
+        ("variable r, q : boolean;", "s <= r and q; q := t; r := false;", &["r"]),
+        ("variable r, q : boolean;", "s <= r and q; q := false; r := t;", &["q"]),
+        ("variable r, q : boolean;", "s <= r or q; q := t; r := false;", &["r", "q"]),
+        // One that only a dropped variable, or one without a driver, depends on.
+        (two, "y <= r; z <= a; if q = '1' then n <= b; else n <= b; end if; r := b; q := a;", &["r"]),
+        ("variable r, q, p : std_logic;", "p := q; y <= r; r := b; q := a;", &["r"]),
+        // The elements that are not read, where the item has the one that is.
+        ("variable r, q : std_logic; variable p : std_logic_vector(1 downto 0);",
+            "y <= p(1); p := (1 => r, 0 => q); r := a; q := b;", &["p", "r"]),
+        ("variable r, q : std_logic; variable p : pair;",
+            "y <= p.f; p := (f => r, g => (others => q)); r := a; q := b;", &["p", "r"]),
+        ("variable r, q : std_logic; variable p : pair;",
+            "w <= p.g; p := (f => r, g => (others => q)); r := a; q := b;", &["p", "q"]),
+        ("variable r, q : std_logic; variable p : pair;",
+            "y <= p.f; p := (r, (others => q)); r := a; q := b;", &["p", "r", "q"]),
+        ("variable r, q : std_logic; variable p, o : pair;",
+            "y <= p.f; p := o; if en = '1' then o := (r, d); else o := (q, e); end if; r := a; q := b;",
+            &["p", "o", "r", "q"]),
+    ];
+    let mut failed = String::new();
+    for (declarations, statements, names) in cases {
+        let report = words(&design("all", declarations, statements));
+        check_report(&report);
+        let (d, w) = (&report.design.units[0], &report.units[0]);
+        let mut found: Vec<&str> = (w.processes[0].early.iter())
+            .map(|e| d.unit.objects[e.variable.index()].name.as_str())
+            .collect();
+        let mut names = names.to_vec();
+        found.sort_unstable();
+        names.sort_unstable();
+        if found != names {
+            let refused = w.refusals.first().map(|r| &r.message);
+            let _ = writeln!(failed, "{statements}\n  {found:?}\n  {refused:?}");
+        }
+    }
+    assert!(failed.is_empty(), "{failed}");
 }
 
 /// A long chain of variables takes work that grows with its length and no

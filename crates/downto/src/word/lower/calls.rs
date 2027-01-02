@@ -14,6 +14,8 @@
 use super::flow::{Goal, Names};
 use super::parts::{Assigned, Part};
 use super::process::{Held, New, Run, Slot, Task};
+use super::settled::Check;
+use super::stored::STATE;
 use super::{Body, Call, Callee, Class, Faults, Lower, Piece, edges, later};
 use crate::base::{FastMap, FastSet};
 use crate::design::{
@@ -53,8 +55,9 @@ pub(super) struct Steps(u32, u32);
 /// What is left to do for a call.
 #[derive(Clone, Copy)]
 pub(super) enum Do<'a> {
-    /// Execute the calls before a statement or expression.
-    Steps(Steps),
+    /// Execute the calls before a statement or expression. A variable from
+    /// before the run decides about those before the step with the number.
+    Steps(Steps, usize),
     /// Elaborate the local objects of the innermost call.
     Locals(&'a [ObjectId]),
     /// Give one of them its value, whose calls are done.
@@ -99,6 +102,8 @@ pub(super) struct Activation {
     function: Option<usize>,
     shared: usize,
     outer: Option<SpanId>,
+    /// Whether a variable from before the run decides about it.
+    late: bool,
     /// The variables that get the values of parameters in the end.
     out: Vec<Out>,
 }
@@ -132,6 +137,15 @@ pub(super) struct Active {
     shared: Vec<Shared>,
     /// Whether an assertion is looked at.
     pub asserts: bool,
+}
+
+impl Active {
+    /// Whether a variable from before the run decides about the innermost call,
+    /// if none of the `frames` is in it.
+    pub fn around(&self, frames: usize) -> Option<bool> {
+        let a = self.list.last().filter(|a| a.frames == frames)?;
+        Some(a.late)
+    }
 }
 
 impl Calls {
@@ -527,6 +541,22 @@ impl<'a> Lower<'a> {
         matches!(kind, TypeKind::Enumeration { .. }).then_some((*a, *b, *op == BinaryOp::Or))
     }
 
+    /// Whether the left operand of `e` can decide that the right one is not
+    /// evaluated (LRM 9.2.2).
+    pub(super) fn is_short(&self, e: ExprId) -> bool {
+        use BinaryOp as B;
+        let x = &self.unit.exprs[e.index()];
+        let ExprKind::Call(Call {
+            callee: Callee::Operation(Operation::Binary(B::And | B::Or | B::Nand | B::Nor)),
+            ..
+        }) = &x.kind
+        else {
+            return false;
+        };
+        let kind = x.ty.known().map(|t| &self.types.get(*t).kind);
+        matches!(kind, Some(TypeKind::Enumeration { .. }))
+    }
+
     /// Add the calls in `e` to `out`, each after those it needs.
     fn schedule(&self, e: ExprId, out: &mut Vec<Step>) {
         enum Task {
@@ -599,18 +629,23 @@ impl<'a> Lower<'a> {
         &mut self,
         run: &mut Run<'a>,
         Steps(at, end): Steps,
+        mut late: usize,
         todo: &mut Vec<Task<'a>>,
         faults: &mut Faults<'_>,
     ) -> bool {
         let mut at = at as usize;
         while at < end as usize {
+            run.under = u32::from(at < late);
             let step = self.calls.list[at];
             at += 1;
             match step {
                 Step::Skip { left, decides, to } => {
                     let x = self.evaluate(run, left, faults);
-                    if x.and_then(|x| self.decided(run, x)) == Some(decides) {
+                    let decided = x.and_then(|x| self.decided(run, x));
+                    if decided == Some(decides) {
                         at = to;
+                    } else if x.is_some_and(|x| self.reads_of(run, x) & STATE != 0) {
+                        late = late.max(to);
                     }
                 }
                 Step::Call(e) => {
@@ -619,8 +654,10 @@ impl<'a> Lower<'a> {
                         continue;
                     };
                     let count = todo.len();
-                    todo.push(Task::Call(Do::Steps(Steps(at as u32, end))));
-                    match self.call(run, c, Some(e), x.span, todo, faults) {
+                    todo.push(Task::Call(Do::Steps(Steps(at as u32, end), late)));
+                    let result = self.call(run, c, Some(e), x.span, todo, faults);
+                    run.under = 0;
+                    match result {
                         None => return false,
                         Some(true) => return true,
                         Some(false) => {
@@ -631,6 +668,7 @@ impl<'a> Lower<'a> {
                 }
             }
         }
+        run.under = 0;
         true
     }
 
@@ -644,7 +682,7 @@ impl<'a> Lower<'a> {
         faults: &mut Faults<'_>,
     ) -> bool {
         match what {
-            Do::Steps(steps) => self.next_step(run, steps, todo, faults),
+            Do::Steps(steps, late) => self.next_step(run, steps, late, todo, faults),
             Do::Locals(list) => self.local(run, list, todo, faults),
             Do::Local(o, e) => self.local_value(run, o, e, faults),
             Do::Leave => self.end_call(run, faults),
@@ -835,6 +873,7 @@ impl<'a> Lower<'a> {
         }
         // From here on the names in the body have their meaning.
         let number = run.calls.list.len();
+        let late = run.is_late();
         let calls = &mut run.calls;
         let activation = Activation {
             of: s,
@@ -849,9 +888,11 @@ impl<'a> Lower<'a> {
             function: calls.function,
             shared: calls.shared.len(),
             outer: run.entries.call.replace(span),
+            late,
             out,
         };
         calls.list.push(activation);
+        run.under = 0;
         if is_function {
             calls.function = Some(number);
         }
@@ -968,6 +1009,7 @@ impl<'a> Lower<'a> {
         t: design::TypeId,
         span: SpanId,
     ) -> ExprId {
+        self.note(run, Check::Fits(x, t));
         let x = self.fitted(&mut run.entries, x, t, span);
         self.ranged(&mut run.entries, x, span)
     }
@@ -1059,7 +1101,7 @@ impl<'a> Lower<'a> {
                     todo.push(Task::Call(Do::Local(o, e)));
                     if let Some(steps) = self.before_value(e) {
                         run.calls.results.clear();
-                        todo.push(Task::Call(Do::Steps(steps)));
+                        todo.push(Task::Call(Do::Steps(steps, 0)));
                     }
                     return true;
                 }
@@ -1122,6 +1164,9 @@ impl<'a> Lower<'a> {
             let x = self.returned(run, e, faults);
             let place = self.unit.exprs[e.index()].span;
             let x = x.zip(ty.known().copied());
+            if let Some((x, t)) = x {
+                self.note(run, Check::Fits(x, t));
+            }
             let x = x.map(|(x, t)| self.fitted(&mut run.entries, x, t, place));
             for i in run.atoms.over(result(s), &Part::whole()) {
                 let slot = Slot {

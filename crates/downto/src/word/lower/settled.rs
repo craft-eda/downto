@@ -12,18 +12,22 @@
 //! such a driver has no settled value.
 //!
 //! The source computes that value too, in a later run. By then a signal can have
-//! changed, so the item can evaluate an operation for operands that no run of
-//! the source has. [`Lower::first_error`] refuses each that could be an error
-//! for some operands of their subtypes.
+//! changed, so a further run for the same signals can evaluate an operation for
+//! operands that no run of the source has, or give a variable a value that is none
+//! of its subtype. The value of the item can show neither. So the run notes what
+//! it looks at with a variable from before it, or because of one
+//! ([`Lower::note`]), and [`Lower::first_error`] refuses each that could be an
+//! error for some values of the subtypes of the operands.
 use super::process::{Held, Outcome, Run, Slot};
 use super::stored::{HOLD, OWN, STATE};
 use super::{Entries, Fault, Faults, Lower, Waits};
 use crate::base::{FastMap, FastSet};
 use crate::design::{
-    self, BinaryOp, Bounds, Callee, Direction, ExprId, IndexRange, ObjectId, Operation, ProcessId,
-    Range, Selector, SpanId, TypeId, TypeKind, UnaryOp, Value,
+    self, BinaryOp, Bounds, Callee, Choice, Direction, DynamicRange, ExprId, IndexRange, ObjectId,
+    Operation, ProcessId, Range, Selector, SpanId, TypeId, TypeKind, UnaryOp, Value,
 };
-use crate::word::model::{Driven, EarlyRead, ExprKind, Item, Reason, Step};
+use crate::word::expr::range_operands;
+use crate::word::model::{Driven, EarlyRead, ExprKind, Item, Mechanism, Reason, Step};
 use crate::word::names::{Difference, Shape, length, name, shown};
 
 /// How deep the operands of an operation are looked at for the values that it
@@ -56,6 +60,27 @@ impl Run<'_> {
             self.early.kept.insert((of, x));
         }
     }
+}
+
+/// What can be an error for another value of a variable.
+#[derive(Clone, Copy)]
+pub(super) enum Check {
+    /// The operation of the expression.
+    Operation(ExprId),
+    /// The value is one of the subtype.
+    Fits(ExprId, TypeId),
+    /// The value tells a length that has to be the one of another value.
+    Length(ExprId),
+}
+
+/// An expression, or the part of its value that these choices lead to.
+type Place = (ExprId, Vec<Choice>);
+
+/// A step of the search for the variables that a value depends on.
+enum Look {
+    Enter(Place),
+    /// What is below it is known.
+    Leave(Place, Vec<Place>),
 }
 
 /// A step of the rewriting.
@@ -129,6 +154,8 @@ impl<'a> Lower<'a> {
     fn settle_drivers(&mut self, run: &mut Run<'a>, o: &mut Outcome) -> Result<bool, Fault> {
         let mut to = Settled::default();
         let mut from = Vec::new();
+        let mut atoms = FastSet::default();
+        let mut known = FastMap::default();
         let drivers: Vec<usize> = (0..run.signals.len()).filter(|i| run.signals[*i]).collect();
         for i in drivers {
             let Held::Value(x) = o.slots[i].held else {
@@ -145,18 +172,159 @@ impl<'a> Lower<'a> {
             if reads & (STATE | HOLD) != 0 {
                 continue;
             }
-            if reads & OWN != 0 {
+            // Each run of the source gives a driver this value that depends on no
+            // variable.
+            let depends = self.depends(run, o, x, &to, &mut known, &mut atoms)?;
+            if depends && reads & OWN != 0 {
                 return Err(self.reads_own(run, i, new));
             }
-            from.push((i, x, new));
+            if depends && let Some(f) = self.rejects(run, o, i) {
+                return Err(f);
+            }
+            from.push((i, new, depends));
         }
-        let atoms = self.first_error(run, o, &from, &to)?;
-        for (i, _, new) in &from {
+        if from.iter().any(|f| f.2) {
+            self.first_error(run, o)?;
+        }
+        for (i, new, depends) in &from {
             o.slots[*i].held = Held::Value(*new);
-            run.settled.insert(*i);
+            if *depends {
+                run.settled.insert(*i);
+            }
         }
-        run.found = self.early_reads(run, o, &atoms);
+        run.found = self.early_reads(run, o, atoms);
         Ok(!from.is_empty())
+    }
+
+    /// The fault of the driver `i` if it has a pulse rejection limit: its value in
+    /// a run can remove a transaction that is still to come, which the one of a
+    /// further run does not bring back (LRM 10.5.2.2). Without a limit, and with a
+    /// transport delay, each run leaves what the last one alone does.
+    fn rejects(&self, run: &Run<'a>, o: &Outcome, i: usize) -> Option<Fault> {
+        let slot = &o.slots[i];
+        let d = slot.delay.flatten()?;
+        if let Mechanism::Transport | Mechanism::Inertial { reject: 0 } = d.mechanism {
+            return None;
+        }
+        let places = self.places(run.origins(), [slot.origin].into_iter());
+        Some(Fault {
+            reason: Reason::Delay,
+            span: places.first().copied().unwrap_or(run.atoms.list[i].span),
+            message: format!(
+                "{} has a pulse rejection limit and depends on a variable from the run before, so \
+                 that the value of one run can remove another that is still to come, and further \
+                 runs for the same signals do not bring it back (LRM 10.5.2.2)",
+                self.name_of(run, i)
+            ),
+            unknown: None,
+        })
+    }
+
+    /// Whether the settled value of `x` depends on a variable from before the run.
+    /// The parts of each that it depends on, and of those they depend on, are added
+    /// to `atoms`. What the rewriting leaves out does not count: a branch that is
+    /// not taken, a condition between equal values and an element that is not read.
+    fn depends(
+        &mut self,
+        run: &mut Run<'a>,
+        o: &Outcome,
+        x: ExprId,
+        to: &Settled,
+        known: &mut FastMap<Place, bool>,
+        atoms: &mut FastSet<usize>,
+    ) -> Result<bool, Fault> {
+        let first = (x, Vec::new());
+        let mut left = vec![first.clone()];
+        while let Some(place) = left.pop() {
+            let mut todo = vec![Look::Enter(place)];
+            while let Some(look) = todo.pop() {
+                match look {
+                    Look::Enter(p) => {
+                        if known.contains_key(&p) {
+                            continue;
+                        }
+                        self.count_step(run, p.0)?;
+                        if self.reads_of(run, p.0) & STATE == 0 {
+                            known.insert(p, false);
+                        } else if let ExprKind::State(s) = self.out.exprs[p.0.index()].kind {
+                            atoms.insert(s.index());
+                            left.push((self.left(run, o, s.index()), p.1.clone()));
+                            known.insert(p, true);
+                        } else {
+                            let below = self.needed(run, &p, to);
+                            todo.push(Look::Leave(p, below.clone()));
+                            todo.extend(below.into_iter().map(Look::Enter));
+                        }
+                    }
+                    Look::Leave(p, below) => {
+                        let any = below.iter().any(|p| known[p]);
+                        known.insert(p, any);
+                    }
+                }
+            }
+        }
+        Ok(known[&first])
+    }
+
+    /// The operands of the place that decide about its settled value.
+    fn needed(&self, run: &Run<'a>, (x, way): &Place, to: &Settled) -> Vec<Place> {
+        let settled = |x: ExprId| to.get(&x).copied().flatten().unwrap_or(x);
+        let whole = |x: ExprId| (x, Vec::new());
+        let kind = &self.out.exprs[x.index()].kind;
+        let mut out = Vec::new();
+        match kind {
+            ExprKind::Select { arms, otherwise } => {
+                out.push((*otherwise, way.clone()));
+                // The value of all that is behind the arm, if it is one.
+                let mut rest = Some(settled(*otherwise));
+                for a in arms.iter().rev() {
+                    let value = settled(a.value);
+                    let holds = self.decided(run, settled(a.condition));
+                    if holds == Some(true) {
+                        out.clear();
+                    }
+                    if rest != Some(value) {
+                        out.push(whole(a.condition));
+                        if holds != Some(false) {
+                            rest = holds.map(|_| value);
+                        }
+                    }
+                    if holds != Some(false) {
+                        out.push((a.value, way.clone()));
+                    }
+                }
+                return out;
+            }
+            ExprKind::Design(design::ExprKind::Aggregate(list)) => {
+                if let Some((first, rest)) = way.split_first()
+                    && let Some(a) = list.iter().find(|a| a.choices.contains(first))
+                {
+                    return vec![(a.value, rest.to_vec())];
+                }
+            }
+            ExprKind::Design(
+                design::ExprKind::Index { prefix, .. } | design::ExprKind::Field { prefix, .. },
+            ) => {
+                if let Some((choice, _)) = self.element(&kind.renamed(&settled)) {
+                    let way = [choice].into_iter().chain(way.iter().cloned());
+                    out.push((*prefix, way.collect()));
+                    if let ExprKind::Design(design::ExprKind::Index { indexes, .. }) = kind {
+                        out.extend(indexes.iter().map(|x| whole(*x)));
+                    }
+                    return out;
+                }
+            }
+            ExprKind::Design(design::ExprKind::Call(c)) => {
+                if let Some(x) = self.deciding(c, self.out.exprs[x.index()].ty, &settled) {
+                    return vec![whole(x)];
+                }
+            }
+            _ => {}
+        }
+        let mut below = Vec::new();
+        kind.operands(&mut below);
+        out.extend(below.into_iter().map(whole));
+        out
     }
 
     /// Put the settled values of `x` and of all that is below it into `to`.
@@ -241,7 +409,7 @@ impl<'a> Lower<'a> {
             let kind = design::ExprKind::Value(Value::Integer(i64::from(b)));
             return Some(self.entry(&mut run.entries, ty, ExprKind::Design(kind), span));
         }
-        if let Some(x) = self.element(&kind) {
+        if let Some((_, x)) = self.element(&kind) {
             return Some(x);
         }
         Some(match kind {
@@ -305,56 +473,41 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// Look at all that the drivers `from`, each with the value that a run leaves
-    /// and its settled one in `to`, evaluate for operands that no run of the
-    /// source has, for one that could be an error. Gives the variables whose
-    /// value from before the run the drivers depend on.
-    fn first_error(
-        &mut self,
-        run: &mut Run<'a>,
-        o: &Outcome,
-        from: &[(usize, ExprId, ExprId)],
-        to: &Settled,
-    ) -> Result<Vec<usize>, Fault> {
-        let is_new = |x: ExprId| to.get(&x).copied().flatten() != Some(x);
-        let mut atoms = Vec::new();
-        // Each with whether it is evaluated where the source does not.
-        let mut todo: Vec<(ExprId, bool)> = Vec::new();
-        for (i, x, _) in from {
-            self.fits_or_error(run, o, *i, *x)?;
-            todo.push((*x, false));
+    /// Note what the run evaluates now, if a variable from before the run has a part
+    /// in it or decides that it is evaluated. An assertion has no result.
+    #[inline]
+    pub(super) fn note(&self, run: &mut Run<'a>, check: Check) {
+        let (Check::Operation(x) | Check::Fits(x, _) | Check::Length(x)) = check;
+        if run.edges.now != 0 || run.calls.asserts {
+            return;
         }
-        let mut seen: FastSet<(ExprId, bool)> = FastSet::default();
-        let mut below = Vec::new();
-        while let Some((x, all)) = todo.pop() {
-            if !(all || is_new(x)) || !seen.insert((x, all)) {
-                continue;
-            }
+        let late = run.is_late();
+        if self.reads_of(run, x) & STATE != 0 || late {
+            run.checks.push((check, late));
+        }
+    }
+
+    /// Look at all that a run evaluates for values that no run of the source can
+    /// have, for what could be an error. What depends on no variable from before
+    /// the run is the same in each run for the same signals.
+    fn first_error(&mut self, run: &mut Run<'a>, o: &Outcome) -> Result<(), Fault> {
+        for (check, late) in std::mem::take(&mut run.checks) {
+            let (Check::Operation(x) | Check::Fits(x, _) | Check::Length(x)) = check;
             self.count_step(run, x)?;
-            if let ExprKind::State(s) = self.out.exprs[x.index()].kind {
-                if !seen.insert((x, !all)) {
-                    continue;
-                }
-                // Each run computes what it assigns to a variable.
-                let left = self.left(run, o, s.index());
-                if is_new(left) {
-                    self.fits_or_error(run, o, s.index(), left)?;
-                }
-                atoms.push(s.index());
-                todo.push((left, false));
-                continue;
-            }
-            let is = |x: ExprId| all || is_new(x);
-            let mut late = Vec::new();
-            if !self.is_safe(&run.entries, o, x, &is, &mut late) {
+            // What a check looks at stands before it.
+            self.reads_of(run, x);
+            let (first, reads) = (run.first, &run.reads);
+            let is_new = |x: ExprId| late || reads[x.index() - first] & STATE != 0;
+            let is_safe = match check {
+                Check::Operation(x) => self.is_safe(&run.entries, o, x, &is_new),
+                Check::Fits(x, ty) => self.fits(&run.entries, o, x, ty),
+                Check::Length(_) => false,
+            };
+            if !is_safe {
                 return Err(self.can_be_error(x));
             }
-            below.clear();
-            self.out.exprs[x.index()].kind.operands(&mut below);
-            todo.extend(below.iter().map(|x| (*x, all)));
-            todo.extend(late.into_iter().map(|x| (x, true)));
         }
-        Ok(atoms)
+        Ok(())
     }
 
     fn can_be_error(&self, x: ExprId) -> Fault {
@@ -369,32 +522,15 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// Whether the value `x` is one of the subtype of the atom `i`.
-    fn fits_or_error(
-        &mut self,
-        run: &Run<'a>,
-        o: &Outcome,
-        i: usize,
-        x: ExprId,
-    ) -> Result<(), Fault> {
-        let ty = self.types.of(run.atoms.list[i].shape);
-        match self.fits(&run.entries, o, x, ty) {
-            true => Ok(()),
-            false => Err(self.can_be_error(x)),
-        }
-    }
-
     /// Whether the operation of `x` is an error for no values that its operands
     /// can have. Only those for which `is_new` says so can have others than in
-    /// the source. Each operand that is evaluated now where the source does
-    /// not is added to `late`.
+    /// the source.
     fn is_safe(
         &self,
         entries: &Entries,
         o: &Outcome,
         x: ExprId,
         is_new: &dyn Fn(ExprId) -> bool,
-        late: &mut Vec<ExprId>,
     ) -> bool {
         use design::ExprKind as Kind;
         let e = &self.out.exprs[x.index()];
@@ -404,37 +540,39 @@ impl<'a> Lower<'a> {
             IndexRange::Static(r) => self.is_within(o, x, r),
             _ => false,
         };
+        // Whether the bounds of a slice are index values of its prefix.
+        let is_slice = |r: &DynamicRange, of: Option<Range>| {
+            let mut bounds = Vec::new();
+            range_operands(r, &mut bounds);
+            let is_in = |x: &ExprId| !is_new(*x) || of.is_some_and(|of| self.is_within(o, *x, &of));
+            bounds.iter().all(is_in)
+        };
         let kind = match &e.kind {
-            ExprKind::State(_) | ExprKind::Hold => return true,
-            ExprKind::Select { arms, otherwise } => {
-                if let Some(i) = arms.iter().position(|a| is_new(a.condition)) {
-                    late.push(arms[i].value);
-                    late.extend(arms[i + 1..].iter().flat_map(|a| [a.condition, a.value]));
-                    late.push(*otherwise);
-                }
-                let values = arms.iter().map(|a| a.value).chain([*otherwise]);
-                return values.into_iter().all(|x| fits(x, e.ty));
-            }
+            // The run evaluates the operands before it joins them.
+            ExprKind::State(_) | ExprKind::Hold | ExprKind::Select { .. } => return true,
             ExprKind::Case {
                 matching,
                 selector,
                 alternatives,
             } => {
-                if is_new(*selector) {
-                    late.extend(alternatives.iter().map(|a| a.value));
-                    if !self.takes_all(*matching, *selector, alternatives) {
-                        return false;
-                    }
-                }
-                return alternatives.iter().all(|a| fits(a.value, e.ty));
+                return !is_new(*selector) || self.takes_all(*matching, *selector, alternatives);
             }
-            ExprKind::Update { base, part, value } => {
+            // Its value has been looked at with the subtype of the target.
+            ExprKind::Update { base, part, .. } => {
                 let mut shape = Shape::from(self.out.exprs[base.index()].ty);
+                // Whether the index range is that of a slice with such bounds.
+                let mut is_open = false;
                 for s in part {
                     let by = match s {
                         Step::Field(f) => Selector::Field(*f),
                         Step::Slice(Bounds::Static(r)) => Selector::Slice(*r),
-                        Step::Slice(Bounds::Dynamic(_)) => return false,
+                        Step::Slice(Bounds::Dynamic(r)) => {
+                            if !is_slice(r, self.types.range(shape)) {
+                                return false;
+                            }
+                            is_open = true;
+                            continue;
+                        }
                         Step::Index(list) => {
                             let TypeKind::Array { indexes, .. } = &self.types.get(shape.ty).kind
                             else {
@@ -445,7 +583,11 @@ impl<'a> Lower<'a> {
                                 let of = own.map_or(of.range, IndexRange::Static);
                                 is_index(*x, &of)
                             };
-                            if !list.iter().zip(indexes).enumerate().all(is_in) {
+                            let is_in = match std::mem::take(&mut is_open) {
+                                true => !list.iter().any(|x| is_new(*x)),
+                                false => list.iter().zip(indexes).enumerate().all(is_in),
+                            };
+                            if !is_in {
                                 return false;
                             }
                             Selector::Index(Vec::new())
@@ -456,7 +598,7 @@ impl<'a> Lower<'a> {
                     };
                     shape = next;
                 }
-                return fits(*value, shape.ty);
+                return true;
             }
             ExprKind::Design(kind) => kind,
         };
@@ -474,11 +616,7 @@ impl<'a> Lower<'a> {
                     let (low, high) = ends(r);
                     low > high || own.is_some_and(|own| low >= own.0 && high <= own.1)
                 }
-                Bounds::Dynamic(_) => {
-                    let mut below = Vec::new();
-                    super::operands(kind, &mut below);
-                    below.iter().skip(1).all(|x| !is_new(*x))
-                }
+                Bounds::Dynamic(r) => is_slice(r, self.index_range(entries, *prefix, 0)),
             },
             Kind::Aggregate(list) => {
                 // The index range can depend on a choice.
@@ -531,7 +669,7 @@ impl<'a> Lower<'a> {
                 let (Callee::Operation(of), Some(list), None) = (&c.callee, list, c.object) else {
                     return false;
                 };
-                self.is_safe_call(entries, o, x, of, &list, is_new, late)
+                self.is_safe_call(entries, o, x, of, &list, is_new)
             }
             Kind::Dereference(_)
             | Kind::Attribute { .. }
@@ -541,7 +679,6 @@ impl<'a> Lower<'a> {
     }
 
     /// The same for the operation `of` with the operands `list`.
-    #[allow(clippy::too_many_arguments)]
     fn is_safe_call(
         &self,
         entries: &Entries,
@@ -550,7 +687,6 @@ impl<'a> Lower<'a> {
         of: &Operation,
         list: &[ExprId],
         is_new: &dyn Fn(ExprId) -> bool,
-        late: &mut Vec<ExprId>,
     ) -> bool {
         use BinaryOp as B;
         let ty = self.out.exprs[x.index()].ty;
@@ -560,26 +696,23 @@ impl<'a> Lower<'a> {
         // source can have left such an operation out.
         let same_lengths = || {
             let arrays = list.iter().filter(|x| of_array(x));
-            let mut lengths = arrays.map(|x| self.extent(entries, *x).length());
+            let mut lengths = arrays.map(|x| self.count_of(entries, *x));
             match lengths.next() {
                 None => true,
                 Some(first) => first.is_some() && lengths.all(|n| n == first),
             }
         };
-        let is_in_type = || self.values_of(o, x, 0).is_some();
+        let is_in_type = || {
+            let own = self.type_span(x);
+            (self.result_of(o, x, 0).zip(own)).is_some_and(|(v, t)| v.0 >= t.0 && v.1 <= t.1)
+        };
         match (of, list) {
             (Operation::Unary(op), [_]) => match op {
                 UnaryOp::Minus | UnaryOp::Abs => is_in_type(),
                 _ => true,
             },
-            (Operation::Binary(op), [a, b]) => match op {
-                B::And | B::Or | B::Nand | B::Nor | B::Xor | B::Xnor => {
-                    // The left operand can decide (LRM 9.2.2).
-                    if is_new(*a) && !is_array(ty) && !matches!(op, B::Xor | B::Xnor) {
-                        late.push(*b);
-                    }
-                    same_lengths()
-                }
+            (Operation::Binary(op), [_, _]) => match op {
+                B::And | B::Or | B::Nand | B::Nor | B::Xor | B::Xnor => same_lengths(),
                 B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge => true,
                 B::Sll | B::Srl | B::Sla | B::Sra | B::Rol | B::Ror => true,
                 B::Concat => self.extent(entries, x).length().is_some(),
@@ -652,7 +785,7 @@ impl<'a> Lower<'a> {
                             let size = list.get(1).filter(|x| is_number(x));
                             are_numbers() && size.is_none_or(|x| self.constant(*x).is_some())
                         }
-                        "to_integer" => self.values_of(o, x, 0).is_some(),
+                        "to_integer" => is_in_type(),
                         _ => false,
                     },
                     _ => false,
@@ -690,7 +823,7 @@ impl<'a> Lower<'a> {
                 };
                 match indexes.as_slice() {
                     [i] => match count(i) {
-                        Some(n) => self.extent(entries, x).length() == Some(n),
+                        Some(n) => self.count_of(entries, x) == Some(n),
                         None => true,
                     },
                     _ => indexes.iter().zip(of).all(|(a, b)| count(a) == count(b)),
@@ -722,12 +855,9 @@ impl<'a> Lower<'a> {
         (self.values_of(o, x, 0)).is_some_and(|(a, b)| a >= low && b <= high)
     }
 
-    /// The least and the greatest value that the discrete expression `x` can
-    /// have, as far as its operands show it. None where an operation of it can
-    /// be an error.
-    fn values_of(&self, o: &Outcome, x: ExprId, depth: u32) -> Option<Span> {
-        let e = &self.out.exprs[x.index()];
-        let of_type = || match &self.types.get(e.ty).kind {
+    /// The least and the greatest value of the subtype of a discrete expression.
+    fn type_span(&self, x: ExprId) -> Option<Span> {
+        match &self.types.get(self.out.exprs[x.index()].ty).kind {
             TypeKind::Integer {
                 range: Bounds::Static(r),
             }
@@ -736,45 +866,48 @@ impl<'a> Lower<'a> {
                 ..
             } => Some(ends(r)),
             _ => None,
-        };
-        let within = |v: Span| of_type().filter(|t| v.0 >= t.0 && v.1 <= t.1).map(|_| v);
+        }
+    }
+
+    /// The least and the greatest value that the discrete expression `x` can
+    /// have where its evaluation is no error, as far as its operands show it.
+    fn values_of(&self, o: &Outcome, x: ExprId, depth: u32) -> Option<Span> {
         if let Some(Value::Integer(i)) = self.constant(x) {
             return Some((i128::from(*i), i128::from(*i)));
         }
-        let of = |x: &ExprId| match depth < DEPTH {
-            true => self.values_of(o, *x, depth + 1),
-            false => match self.out.exprs[x.index()].kind {
-                // What these have by their subtype, any operand has.
-                ExprKind::State(_)
-                | ExprKind::Design(design::ExprKind::Object(_) | design::ExprKind::Global(_)) => {
-                    self.values_of(o, *x, depth + 1)
-                }
+        let own = self.type_span(x);
+        if depth >= DEPTH {
+            return own;
+        }
+        let found = match self.out.exprs[x.index()].kind {
+            ExprKind::State(s) => match o.slots[s.index()].held {
+                Held::Value(x) => self.values_of(o, x, depth + 1),
                 _ => None,
             },
+            _ => self.result_of(o, x, depth),
         };
-        let call = match &e.kind {
-            ExprKind::State(s) if depth < DEPTH => {
-                let left = match o.slots[s.index()].held {
-                    Held::Value(x) => self.values_of(o, x, depth + 1),
-                    _ => None,
-                };
-                let own = of_type();
-                return match (left, own) {
-                    (Some(a), Some(b)) => Some((a.0.max(b.0), a.1.min(b.1))),
-                    (a, b) => b.or(a),
-                };
-            }
-            ExprKind::Design(design::ExprKind::Call(c)) => c,
-            _ => return of_type(),
+        match (found, own) {
+            (Some(a), Some(b)) => Some((a.0.max(b.0), a.1.min(b.1))).filter(|v| v.0 <= v.1),
+            (a, b) => b.or(a),
+        }
+    }
+
+    /// The least and the greatest result of the operation of `x`, whether that is
+    /// a value of its type or not. None where it is not known, or where the
+    /// operation has none for some operands.
+    fn result_of(&self, o: &Outcome, x: ExprId, depth: u32) -> Option<Span> {
+        let ExprKind::Design(design::ExprKind::Call(call)) = &self.out.exprs[x.index()].kind else {
+            return None;
         };
         let Callee::Operation(op) = &call.callee else {
-            return of_type();
+            return None;
         };
+        let of = |x: &ExprId| self.values_of(o, *x, depth + 1);
         let list: Vec<ExprId> = call.arguments.iter().flatten().copied().collect();
         match (op, list.as_slice()) {
             (Operation::Unary(UnaryOp::Minus), [a]) => {
                 let a = of(a)?;
-                within((-a.1, -a.0))
+                Some((-a.1, -a.0))
             }
             (Operation::Unary(UnaryOp::Abs), [a]) => {
                 let a = of(a)?;
@@ -783,30 +916,33 @@ impl<'a> Lower<'a> {
                 } else {
                     a.0.abs().min(a.1.abs())
                 };
-                within((low, a.0.abs().max(a.1.abs())))
+                Some((low, a.0.abs().max(a.1.abs())))
             }
             (Operation::Binary(BinaryOp::Add), [a, b]) => {
                 let (a, b) = (of(a)?, of(b)?);
-                within((a.0 + b.0, a.1 + b.1))
+                Some((a.0 + b.0, a.1 + b.1))
             }
             (Operation::Binary(BinaryOp::Sub), [a, b]) => {
                 let (a, b) = (of(a)?, of(b)?);
-                within((a.0 - b.1, a.1 - b.0))
+                Some((a.0 - b.1, a.1 - b.0))
             }
             (Operation::Binary(BinaryOp::Mul), [a, b]) => {
                 let (a, b) = (of(a)?, of(b)?);
                 let all = [a.0 * b.0, a.0 * b.1, a.1 * b.0, a.1 * b.1];
-                within((*all.iter().min()?, *all.iter().max()?))
+                Some((*all.iter().min()?, *all.iter().max()?))
             }
-            // Of numbers that are not negative by one that is above 0.
+            // By a number that is above 0 (LRM 9.2.7).
             (Operation::Binary(op @ (BinaryOp::Div | BinaryOp::Mod | BinaryOp::Rem)), [a, b]) => {
                 let (a, b) = (of(a)?, of(b)?);
-                if a.0 < 0 || b.0 < 1 {
+                if b.0 < 1 {
                     return None;
                 }
-                within(match op {
-                    BinaryOp::Div => (a.0 / b.1, a.1 / b.0),
-                    _ => (0, a.1.min(b.1 - 1)),
+                // What is left is nearer to 0 than both operands.
+                let most = b.1 - 1;
+                Some(match op {
+                    BinaryOp::Div => ((a.0 / b.0).min(a.0 / b.1), (a.1 / b.0).max(a.1 / b.1)),
+                    BinaryOp::Mod if a.0 < 0 => (0, most),
+                    _ => (a.0.clamp(-most, 0), a.1.clamp(0, most)),
                 })
             }
             (
@@ -827,26 +963,26 @@ impl<'a> Lower<'a> {
                 let n = u32::try_from(n).ok().filter(|n| *n < 64)?;
                 match (is_signed, n) {
                     (_, 0) => Some((0, 0)),
-                    (true, n) => within((-(1 << (n - 1)), (1 << (n - 1)) - 1)),
-                    (false, n) => within((0, (1 << n) - 1)),
+                    (true, n) => Some((-(1 << (n - 1)), (1 << (n - 1)) - 1)),
+                    (false, n) => Some((0, (1 << n) - 1)),
                 }
             }
-            _ => of_type(),
+            _ => None,
         }
     }
 
     /// The variables that `atoms` are parts of, in the order of their first
     /// reads, each with the first place that assigns it.
-    fn early_reads(&self, run: &Run<'a>, o: &Outcome, atoms: &[usize]) -> Vec<EarlyRead> {
+    fn early_reads(&self, run: &Run<'a>, o: &Outcome, atoms: FastSet<usize>) -> Vec<EarlyRead> {
         let at = |s: SpanId| self.of.span(s);
         let mut found: FastMap<ObjectId, EarlyRead> = FastMap::default();
         for i in atoms {
-            let atom = &run.atoms.list[*i];
+            let atom = &run.atoms.list[i];
             let Driven::Object(variable) = atom.of else {
                 continue;
             };
-            let read = run.early.reads.get(i).copied().unwrap_or(atom.span);
-            let places = self.places(run.origins(), [o.slots[*i].origin].into_iter());
+            let read = run.early.reads.get(&i).copied().unwrap_or(atom.span);
+            let places = self.places(run.origins(), [o.slots[i].origin].into_iter());
             let assigned = places.first().copied().unwrap_or(atom.span);
             let new = EarlyRead {
                 variable,
